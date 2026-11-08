@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.formcoach.core.GeometryAndSmoothingTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-11-08T22:59:35.446Z" hostname="pjaikumar-mac2.roam.internal" time="0.005">
+  <properties/>
+  <testcase name="barProxy, midfoot fallback, offsets, rise ratio, velocity, ROM, depth, and scale" classname="com.example.formcoach.core.GeometryAndSmoothingTest" time="0.001"/>
+  <testcase name="FramingEvaluator validates FRM-1 through FRM-6 across lifts and flags bad framing" classname="com.example.formcoach.core.GeometryAndSmoothingTest" time="0.002"/>
+  <testcase name="Appendix A angles and world vs image fallback work accurately" classname="com.example.formcoach.core.GeometryAndSmoothingTest" time="0.001"/>
+  <testcase name="OneEuroFilter, ExponentialAngleSmoother, PoseFrameSmoother 5-frame hold and NearSideSelector" classname="com.example.formcoach.core.GeometryAndSmoothingTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

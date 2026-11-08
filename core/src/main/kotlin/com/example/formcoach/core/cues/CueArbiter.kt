@@ -1,0 +1,390 @@
+package com.example.formcoach.core.cues
+
+import com.example.formcoach.core.config.CueTimingMode
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.rules.DetectedFault
+import com.example.formcoach.core.rules.RepRuleEvaluation
+import kotlinx.serialization.Serializable
+import kotlin.math.roundToLong
+
+@Serializable
+data class CueLogEntry(
+    val timestampMs: Long,
+    val faultIdOrEvent: String,
+    val text: String,
+    val triggerValues: String,
+    val delivered: Boolean,
+    val suppressedReason: String? = null
+)
+
+@Serializable
+data class CueDecision(
+    val shouldSpeak: Boolean,
+    val textToSpeak: String?,
+    val repCardCueText: String?,
+    val lowConfidenceFlag: Boolean,
+    val logEntry: CueLogEntry?
+)
+
+/**
+ * PRD Section 8 (CUE-1..11):
+ * Deterministic cue arbiter handling priority, cooldowns, escalation, confidence gating,
+ * pause gating, positive reinforcement ("Good." / "Better."), and timing modes A / B / C.
+ */
+class CueArbiter(
+    private val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
+    private val positiveReinforcementEnabled: Boolean = true,
+    private val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+) {
+    private val cueLog = mutableListOf<CueLogEntry>()
+    private var lastSetupCueTimestampMs: Long? = null
+    private var setupCleanSinceMs: Long? = null
+    private var setAnnounced: Boolean = false
+
+    private var lastSpokenRepFaultId: String? = null
+    private val faultOccurrencesInSet = mutableMapOf<String, Int>()
+    private val silencedFaultsInSet = mutableSetOf<String>()
+    private val lastSeenRepIndexForFault = mutableMapOf<String, Int>()
+    private var previousRepFaultIds: Set<String> = emptySet()
+    private val betterAnnouncedForFault = mutableSetOf<String>()
+
+    fun getCueLog(): List<CueLogEntry> = cueLog.toList()
+
+    /**
+     * Evaluates setup cues (CUE-1, CUE-2, CUE-3, CUE-7).
+     */
+    fun onSetupEvaluated(
+        timestampMs: Long,
+        setupFaults: List<DetectedFault>,
+        framingGreen: Boolean,
+        poseFps: Double,
+        landmarksValid: Boolean
+    ): CueDecision {
+        // CUE-7: Confidence gate
+        if (!framingGreen || !landmarksValid || poseFps < thresholds.minPoseFpsForCue) {
+            val reason = when {
+                !framingGreen -> "framing_not_green"
+                !landmarksValid -> "low_landmark_visibility"
+                else -> "low_pose_fps"
+            }
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = setupFaults.firstOrNull()?.faultId ?: "SETUP",
+                text = "",
+                triggerValues = "fps=$poseFps",
+                delivered = false,
+                suppressedReason = reason
+            )
+            cueLog += entry
+            return CueDecision(
+                shouldSpeak = false,
+                textToSpeak = null,
+                repCardCueText = null,
+                lowConfidenceFlag = true,
+                logEntry = entry
+            )
+        }
+
+        if (setupFaults.isEmpty()) {
+            val cleanStart = setupCleanSinceMs ?: timestampMs.also { setupCleanSinceMs = it }
+            val holdMs = (thresholds.setupPassHoldSec * 1000.0).roundToLong()
+            if (!setAnnounced && (timestampMs - cleanStart) >= holdMs) {
+                setAnnounced = true
+                val speak = cueTimingMode != CueTimingMode.MODE_C
+                val entry = CueLogEntry(
+                    timestampMs = timestampMs,
+                    faultIdOrEvent = "SET_READY",
+                    text = CueLibrary.SET_READY_CUE,
+                    triggerValues = "all_setup_checks_passed",
+                    delivered = speak,
+                    suppressedReason = if (speak) null else "mode_c_silent"
+                )
+                cueLog += entry
+                return CueDecision(
+                    shouldSpeak = speak,
+                    textToSpeak = if (speak) CueLibrary.SET_READY_CUE else null,
+                    repCardCueText = CueLibrary.SET_READY_CUE,
+                    lowConfidenceFlag = false,
+                    logEntry = entry
+                )
+            }
+            return CueDecision(false, null, null, false, null)
+        }
+
+        setupCleanSinceMs = null
+        val cooldownMs = (thresholds.setupCueRepeatCooldownSec * 1000.0).roundToLong()
+        val lastSpoken = lastSetupCueTimestampMs
+        if (lastSpoken != null && (timestampMs - lastSpoken) < cooldownMs) {
+            return CueDecision(false, null, null, false, null)
+        }
+
+        val chosen = selectHighestPriorityFault(setupFaults) { CueLibrary.entryFor(it.faultId)?.liveCue != null }
+            ?: return CueDecision(false, null, null, false, null)
+        val cueText = CueLibrary.entryFor(chosen.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+
+        lastSetupCueTimestampMs = timestampMs
+        val speak = cueTimingMode != CueTimingMode.MODE_C
+        val entry = CueLogEntry(
+            timestampMs = timestampMs,
+            faultIdOrEvent = chosen.faultId,
+            text = cueText,
+            triggerValues = "measured=${chosen.measuredValue}, threshold=${chosen.thresholdUsed}",
+            delivered = speak,
+            suppressedReason = if (speak) null else "mode_c_silent"
+        )
+        cueLog += entry
+        return CueDecision(
+            shouldSpeak = speak,
+            textToSpeak = if (speak) cueText else null,
+            repCardCueText = cueText,
+            lowConfidenceFlag = false,
+            logEntry = entry
+        )
+    }
+
+    /**
+     * Evaluates mid-rep eccentric cues (CUE-1: only spoken in Mode B; never during concentric).
+     */
+    fun onEccentricFaultDetected(
+        timestampMs: Long,
+        eccentricFaults: List<DetectedFault>,
+        framingGreen: Boolean,
+        poseFps: Double,
+        landmarksValid: Boolean
+    ): CueDecision {
+        if (!framingGreen || !landmarksValid || poseFps < thresholds.minPoseFpsForCue) {
+            return CueDecision(false, null, null, lowConfidenceFlag = true, logEntry = null)
+        }
+        val chosen = selectHighestPriorityFault(eccentricFaults) { CueLibrary.entryFor(it.faultId)?.liveCue != null }
+            ?: return CueDecision(false, null, null, false, null)
+        val text = CueLibrary.entryFor(chosen.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+        val speak = cueTimingMode == CueTimingMode.MODE_B
+        val entry = CueLogEntry(
+            timestampMs = timestampMs,
+            faultIdOrEvent = chosen.faultId,
+            text = text,
+            triggerValues = "measured=${chosen.measuredValue}, threshold=${chosen.thresholdUsed}",
+            delivered = speak,
+            suppressedReason = if (speak) null else "not_mode_b"
+        )
+        cueLog += entry
+        return CueDecision(
+            shouldSpeak = speak,
+            textToSpeak = if (speak) text else null,
+            repCardCueText = text,
+            lowConfidenceFlag = false,
+            logEntry = entry
+        )
+    }
+
+    /**
+     * Evaluates between-rep cues at rep end (CUE-2, CUE-4, CUE-5, CUE-6, CUE-7, CUE-11).
+     */
+    fun onRepCompleted(
+        timestampMs: Long,
+        repEval: RepRuleEvaluation,
+        inDetectedPause: Boolean,
+        framingGreen: Boolean,
+        poseFps: Double,
+        landmarksValid: Boolean
+    ): CueDecision {
+        // CUE-11 & SEG-7: If a rep is failed, say nothing until set end
+        if (repEval.isFailedRep || !repEval.counted) {
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = "FAILED_REP",
+                text = CueLibrary.MISSED_REP_END_SET_NOTE,
+                triggerValues = "rep=${repEval.repNumber}",
+                delivered = false,
+                suppressedReason = "failed_rep_silent_until_set_end"
+            )
+            cueLog += entry
+            return CueDecision(false, null, CueLibrary.MISSED_REP_END_SET_NOTE, false, entry)
+        }
+
+        // CUE-7: Confidence gate
+        if (!framingGreen || !landmarksValid || poseFps < thresholds.minPoseFpsForCue) {
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = "LOW_CONFIDENCE",
+                text = "",
+                triggerValues = "framingGreen=$framingGreen, valid=$landmarksValid, fps=$poseFps",
+                delivered = false,
+                suppressedReason = "confidence_gate"
+            )
+            cueLog += entry
+            return CueDecision(false, null, null, lowConfidenceFlag = true, logEntry = entry)
+        }
+
+        val actionableFaults = repEval.faults.filter { it.severity > 0 }
+        val currentFaultIds = actionableFaults.map { it.faultId }.toSet()
+
+        // Track occurrences per set for CUE-5 escalation
+        for (f in actionableFaults) {
+            faultOccurrencesInSet[f.faultId] = (faultOccurrencesInSet[f.faultId] ?: 0) + 1
+        }
+
+        if (actionableFaults.isEmpty()) {
+            // CUE-6: Check if a previously flagged fault was fixed -> say "Better." (once per fault per set)
+            val fixedFaultId = previousRepFaultIds.firstOrNull { it !in betterAnnouncedForFault }
+            previousRepFaultIds = emptySet()
+            lastSpokenRepFaultId = null
+
+            val reinforcementText = when {
+                fixedFaultId != null -> {
+                    betterAnnouncedForFault += fixedFaultId
+                    CueLibrary.IMPROVED_REP_CUE
+                }
+                positiveReinforcementEnabled -> CueLibrary.CLEAN_REP_CUE
+                else -> null
+            } ?: return CueDecision(false, null, null, false, null)
+
+            val canSpeak = cueTimingMode != CueTimingMode.MODE_C && inDetectedPause
+            val suppressedReason = when {
+                cueTimingMode == CueTimingMode.MODE_C -> "mode_c_silent"
+                !inDetectedPause -> "no_between_rep_pause"
+                else -> null
+            }
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = if (fixedFaultId != null) "IMPROVED:$fixedFaultId" else "CLEAN_REP",
+                text = reinforcementText,
+                triggerValues = "rep=${repEval.repNumber}",
+                delivered = canSpeak,
+                suppressedReason = suppressedReason
+            )
+            cueLog += entry
+            return CueDecision(
+                shouldSpeak = canSpeak,
+                textToSpeak = if (canSpeak) reinforcementText else null,
+                repCardCueText = reinforcementText,
+                lowConfidenceFlag = false,
+                logEntry = entry
+            )
+        }
+
+        previousRepFaultIds = currentFaultIds
+
+        // Filter out faults silenced for the remainder of the set (after 3rd occurrence tip)
+        val unsilenced = actionableFaults.filter { it.faultId !in silencedFaultsInSet }
+        if (unsilenced.isEmpty()) {
+            val top = selectHighestPriorityFault(actionableFaults) { true }!!
+            val cardText = CueLibrary.entryFor(top.faultId)?.betweenRepCue ?: CueLibrary.entryFor(top.faultId)?.liveCue
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = top.faultId,
+                text = cardText ?: "",
+                triggerValues = "measured=${top.measuredValue}, threshold=${top.thresholdUsed}",
+                delivered = false,
+                suppressedReason = "silenced_after_tip_escalation"
+            )
+            cueLog += entry
+            return CueDecision(false, null, cardText, false, entry)
+        }
+
+        // CUE-5: Check if any fault just hit its 3rd occurrence -> escalate to tip, then silence for rest of set
+        val thirdOccurrenceCandidate = selectHighestPriorityFault(
+            unsilenced.filter { (faultOccurrencesInSet[it.faultId] ?: 0) >= 3 }
+        ) { CueLibrary.entryFor(it.faultId)?.tip != null || CueLibrary.entryFor(it.faultId)?.betweenRepCue != null }
+
+        if (thirdOccurrenceCandidate != null) {
+            val libEntry = CueLibrary.entryFor(thirdOccurrenceCandidate.faultId)
+            val tipText = libEntry?.tip ?: libEntry?.betweenRepCue ?: ""
+            silencedFaultsInSet += thirdOccurrenceCandidate.faultId
+            lastSpokenRepFaultId = thirdOccurrenceCandidate.faultId
+            lastSeenRepIndexForFault[thirdOccurrenceCandidate.faultId] = repEval.repNumber
+
+            val canSpeak = cueTimingMode != CueTimingMode.MODE_C && inDetectedPause
+            val suppressed = when {
+                cueTimingMode == CueTimingMode.MODE_C -> "mode_c_silent"
+                !inDetectedPause -> "no_between_rep_pause"
+                else -> null
+            }
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = thirdOccurrenceCandidate.faultId,
+                text = tipText,
+                triggerValues = "occurrence=3, measured=${thirdOccurrenceCandidate.measuredValue}",
+                delivered = canSpeak,
+                suppressedReason = suppressed
+            )
+            cueLog += entry
+            return CueDecision(
+                shouldSpeak = canSpeak,
+                textToSpeak = if (canSpeak) tipText else null,
+                repCardCueText = tipText,
+                lowConfidenceFlag = false,
+                logEntry = entry
+            )
+        }
+
+        // CUE-5: The same fault cue is not repeated on consecutive reps
+        val nonConsecutiveCandidates = unsilenced.filter { it.faultId != lastSpokenRepFaultId }
+        if (nonConsecutiveCandidates.isEmpty()) {
+            val suppressedFault = unsilenced.first()
+            val libEntry = CueLibrary.entryFor(suppressedFault.faultId)
+            val cardText = libEntry?.betweenRepCue ?: libEntry?.liveCue ?: ""
+            lastSpokenRepFaultId = null
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = suppressedFault.faultId,
+                text = cardText,
+                triggerValues = "measured=${suppressedFault.measuredValue}",
+                delivered = false,
+                suppressedReason = "consecutive_rep_repeat_suppressed"
+            )
+            cueLog += entry
+            return CueDecision(false, null, cardText, false, entry)
+        }
+
+        val chosen = selectHighestPriorityFault(nonConsecutiveCandidates) {
+            val e = CueLibrary.entryFor(it.faultId)
+            e?.betweenRepCue != null || e?.liveCue != null
+        } ?: return CueDecision(false, null, null, false, null)
+
+        val libEntry = CueLibrary.entryFor(chosen.faultId)
+        val cueText = libEntry?.betweenRepCue ?: libEntry?.liveCue ?: return CueDecision(false, null, null, false, null)
+
+        lastSeenRepIndexForFault[chosen.faultId] = repEval.repNumber
+        val canSpeak = cueTimingMode != CueTimingMode.MODE_C && inDetectedPause
+        if (canSpeak) {
+            lastSpokenRepFaultId = chosen.faultId
+        }
+        val suppressedReason = when {
+            cueTimingMode == CueTimingMode.MODE_C -> "mode_c_silent"
+            !inDetectedPause -> "no_between_rep_pause"
+            else -> null
+        }
+
+        val entry = CueLogEntry(
+            timestampMs = timestampMs,
+            faultIdOrEvent = chosen.faultId,
+            text = cueText,
+            triggerValues = "measured=${chosen.measuredValue}, threshold=${chosen.thresholdUsed}",
+            delivered = canSpeak,
+            suppressedReason = suppressedReason
+        )
+        cueLog += entry
+        return CueDecision(
+            shouldSpeak = canSpeak,
+            textToSpeak = if (canSpeak) cueText else null,
+            repCardCueText = cueText,
+            lowConfidenceFlag = false,
+            logEntry = entry
+        )
+    }
+
+    /**
+     * CUE-2: Choose highest severity, then most recently-unseen fault, ties broken by lift's priority order.
+     */
+    private fun selectHighestPriorityFault(
+        faults: List<DetectedFault>,
+        filter: (DetectedFault) -> Boolean
+    ): DetectedFault? {
+        return faults.filter(filter).minWithOrNull(
+            compareByDescending<DetectedFault> { it.severity }
+                .thenBy { lastSeenRepIndexForFault[it.faultId] ?: -1 }
+                .thenBy { CueLibrary.entryFor(it.faultId)?.priorityRank ?: Int.MAX_VALUE }
+        )
+    }
+}

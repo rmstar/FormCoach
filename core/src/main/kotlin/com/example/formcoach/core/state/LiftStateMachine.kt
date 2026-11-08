@@ -1,0 +1,771 @@
+package com.example.formcoach.core.state
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.Geometry
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.SideLandmarkIndices
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToLong
+
+@Serializable
+enum class SetState {
+    IDLE,
+    FRAMING,
+    ARMED,
+    SETUP,
+    REP,
+    PAUSE,
+    SET_END,
+    ANALYZING,
+    REVIEW
+}
+
+@Serializable
+enum class RepPhase {
+    NONE,
+    SETUP,
+    ECCENTRIC,
+    BOTTOM,
+    TOUCH,
+    CONCENTRIC,
+    BAR_AT_KNEE,
+    LOCKOUT,
+    RETURN_TO_START
+}
+
+@Serializable
+data class PhaseTimestamps(
+    val repStartMs: Long,
+    val concentricStartMs: Long,
+    val midPointMs: Long,
+    val lockoutMs: Long,
+    val eccentricStartMs: Long,
+    val bottomMs: Long? = null,
+    val repEndMs: Long
+) {
+    /**
+     * GEM-3 & REC-5: The 4 key phase-still instants per rep in raw recording time t_rec:
+     * (1) setup/rep start, (2) first 150 ms of concentric, (3) mid-point (bar-at-knee / bottom / mid-press), (4) lockout.
+     */
+    fun keyframeInstantsMs(): List<Long> = listOf(
+        repStartMs,
+        minOf(concentricStartMs + 150L, lockoutMs),
+        midPointMs,
+        lockoutMs
+    )
+}
+
+@Serializable
+data class SegmentedRep(
+    val repNumber: Int,
+    val counted: Boolean,
+    val isFailedRep: Boolean,
+    val phaseTimestamps: PhaseTimestamps,
+    val eccentricDurationSec: Double,
+    val concentricDurationSec: Double,
+    val bottomDwellSec: Double,
+    val pauseAfterSec: Double = 0.0,
+    val romCm: Double,
+    val peakConcentricVelocityMpS: Double,
+    val meanConcentricVelocityMpS: Double,
+    val frames: List<PoseFrame>,
+    val setupFrames: List<PoseFrame>
+)
+
+@Serializable
+data class StateMachineSnapshot(
+    val state: SetState,
+    val subPhase: RepPhase,
+    val repCount: Int,
+    val failedRepCount: Int,
+    val isPausedBetweenReps: Boolean,
+    val firstStaticSetupTimestampMs: Long?,
+    val lastRepEndTimestampMs: Long?,
+    val multiPersonDetected: Boolean,
+    val completedReps: List<SegmentedRep>
+)
+
+/**
+ * Deterministic lift state machine and rep segmenter (PRD Section 6: SEG-1..7).
+ * Operates identically on live frames and offline pose pass streams.
+ */
+class LiftStateMachine(
+    val liftType: LiftType,
+    val nearSide: BodySide = BodySide.LEFT,
+    val scalePxPerCm: Double = 3.5,
+    val profileHeightCm: Double = 175.0,
+    calibratedRomCm: Double? = null,
+    val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+    val requireGreenFramingToArm: Boolean = false
+) {
+    var currentState: SetState = SetState.FRAMING
+        private set
+
+    var currentSubPhase: RepPhase = RepPhase.NONE
+        private set
+
+    private val completedReps = mutableListOf<SegmentedRep>()
+    private val setupBuffer = mutableListOf<PoseFrame>()
+    private val currentRepFrames = mutableListOf<PoseFrame>()
+
+    private var prevFrame: PoseFrame? = null
+    private var prevBarHeightCm: Double? = null
+    private var prevBarXCm: Double? = null
+    private var prevHipHeightCm: Double? = null
+
+    private var staticStartCandidateMs: Long? = null
+    var firstStaticSetupTimestampMs: Long? = null
+        private set
+
+    var lastRepEndTimestampMs: Long? = null
+        private set
+
+    private var pauseCandidateStartMs: Long? = null
+    var isPausedBetweenReps: Boolean = false
+        private set
+
+    private var startBarHeightCm: Double? = null
+    private var startHipHeightCm: Double? = null
+    private var readyForNextRepFromTop: Boolean = true
+
+    private var repStartMs: Long = 0L
+    private var concentricStartMs: Long = 0L
+    private var eccentricStartMs: Long = 0L
+    private var bottomOrTouchMs: Long = 0L
+    private var barAtKneeMs: Long? = null
+    private var lockoutReachedMs: Long? = null
+
+    private var minBarHeightDuringRepCm: Double = Double.POSITIVE_INFINITY
+    private var maxBarHeightDuringRepCm: Double = Double.NEGATIVE_INFINITY
+    private var minHipHeightDuringRepCm: Double = Double.POSITIVE_INFINITY
+    private var maxHipHeightDuringRepCm: Double = Double.NEGATIVE_INFINITY
+    private var minBarHeightTimestampMs: Long = 0L
+    private var minHipHeightTimestampMs: Long = 0L
+
+    private var dynamicBaselineRomCm: Double? = calibratedRomCm
+    private var setStartTimestampMs: Long? = null
+    private var consecutiveDropoutFrames: Int = 0
+    var multiPersonDetected: Boolean = false
+        private set
+
+    fun manualArm(timestampMs: Long) {
+        if (currentState == SetState.IDLE || currentState == SetState.FRAMING) {
+            currentState = SetState.ARMED
+            if (setStartTimestampMs == null) setStartTimestampMs = timestampMs
+        }
+    }
+
+    fun manualEndSet() {
+        currentState = SetState.SET_END
+        currentSubPhase = RepPhase.NONE
+    }
+
+    fun processFrame(frame: PoseFrame): StateMachineSnapshot {
+        if (currentState == SetState.SET_END || currentState == SetState.ANALYZING || currentState == SetState.REVIEW) {
+            return snapshot()
+        }
+
+        if (setStartTimestampMs == null) {
+            setStartTimestampMs = frame.timestampMs
+        }
+
+        // SEG-4: 10-minute hard cap
+        val setElapsedSec = (frame.timestampMs - (setStartTimestampMs ?: frame.timestampMs)) / 1000.0
+        if (setElapsedSec >= thresholds.hardCapSetDurationSec &&
+            (currentState == SetState.SETUP || currentState == SetState.REP || currentState == SetState.PAUSE || currentState == SetState.ARMED)
+        ) {
+            finalizeTrailingPause(frame.timestampMs)
+            currentState = SetState.SET_END
+            currentSubPhase = RepPhase.NONE
+            return snapshot()
+        }
+
+        multiPersonDetected = frame.numPosesDetected > 1
+
+        val barPt = Geometry.barProxy(frame, nearSide, thresholds)
+        val hipPt = Geometry.effectiveJoint2D(
+            frame,
+            SideLandmarkIndices.hip(nearSide),
+            SideLandmarkIndices.hip(nearSide.opposite()),
+            thresholds
+        )
+
+        if (barPt == null || hipPt == null || frame.numPosesDetected == 0) {
+            consecutiveDropoutFrames += 1
+            if (frame.numPosesDetected == 0) {
+                prevFrame = null
+                prevBarHeightCm = null
+                prevBarXCm = null
+                prevHipHeightCm = null
+                staticStartCandidateMs = null
+            }
+            checkAutoSetEndOnWalkOff(frame)
+            return snapshot()
+        }
+        consecutiveDropoutFrames = 0
+
+        val barHeightCm = (frame.frameHeightPx - barPt.pointPx.y) / scalePxPerCm
+        val barXCm = barPt.pointPx.x / scalePxPerCm
+        val hipHeightCm = (frame.frameHeightPx - hipPt.pointPx.y) / scalePxPerCm
+
+        val dtSec = prevFrame?.let { ((frame.timestampMs - it.timestampMs) / 1000.0).coerceAtLeast(1e-3) } ?: (1.0 / 30.0)
+        val barVelYCmPerS = prevBarHeightCm?.let { (barHeightCm - it) / dtSec } ?: 0.0
+        val barVelXCmPerS = prevBarXCm?.let { (barXCm - it) / dtSec } ?: 0.0
+        val barSpeed2DCmPerS = kotlin.math.hypot(barVelXCmPerS, barVelYCmPerS)
+        val hipVelCmPerS = prevHipHeightCm?.let { (hipHeightCm - it) / dtSec } ?: 0.0
+
+        prevFrame = frame
+        prevBarHeightCm = barHeightCm
+        prevBarXCm = barXCm
+        prevHipHeightCm = hipHeightCm
+
+        when (currentState) {
+            SetState.IDLE, SetState.FRAMING, SetState.ARMED -> {
+                handlePreSetup(frame, barHeightCm, hipHeightCm, barSpeed2DCmPerS)
+            }
+            SetState.SETUP -> {
+                setupBuffer.add(frame)
+                handleSetupState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
+            }
+            SetState.PAUSE -> {
+                setupBuffer.add(frame)
+                handlePauseState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
+            }
+            SetState.REP -> {
+                currentRepFrames.add(frame)
+                handleRepState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
+            }
+            else -> Unit
+        }
+
+        return snapshot()
+    }
+
+    private fun handlePreSetup(
+        frame: PoseFrame,
+        barHeightCm: Double,
+        hipHeightCm: Double,
+        barVelCmPerS: Double
+    ) {
+        val framing = FramingEvaluator.evaluate(frame, liftType, nearSide, thresholds)
+        val framingAllowed = if (requireGreenFramingToArm) {
+            framing.overallState == FramingOverallState.GREEN
+        } else {
+            // REC-2: Only frames that pass FRM-1 (full body visible) may contribute to SETUP detection
+            framing.fullBodyVisible
+        }
+
+        if (!framingAllowed) {
+            staticStartCandidateMs = null
+            return
+        }
+
+        val inStartPosture = isLiftStartPosture(frame)
+        val isStatic = abs(barVelCmPerS) <= thresholds.autoArmStaticVelocityCmPerS * 1.5
+
+        if (inStartPosture && isStatic) {
+            val candidateStart = staticStartCandidateMs ?: frame.timestampMs.also { staticStartCandidateMs = it }
+            val heldSec = (frame.timestampMs - candidateStart) / 1000.0
+            if (heldSec >= thresholds.autoArmHoldSec) {
+                currentState = SetState.SETUP
+                currentSubPhase = RepPhase.SETUP
+                if (firstStaticSetupTimestampMs == null) {
+                    firstStaticSetupTimestampMs = candidateStart
+                }
+                startBarHeightCm = barHeightCm
+                startHipHeightCm = hipHeightCm
+                setupBuffer.clear()
+                setupBuffer.add(frame)
+            }
+        } else {
+            staticStartCandidateMs = null
+        }
+    }
+
+    private fun handleSetupState(
+        frame: PoseFrame,
+        barHeightCm: Double,
+        hipHeightCm: Double,
+        barVelCmPerS: Double,
+        hipVelCmPerS: Double
+    ) {
+        val baseBar = startBarHeightCm ?: barHeightCm.also { startBarHeightCm = it }
+        val baseHip = startHipHeightCm ?: hipHeightCm.also { startHipHeightCm = it }
+
+        if (abs(barVelCmPerS) <= thresholds.autoArmStaticVelocityCmPerS && isLiftStartPosture(frame)) {
+            // Refine baseline start height while stationary in setup
+            startBarHeightCm = 0.8 * baseBar + 0.2 * barHeightCm
+            startHipHeightCm = 0.8 * baseHip + 0.2 * hipHeightCm
+        }
+
+        if (shouldEnterRepFromSetup(barHeightCm, hipHeightCm, baseBar, baseHip, barVelCmPerS, hipVelCmPerS)) {
+            beginRep(frame, barHeightCm, hipHeightCm)
+            return
+        }
+
+        // Check if lifter walked away after completing reps
+        checkAutoSetEndFromIdle(frame, barVelCmPerS)
+    }
+
+    private fun handlePauseState(
+        frame: PoseFrame,
+        barHeightCm: Double,
+        hipHeightCm: Double,
+        barVelCmPerS: Double,
+        hipVelCmPerS: Double
+    ) {
+        val baseBar = startBarHeightCm ?: barHeightCm
+        val baseHip = startHipHeightCm ?: hipHeightCm
+
+        // SEG-5: Pause detection: bar proxy speed < 2 cm/s for >= 0.6 s at the rep's end position
+        if (abs(barVelCmPerS) < thresholds.pauseMaxVelocityCmPerS) {
+            val pStart = pauseCandidateStartMs ?: frame.timestampMs.also { pauseCandidateStartMs = it }
+            if ((frame.timestampMs - pStart) / 1000.0 >= thresholds.pauseMinDurationSec) {
+                isPausedBetweenReps = true
+            }
+        } else {
+            pauseCandidateStartMs = null
+        }
+
+        if (!readyForNextRepFromTop) {
+            if (abs(barHeightCm - baseBar) <= 6.0 && abs(hipHeightCm - baseHip) <= 6.0 && abs(barVelCmPerS) <= 5.0) {
+                readyForNextRepFromTop = true
+            } else {
+                checkAutoSetEndFromIdle(frame, barVelCmPerS)
+                return
+            }
+        }
+
+        if (shouldEnterRepFromSetup(barHeightCm, hipHeightCm, baseBar, baseHip, barVelCmPerS, hipVelCmPerS)) {
+            finalizeTrailingPause(frame.timestampMs)
+            beginRep(frame, barHeightCm, hipHeightCm)
+            return
+        }
+
+        checkAutoSetEndFromIdle(frame, barVelCmPerS)
+    }
+
+    private fun shouldEnterRepFromSetup(
+        barHeightCm: Double,
+        hipHeightCm: Double,
+        baseBarCm: Double,
+        baseHipCm: Double,
+        barVelCmPerS: Double,
+        hipVelCmPerS: Double
+    ): Boolean {
+        return when (liftType) {
+            LiftType.DEADLIFT -> {
+                // Bar leaves floor: bar height > start + 3 cm with upward velocity
+                (barHeightCm - baseBarCm) >= 3.0 && barVelCmPerS > 4.0
+            }
+            LiftType.OVERHEAD_PRESS -> {
+                // Bar rises from rack
+                (barHeightCm - baseBarCm) >= 4.0 && barVelCmPerS > 4.0
+            }
+            LiftType.BACK_SQUAT -> {
+                // Eccentric: hip descends > 5 cm
+                (baseHipCm - hipHeightCm) >= 5.0 && hipVelCmPerS < -4.0
+            }
+            LiftType.BENCH_PRESS -> {
+                // Eccentric: bar descends > 4 cm toward chest
+                (baseBarCm - barHeightCm) >= 4.0 && barVelCmPerS < -4.0
+            }
+        }
+    }
+
+    private fun beginRep(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double) {
+        currentState = SetState.REP
+        isPausedBetweenReps = false
+        pauseCandidateStartMs = null
+        repStartMs = setupBuffer.firstOrNull()?.timestampMs ?: frame.timestampMs
+        currentRepFrames.clear()
+        currentRepFrames.addAll(setupBuffer.takeLast(5))
+        currentRepFrames.add(frame)
+
+        minBarHeightDuringRepCm = minOf(barHeightCm, startBarHeightCm ?: barHeightCm)
+        maxBarHeightDuringRepCm = maxOf(barHeightCm, startBarHeightCm ?: barHeightCm)
+        minHipHeightDuringRepCm = minOf(hipHeightCm, startHipHeightCm ?: hipHeightCm)
+        maxHipHeightDuringRepCm = maxOf(hipHeightCm, startHipHeightCm ?: hipHeightCm)
+        minBarHeightTimestampMs = frame.timestampMs
+        minHipHeightTimestampMs = frame.timestampMs
+        barAtKneeMs = null
+        lockoutReachedMs = null
+
+        when (liftType) {
+            LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS -> {
+                currentSubPhase = RepPhase.CONCENTRIC
+                concentricStartMs = frame.timestampMs
+                eccentricStartMs = frame.timestampMs
+                bottomOrTouchMs = frame.timestampMs
+            }
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -> {
+                currentSubPhase = RepPhase.ECCENTRIC
+                eccentricStartMs = frame.timestampMs
+                concentricStartMs = frame.timestampMs
+                bottomOrTouchMs = frame.timestampMs
+            }
+        }
+    }
+
+    private fun handleRepState(
+        frame: PoseFrame,
+        barHeightCm: Double,
+        hipHeightCm: Double,
+        barVelCmPerS: Double,
+        hipVelCmPerS: Double
+    ) {
+        if (barHeightCm < minBarHeightDuringRepCm - 0.10 && barVelCmPerS < -4.0) {
+            minBarHeightTimestampMs = frame.timestampMs
+        }
+        minBarHeightDuringRepCm = minOf(minBarHeightDuringRepCm, barHeightCm)
+        maxBarHeightDuringRepCm = maxOf(maxBarHeightDuringRepCm, barHeightCm)
+        if (hipHeightCm < minHipHeightDuringRepCm - 0.10 && hipVelCmPerS < -4.0) {
+            minHipHeightTimestampMs = frame.timestampMs
+        }
+        minHipHeightDuringRepCm = minOf(minHipHeightDuringRepCm, hipHeightCm)
+        maxHipHeightDuringRepCm = maxOf(maxHipHeightDuringRepCm, hipHeightCm)
+
+        val baseBar = startBarHeightCm ?: barHeightCm
+        val minPhaseMs = thresholds.minPhaseDurationMs.roundToLong()
+
+        when (liftType) {
+            LiftType.DEADLIFT -> {
+                val kneePt = Geometry.effectiveJoint2D(
+                    frame,
+                    SideLandmarkIndices.knee(nearSide),
+                    SideLandmarkIndices.knee(nearSide.opposite()),
+                    thresholds
+                )
+                val kneeHeightCm = kneePt?.let { (frame.frameHeightPx - it.pointPx.y) / scalePxPerCm }
+
+                if (currentSubPhase == RepPhase.CONCENTRIC || currentSubPhase == RepPhase.BAR_AT_KNEE) {
+                    if (barAtKneeMs == null && kneeHeightCm != null && barHeightCm >= kneeHeightCm) {
+                        barAtKneeMs = frame.timestampMs
+                        currentSubPhase = RepPhase.BAR_AT_KNEE
+                    }
+                    val hipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val kneeAng = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val romSoFar = maxBarHeightDuringRepCm - baseBar
+                    val aboveKneeForLockout = kneeHeightCm == null || barHeightCm >= kneeHeightCm + 6.0
+                    val lockoutMet = romSoFar >= 22.0 && aboveKneeForLockout &&
+                        hipAng >= 145.0 && kneeAng >= 145.0 && abs(barVelCmPerS) <= 15.0 &&
+                        (frame.timestampMs - concentricStartMs) >= minPhaseMs
+
+                    if (lockoutMet) {
+                        currentSubPhase = RepPhase.LOCKOUT
+                        lockoutReachedMs = frame.timestampMs
+                    } else if (barHeightCm <= baseBar + 3.5 && (frame.timestampMs - concentricStartMs) >= minPhaseMs * 2) {
+                        // Reversed before lockout -> failed/partial rep (SEG-7)
+                        if (romSoFar >= 8.0) {
+                            recordCompletedOrFailedRep(frame, isLockoutAchieved = false)
+                        } else {
+                            transitionToPauseOrSetup(frame)
+                        }
+                    }
+                } else if (currentSubPhase == RepPhase.LOCKOUT) {
+                    if (barVelCmPerS < -5.0 || (maxBarHeightDuringRepCm - barHeightCm) >= 3.0) {
+                        currentSubPhase = RepPhase.ECCENTRIC
+                        eccentricStartMs = frame.timestampMs
+                    }
+                } else if (currentSubPhase == RepPhase.ECCENTRIC) {
+                    if (barHeightCm <= baseBar + 4.5 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs
+                    ) {
+                        recordCompletedOrFailedRep(frame, isLockoutAchieved = true)
+                    }
+                }
+            }
+
+            LiftType.OVERHEAD_PRESS -> {
+                val nose = frame.imageLandmark(com.example.formcoach.core.pose.LandmarkIndex.NOSE)
+                val noseHeightCm = (frame.frameHeightPx - nose.toPixelY(frame.frameHeightPx)) / scalePxPerCm
+                if (currentSubPhase == RepPhase.CONCENTRIC) {
+                    val elbowAng = Geometry.elbowAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val lockoutMet = elbowAng >= 145.0 && barHeightCm > noseHeightCm &&
+                        abs(barVelCmPerS) <= 20.0 && (frame.timestampMs - concentricStartMs) >= minPhaseMs
+
+                    if (lockoutMet) {
+                        currentSubPhase = RepPhase.LOCKOUT
+                        lockoutReachedMs = frame.timestampMs
+                    } else if (barHeightCm <= baseBar + 3.5 && (frame.timestampMs - concentricStartMs) >= minPhaseMs * 2) {
+                        val romSoFar = maxBarHeightDuringRepCm - baseBar
+                        if (romSoFar >= 8.0) {
+                            recordCompletedOrFailedRep(frame, isLockoutAchieved = false)
+                        } else {
+                            transitionToPauseOrSetup(frame)
+                        }
+                    }
+                } else if (currentSubPhase == RepPhase.LOCKOUT) {
+                    if (barVelCmPerS < -5.0 || (maxBarHeightDuringRepCm - barHeightCm) >= 3.0) {
+                        currentSubPhase = RepPhase.ECCENTRIC
+                        eccentricStartMs = frame.timestampMs
+                    }
+                } else if (currentSubPhase == RepPhase.ECCENTRIC) {
+                    if (barHeightCm <= baseBar + 5.0 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs
+                    ) {
+                        recordCompletedOrFailedRep(frame, isLockoutAchieved = true)
+                    }
+                }
+            }
+
+            LiftType.BACK_SQUAT -> {
+                val baseHip = startHipHeightCm ?: hipHeightCm
+                if (currentSubPhase == RepPhase.ECCENTRIC) {
+                    val descendedCm = baseHip - minHipHeightDuringRepCm
+                    if (descendedCm >= 8.0 && (hipHeightCm - minHipHeightDuringRepCm) >= 1.5 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs
+                    ) {
+                        currentSubPhase = RepPhase.CONCENTRIC
+                        bottomOrTouchMs = minHipHeightTimestampMs
+                        concentricStartMs = minHipHeightTimestampMs
+                    }
+                } else if (currentSubPhase == RepPhase.CONCENTRIC) {
+                    val hipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val kneeAng = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val returnedNearTop = hipHeightCm >= baseHip - 9.0
+                    if (returnedNearTop && hipAng >= 145.0 && kneeAng >= 145.0 && abs(hipVelCmPerS) <= 5.0 &&
+                        (frame.timestampMs - concentricStartMs) >= minPhaseMs
+                    ) {
+                        lockoutReachedMs = frame.timestampMs
+                        recordCompletedOrFailedRep(frame, isLockoutAchieved = true)
+                    } else if (hipVelCmPerS < -6.0 && (hipHeightCm - minHipHeightDuringRepCm) >= 4.0 &&
+                        hipHeightCm < baseHip - 10.0 && (frame.timestampMs - concentricStartMs) >= minPhaseMs
+                    ) {
+                        // Reversed mid-ascent -> failed rep (SEG-7)
+                        recordCompletedOrFailedRep(frame, isLockoutAchieved = false)
+                    }
+                }
+            }
+
+            LiftType.BENCH_PRESS -> {
+                if (currentSubPhase == RepPhase.ECCENTRIC) {
+                    val descendedCm = baseBar - minBarHeightDuringRepCm
+                    if (descendedCm >= 6.0 && (barHeightCm - minBarHeightDuringRepCm) >= 1.5 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs
+                    ) {
+                        currentSubPhase = RepPhase.CONCENTRIC
+                        bottomOrTouchMs = minBarHeightTimestampMs
+                        concentricStartMs = minBarHeightTimestampMs
+                    }
+                } else if (currentSubPhase == RepPhase.CONCENTRIC) {
+                    val elbowAng = Geometry.elbowAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val returnedNearTop = barHeightCm >= baseBar - 8.0
+                    if (returnedNearTop && elbowAng >= 145.0 && abs(barVelCmPerS) <= 5.0 &&
+                        (frame.timestampMs - concentricStartMs) >= minPhaseMs
+                    ) {
+                        lockoutReachedMs = frame.timestampMs
+                        recordCompletedOrFailedRep(frame, isLockoutAchieved = true)
+                    } else if (barVelCmPerS < -6.0 && (barHeightCm - minBarHeightDuringRepCm) >= 4.0 &&
+                        barHeightCm < baseBar - 10.0 && (frame.timestampMs - concentricStartMs) >= minPhaseMs
+                    ) {
+                        recordCompletedOrFailedRep(frame, isLockoutAchieved = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun recordCompletedOrFailedRep(endFrame: PoseFrame, isLockoutAchieved: Boolean) {
+        val repRomCm = max(0.0, maxBarHeightDuringRepCm - minBarHeightDuringRepCm)
+        val expectedRom = dynamicBaselineRomCm
+        val meetsRomThreshold = if (expectedRom == null) {
+            repRomCm >= 12.0
+        } else {
+            repRomCm >= expectedRom * thresholds.minRomFraction
+        }
+
+        val counted = isLockoutAchieved && meetsRomThreshold
+        val isFailed = !counted
+
+        if (counted && dynamicBaselineRomCm == null) {
+            dynamicBaselineRomCm = repRomCm
+        }
+
+        val lockoutTs = lockoutReachedMs ?: endFrame.timestampMs
+        val midTs = when (liftType) {
+            LiftType.DEADLIFT -> barAtKneeMs ?: ((concentricStartMs + lockoutTs) / 2)
+            LiftType.OVERHEAD_PRESS -> (concentricStartMs + lockoutTs) / 2
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -> bottomOrTouchMs
+        }
+
+        val phaseTimestamps = PhaseTimestamps(
+            repStartMs = repStartMs,
+            concentricStartMs = concentricStartMs,
+            midPointMs = midTs,
+            lockoutMs = lockoutTs,
+            eccentricStartMs = eccentricStartMs,
+            bottomMs = if (liftType == LiftType.BACK_SQUAT || liftType == LiftType.BENCH_PRESS) bottomOrTouchMs else null,
+            repEndMs = endFrame.timestampMs
+        )
+
+        val concentricWindow = currentRepFrames.filter {
+            it.timestampMs in concentricStartMs..max(concentricStartMs, lockoutTs)
+        }.ifEmpty { currentRepFrames }
+
+        val velocities = Geometry.centralDifferenceVelocitiesMpS(concentricWindow, nearSide, scalePxPerCm, thresholds)
+            .filter { it > 0.0 }
+        val peakVel = velocities.maxOrNull() ?: 0.0
+        val meanVel = if (velocities.isNotEmpty()) velocities.average() else 0.0
+
+        val eccentricSec = when (liftType) {
+            LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS ->
+                max(0.0, (endFrame.timestampMs - eccentricStartMs) / 1000.0)
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS ->
+                max(0.0, (bottomOrTouchMs - eccentricStartMs) / 1000.0)
+        }
+        val concentricSec = max(0.0, (lockoutTs - concentricStartMs) / 1000.0)
+
+        val nextNumber = if (counted) {
+            completedReps.count { it.counted } + 1
+        } else {
+            completedReps.count { it.counted }
+        }
+
+        completedReps += SegmentedRep(
+            repNumber = nextNumber,
+            counted = counted,
+            isFailedRep = isFailed,
+            phaseTimestamps = phaseTimestamps,
+            eccentricDurationSec = eccentricSec,
+            concentricDurationSec = concentricSec,
+            bottomDwellSec = computeBottomDwellSec(),
+            romCm = repRomCm,
+            peakConcentricVelocityMpS = peakVel,
+            meanConcentricVelocityMpS = meanVel,
+            frames = currentRepFrames.toList(),
+            setupFrames = setupBuffer.toList()
+        )
+
+        lastRepEndTimestampMs = endFrame.timestampMs
+        readyForNextRepFromTop = isLockoutAchieved || (liftType == LiftType.DEADLIFT || liftType == LiftType.OVERHEAD_PRESS)
+        transitionToPauseOrSetup(endFrame)
+    }
+
+    private fun computeBottomDwellSec(): Double {
+        if (currentRepFrames.size < 2) return 0.1
+        val dtSec = (currentRepFrames.last().timestampMs - currentRepFrames.first().timestampMs)
+            .toDouble() / 1000.0 / (currentRepFrames.size - 1).coerceAtLeast(1)
+        val vels = Geometry.centralDifferenceVelocitiesMpS(currentRepFrames, nearSide, scalePxPerCm, thresholds)
+        var nearBottomCount = 0
+        for (i in currentRepFrames.indices) {
+            val f = currentRepFrames[i]
+            val bp = Geometry.barProxy(f, nearSide, thresholds) ?: continue
+            val barHeightCm = (f.frameHeightPx - bp.pointPx.y) / scalePxPerCm
+            val velMpS = abs(vels.getOrElse(i) { 0.0 })
+            if ((barHeightCm - minBarHeightDuringRepCm) <= 0.60 && velMpS <= 0.10) {
+                nearBottomCount += 1
+            }
+        }
+        return (nearBottomCount * dtSec).coerceAtLeast(0.01)
+    }
+
+    private fun transitionToPauseOrSetup(frame: PoseFrame) {
+        currentState = SetState.PAUSE
+        currentSubPhase = RepPhase.SETUP
+        pauseCandidateStartMs = frame.timestampMs
+        isPausedBetweenReps = false
+        setupBuffer.clear()
+        setupBuffer.add(frame)
+    }
+
+    private fun finalizeTrailingPause(nowMs: Long) {
+        val lastIdx = completedReps.lastIndex
+        if (lastIdx >= 0) {
+            val lastRep = completedReps[lastIdx]
+            if (lastRep.pauseAfterSec == 0.0 && nowMs > lastRep.phaseTimestamps.repEndMs) {
+                val pauseSec = (nowMs - lastRep.phaseTimestamps.repEndMs) / 1000.0
+                completedReps[lastIdx] = lastRep.copy(pauseAfterSec = pauseSec)
+            }
+        }
+    }
+
+    private fun checkAutoSetEndFromIdle(frame: PoseFrame, barVelCmPerS: Double) {
+        val lastEnd = lastRepEndTimestampMs ?: return
+        val idleSec = (frame.timestampMs - lastEnd) / 1000.0
+        if (idleSec >= thresholds.autoEndIdleSec) {
+            val notInSetup = !isLiftStartPosture(frame)
+            val barStatic = abs(barVelCmPerS) <= thresholds.autoArmStaticVelocityCmPerS * 1.5
+            if (notInSetup || barStatic) {
+                finalizeTrailingPause(lastEnd)
+                currentState = SetState.SET_END
+                currentSubPhase = RepPhase.NONE
+            }
+        }
+    }
+
+    private fun checkAutoSetEndOnWalkOff(frame: PoseFrame) {
+        val lastEnd = lastRepEndTimestampMs ?: firstStaticSetupTimestampMs ?: return
+        val idleSec = (frame.timestampMs - lastEnd) / 1000.0
+        if (idleSec >= thresholds.autoEndIdleSec || (completedReps.isNotEmpty() && consecutiveDropoutFrames >= 30)) {
+            finalizeTrailingPause(lastEnd)
+            currentState = SetState.SET_END
+            currentSubPhase = RepPhase.NONE
+        }
+    }
+
+    /**
+     * Section 6.2: Lift-specific start postures for arming/setup.
+     */
+    fun isLiftStartPosture(frame: PoseFrame): Boolean {
+        val bar = Geometry.barProxy(frame, nearSide, thresholds) ?: return false
+        val farSide = nearSide.opposite()
+        val shoulder = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds) ?: return false
+        val hip = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds) ?: return false
+        val knee = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds) ?: return false
+
+        return when (liftType) {
+            LiftType.DEADLIFT -> {
+                // Lifter bent over, wrists near/below knee height, bar proxy within 15 cm of floor line
+                val backAng = Geometry.backAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val ankle = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.ankle(nearSide), SideLandmarkIndices.ankle(farSide), thresholds)
+                val wristBelowOrNearKnee = bar.pointPx.y >= knee.pointPx.y - (5.0 * scalePxPerCm)
+                val nearFloor = if (ankle != null) {
+                    abs(ankle.pointPx.y - bar.pointPx.y) <= 18.0 * scalePxPerCm
+                } else {
+                    bar.normalizedPoint.y >= 0.65
+                }
+                backAng in 8.0..68.0 && wristBelowOrNearKnee && nearFloor
+            }
+            LiftType.BACK_SQUAT -> {
+                // Standing with bar proxy at shoulder height
+                val hipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val kneeAng = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val barNearShoulder = abs(bar.pointPx.y - shoulder.pointPx.y) <= 18.0 * scalePxPerCm
+                hipAng >= 150.0 && kneeAng >= 150.0 && barNearShoulder && shoulder.pointPx.y < hip.pointPx.y
+            }
+            LiftType.BENCH_PRESS -> {
+                // Lying, arms extended, bar proxy above shoulder
+                val backAng = Geometry.backAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val elbowAng = Geometry.elbowAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val barAboveShoulder = bar.pointPx.y < shoulder.pointPx.y - (8.0 * scalePxPerCm)
+                backAng <= 30.0 && elbowAng >= 150.0 && barAboveShoulder
+            }
+            LiftType.OVERHEAD_PRESS -> {
+                // Standing, bar proxy at clavicle/shoulder height
+                val hipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val kneeAng = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: return false
+                val barNearClavicle = abs(bar.pointPx.y - shoulder.pointPx.y) <= 18.0 * scalePxPerCm
+                hipAng >= 150.0 && kneeAng >= 150.0 && barNearClavicle && shoulder.pointPx.y < hip.pointPx.y
+            }
+        }
+    }
+
+    fun snapshot(): StateMachineSnapshot = StateMachineSnapshot(
+        state = currentState,
+        subPhase = currentSubPhase,
+        repCount = completedReps.count { it.counted },
+        failedRepCount = completedReps.count { it.isFailedRep },
+        isPausedBetweenReps = isPausedBetweenReps,
+        firstStaticSetupTimestampMs = firstStaticSetupTimestampMs,
+        lastRepEndTimestampMs = lastRepEndTimestampMs,
+        multiPersonDetected = multiPersonDetected,
+        completedReps = completedReps.toList()
+    )
+}

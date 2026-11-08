@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SetLocalizer.kt</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">core</a> &gt; <a href="index.source.html" class="el_package">com.example.formcoach.core.state</a> &gt; <span class="el_source">SetLocalizer.kt</span></div><h1>SetLocalizer.kt</h1><pre class="source lang-java linenums">package com.example.formcoach.core.state
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.Geometry
+import com.example.formcoach.core.pose.NearSideSelector
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.PoseFrameSmoother
+import kotlinx.serialization.Serializable
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToLong
+
+<span class="fc" id="L15">@Serializable</span>
+enum class RecordingSegmentClass {
+<span class="fc" id="L17">    PRE,</span>
+<span class="fc" id="L18">    SET,</span>
+<span class="fc" id="L19">    POST</span>
+<span class="fc" id="L20">}</span>
+
+<span class="fc" id="L22">@Serializable</span>
+<span class="fc" id="L23">data class LocalizedSetResult(</span>
+<span class="fc" id="L24">    val nearSide: BodySide,</span>
+<span class="fc" id="L25">    val scalePxPerCm: Double,</span>
+<span class="pc" id="L26">    val setStartRawMs: Long,</span>
+<span class="pc" id="L27">    val setEndRawMs: Long,</span>
+<span class="pc" id="L28">    val requestedTrimStartRawMs: Long,</span>
+<span class="pc" id="L29">    val requestedTrimEndRawMs: Long,</span>
+<span class="fc" id="L30">    val frameClassifications: List&lt;RecordingSegmentClass&gt;,</span>
+<span class="fc" id="L31">    val smoothedFrames: List&lt;PoseFrame&gt;,</span>
+<span class="fc" id="L32">    val stateMachineSnapshot: StateMachineSnapshot</span>
+)
+
+/**
+ * REC-1..7 &amp; POSE-12:
+ * Runs over an offline landmark stream, smooths landmarks, selects the near side and scale,
+ * localizes the set into PRE / SET / POST, and computes the trim window in raw recording time `t_rec`.
+ */
+object SetLocalizer {
+
+<span class="fc" id="L42">    fun localizeAndSegment(</span>
+        rawFrames: List&lt;PoseFrame&gt;,
+        liftType: LiftType,
+<span class="fc" id="L45">        profileHeightCm: Double = 175.0,</span>
+<span class="fc" id="L46">        calibratedRomCm: Double? = null,</span>
+<span class="nc" id="L47">        overrideScalePxPerCm: Double? = null,</span>
+<span class="fc" id="L48">        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS</span>
+    ): LocalizedSetResult {
+<span class="pc bpc" id="L50" title="1 of 2 branches missed.">        if (rawFrames.isEmpty()) {</span>
+<span class="nc" id="L51">            return LocalizedSetResult(</span>
+<span class="nc" id="L52">                nearSide = BodySide.LEFT,</span>
+<span class="nc bnc" id="L53" title="All 2 branches missed.">                scalePxPerCm = overrideScalePxPerCm ?: 3.5,</span>
+<span class="nc" id="L54">                setStartRawMs = 0L,</span>
+<span class="nc" id="L55">                setEndRawMs = 0L,</span>
+<span class="nc" id="L56">                requestedTrimStartRawMs = 0L,</span>
+<span class="nc" id="L57">                requestedTrimEndRawMs = 0L,</span>
+<span class="nc" id="L58">                frameClassifications = emptyList(),</span>
+<span class="nc" id="L59">                smoothedFrames = emptyList(),</span>
+<span class="nc" id="L60">                stateMachineSnapshot = StateMachineSnapshot(</span>
+<span class="nc" id="L61">                    state = SetState.IDLE,</span>
+<span class="nc" id="L62">                    subPhase = RepPhase.NONE,</span>
+<span class="nc" id="L63">                    repCount = 0,</span>
+<span class="nc" id="L64">                    failedRepCount = 0,</span>
+<span class="nc" id="L65">                    isPausedBetweenReps = false,</span>
+<span class="nc" id="L66">                    firstStaticSetupTimestampMs = null,</span>
+<span class="nc" id="L67">                    lastRepEndTimestampMs = null,</span>
+<span class="nc" id="L68">                    multiPersonDetected = false,</span>
+<span class="nc" id="L69">                    completedReps = emptyList()</span>
+                )
+            )
+        }
+
+<span class="fc" id="L74">        val smoother = PoseFrameSmoother(thresholds)</span>
+<span class="fc" id="L75">        val smoothedFrames = rawFrames.map { smoother.smooth(it) }</span>
+
+<span class="fc bfc" id="L77" title="All 2 branches covered.">        val validFrames = smoothedFrames.filter { it.numPosesDetected &gt;= 1 }</span>
+<span class="pc bpc" id="L78" title="1 of 2 branches missed.">        val nearSide = NearSideSelector.selectNearSide(validFrames.ifEmpty { smoothedFrames })</span>
+
+<span class="pc bpc" id="L80" title="3 of 4 branches missed.">        val scalePxPerCm = overrideScalePxPerCm</span>
+<span class="nc" id="L81">            ?: Geometry.standingScalePxPerCm(validFrames, profileHeightCm, thresholds)</span>
+<span class="nc" id="L82">            ?: 3.5</span>
+
+<span class="fc" id="L84">        val stateMachine = LiftStateMachine(</span>
+<span class="fc" id="L85">            liftType = liftType,</span>
+<span class="fc" id="L86">            nearSide = nearSide,</span>
+<span class="fc" id="L87">            scalePxPerCm = scalePxPerCm,</span>
+<span class="fc" id="L88">            profileHeightCm = profileHeightCm,</span>
+<span class="fc" id="L89">            calibratedRomCm = calibratedRomCm,</span>
+<span class="fc" id="L90">            thresholds = thresholds,</span>
+<span class="fc" id="L91">            requireGreenFramingToArm = false</span>
+        )
+
+<span class="fc" id="L94">        smoothedFrames.forEach { stateMachine.processFrame(it) }</span>
+<span class="fc" id="L95">        val snap = stateMachine.snapshot()</span>
+
+<span class="fc" id="L97">        val firstRecordingMs = smoothedFrames.first().timestampMs</span>
+<span class="fc" id="L98">        val lastRecordingMs = smoothedFrames.last().timestampMs</span>
+
+<span class="pc bpc" id="L100" title="3 of 4 branches missed.">        val setStartRawMs = snap.firstStaticSetupTimestampMs</span>
+<span class="nc bnc" id="L101" title="All 4 branches missed.">            ?: snap.completedReps.firstOrNull()?.phaseTimestamps?.repStartMs</span>
+<span class="nc" id="L102">            ?: firstRecordingMs</span>
+
+<span class="pc bpc" id="L104" title="3 of 4 branches missed.">        val setEndRawMs = snap.lastRepEndTimestampMs</span>
+<span class="nc bnc" id="L105" title="All 4 branches missed.">            ?: snap.completedReps.lastOrNull()?.phaseTimestamps?.repEndMs</span>
+<span class="nc" id="L106">            ?: lastRecordingMs</span>
+
+<span class="fc" id="L108">        val leadInMs = (thresholds.leadInSecondsFor(liftType) * 1000.0).roundToLong()</span>
+<span class="fc" id="L109">        val leadOutMs = (thresholds.leadOutSec * 1000.0).roundToLong()</span>
+
+<span class="fc" id="L111">        val requestedTrimStartRawMs = max(firstRecordingMs, setStartRawMs - leadInMs)</span>
+<span class="fc" id="L112">        val requestedTrimEndRawMs = min(lastRecordingMs, setEndRawMs + leadOutMs)</span>
+
+<span class="fc" id="L114">        val classifications = smoothedFrames.map { f -&gt;</span>
+<span class="fc" id="L115">            when {</span>
+<span class="fc bfc" id="L116" title="All 2 branches covered.">                f.timestampMs &lt; setStartRawMs -&gt; RecordingSegmentClass.PRE</span>
+<span class="fc bfc" id="L117" title="All 2 branches covered.">                f.timestampMs &lt;= setEndRawMs -&gt; RecordingSegmentClass.SET</span>
+<span class="fc" id="L118">                else -&gt; RecordingSegmentClass.POST</span>
+<span class="fc" id="L119">            }</span>
+        }
+
+<span class="fc" id="L122">        return LocalizedSetResult(</span>
+<span class="fc" id="L123">            nearSide = nearSide,</span>
+<span class="fc" id="L124">            scalePxPerCm = scalePxPerCm,</span>
+<span class="fc" id="L125">            setStartRawMs = setStartRawMs,</span>
+<span class="fc" id="L126">            setEndRawMs = setEndRawMs,</span>
+<span class="fc" id="L127">            requestedTrimStartRawMs = requestedTrimStartRawMs,</span>
+<span class="fc" id="L128">            requestedTrimEndRawMs = requestedTrimEndRawMs,</span>
+<span class="fc" id="L129">            frameClassifications = classifications,</span>
+<span class="fc" id="L130">            smoothedFrames = smoothedFrames,</span>
+<span class="fc" id="L131">            stateMachineSnapshot = snap</span>
+        )
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.16.202610240946</span></div></body></html>

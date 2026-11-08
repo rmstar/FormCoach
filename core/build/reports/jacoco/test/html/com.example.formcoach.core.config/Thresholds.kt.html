@@ -1,0 +1,454 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Thresholds.kt</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">core</a> &gt; <a href="index.source.html" class="el_package">com.example.formcoach.core.config</a> &gt; <span class="el_source">Thresholds.kt</span></div><h1>Thresholds.kt</h1><pre class="source lang-java linenums">package com.example.formcoach.core.config
+
+import kotlinx.serialization.Serializable
+
+/**
+ * PRD Section 0 (#3, #6), Sections 5–9, DEV-4:
+ * All numeric thresholds, model IDs, fps, media resolution, and thinking level are named
+ * constants surfaced in Settings with a reset-to-defaults action. Never inline them.
+ */
+<span class="fc" id="L10">@Serializable</span>
+<span class="fc" id="L11">enum class LiftType(val displayName: String) {</span>
+<span class="fc" id="L12">    DEADLIFT(&quot;Deadlift&quot;),</span>
+<span class="fc" id="L13">    BACK_SQUAT(&quot;Back Squat&quot;),</span>
+<span class="fc" id="L14">    BENCH_PRESS(&quot;Bench Press&quot;),</span>
+<span class="fc" id="L15">    OVERHEAD_PRESS(&quot;Overhead Press&quot;)</span>
+<span class="fc" id="L16">}</span>
+
+<span class="fc" id="L18">@Serializable</span>
+<span class="pc" id="L19">enum class LiftVariant(val displayName: String, val liftType: LiftType) {</span>
+<span class="fc" id="L20">    CONVENTIONAL(&quot;Conventional&quot;, LiftType.DEADLIFT),</span>
+<span class="fc" id="L21">    HIGH_BAR(&quot;High Bar&quot;, LiftType.BACK_SQUAT),</span>
+<span class="fc" id="L22">    LOW_BAR(&quot;Low Bar&quot;, LiftType.BACK_SQUAT),</span>
+<span class="fc" id="L23">    FLAT_BENCH(&quot;Flat Bench&quot;, LiftType.BENCH_PRESS),</span>
+<span class="fc" id="L24">    STRICT_PRESS(&quot;Strict Press&quot;, LiftType.OVERHEAD_PRESS)</span>
+<span class="fc" id="L25">}</span>
+
+<span class="fc" id="L27">@Serializable</span>
+enum class SquatDepthMode {
+<span class="fc" id="L29">    COMPETITION,</span>
+<span class="fc" id="L30">    PARALLEL</span>
+<span class="fc" id="L31">}</span>
+
+<span class="fc" id="L33">@Serializable</span>
+<span class="pc" id="L34">enum class CueTimingMode(val label: String) {</span>
+<span class="fc" id="L35">    MODE_A(&quot;A — Setup + between reps only&quot;),</span>
+<span class="fc" id="L36">    MODE_B(&quot;B — Setup + between reps + eccentric&quot;),</span>
+<span class="fc" id="L37">    MODE_C(&quot;C — Silent (visual only)&quot;)</span>
+<span class="fc" id="L38">}</span>
+
+<span class="fc" id="L40">@Serializable</span>
+<span class="pc" id="L41">enum class MediaResolution(val apiValue: String, val videoTokensPerFrame: Int, val imageTokens: Int) {</span>
+<span class="fc" id="L42">    LOW(&quot;MEDIA_RESOLUTION_LOW&quot;, 70, 280),</span>
+<span class="fc" id="L43">    MEDIUM(&quot;MEDIA_RESOLUTION_MEDIUM&quot;, 70, 560),</span>
+<span class="fc" id="L44">    HIGH(&quot;MEDIA_RESOLUTION_HIGH&quot;, 280, 1120)</span>
+<span class="fc" id="L45">}</span>
+
+<span class="fc" id="L47">@Serializable</span>
+<span class="pc" id="L48">enum class ThinkingLevel(val apiValue: String, val estimatedThinkingTokens: Int) {</span>
+<span class="fc" id="L49">    LOW(&quot;LOW&quot;, 3_000),</span>
+<span class="fc" id="L50">    MEDIUM(&quot;MEDIUM&quot;, 8_000)</span>
+<span class="fc" id="L51">}</span>
+
+<span class="fc" id="L53">@Serializable</span>
+<span class="pc" id="L54">enum class UploadPolicy(val label: String) {</span>
+<span class="fc" id="L55">    WIFI_ONLY(&quot;Wi-Fi only&quot;),</span>
+<span class="fc" id="L56">    ANY_NETWORK(&quot;Any network&quot;),</span>
+<span class="fc" id="L57">    ASK_EVERY_TIME(&quot;Ask every time&quot;),</span>
+<span class="fc" id="L58">    NEVER(&quot;Never (rules-only)&quot;)</span>
+<span class="fc" id="L59">}</span>
+
+<span class="fc" id="L61">@Serializable</span>
+<span class="fc" id="L62">enum class RecordingPreset(</span>
+<span class="pc" id="L63">    val label: String,</span>
+<span class="pc" id="L64">    val widthPx: Int,</span>
+<span class="pc" id="L65">    val heightPx: Int,</span>
+<span class="pc" id="L66">    val fps: Int,</span>
+<span class="pc" id="L67">    val targetBitrateBps: Int,</span>
+<span class="pc" id="L68">    val transcodeProxyForUpload: Boolean</span>
+) {
+<span class="fc" id="L70">    UPLOAD_720P_30_2_5MBPS(&quot;Default (720p30 @ 2.5 Mbps)&quot;, 1280, 720, 30, 2_500_000, false),</span>
+<span class="fc" id="L71">    HIGH_QUALITY_1080P_30(&quot;High quality (1080p30 + proxy)&quot;, 1920, 1080, 30, 16_000_000, true),</span>
+<span class="fc" id="L72">    HIGH_FPS_720P_60_4MBPS(&quot;720p60 @ 4 Mbps&quot;, 1280, 720, 60, 4_000_000, false)</span>
+<span class="fc" id="L73">}</span>
+
+<span class="fc" id="L75">@Serializable</span>
+<span class="fc" id="L76">enum class LoadUnits(val symbol: String) {</span>
+<span class="fc" id="L77">    KG(&quot;kg&quot;),</span>
+<span class="fc" id="L78">    LB(&quot;lb&quot;)</span>
+<span class="fc" id="L79">}</span>
+
+<span class="fc" id="L81">@Serializable</span>
+enum class CameraFacing {
+<span class="fc" id="L83">    REAR,</span>
+<span class="fc" id="L84">    FRONT</span>
+<span class="fc" id="L85">}</span>
+
+@Serializable
+<span class="fc" id="L88">data class ModelAndAppSettings(</span>
+<span class="pc" id="L89">    val debriefModelId: String = DEFAULT_DEBRIEF_MODEL_ID,</span>
+<span class="pc" id="L90">    val flashModelId: String = DEFAULT_FLASH_MODEL_ID,</span>
+<span class="pc" id="L91">    val samplingFpsShortClip: Int = DEFAULT_SAMPLING_FPS_SHORT,</span>
+<span class="pc" id="L92">    val samplingFpsLongClip: Int = DEFAULT_SAMPLING_FPS_LONG,</span>
+<span class="pc" id="L93">    val videoMediaResolution: MediaResolution = MediaResolution.LOW,</span>
+<span class="pc" id="L94">    val keyframeMediaResolution: MediaResolution = MediaResolution.MEDIUM,</span>
+<span class="pc" id="L95">    val thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,</span>
+<span class="pc" id="L96">    val agenticVideoMode: Boolean = false,</span>
+<span class="pc" id="L97">    val uploadPolicy: UploadPolicy = UploadPolicy.WIFI_ONLY,</span>
+<span class="pc" id="L98">    val recordingPreset: RecordingPreset = RecordingPreset.UPLOAD_720P_30_2_5MBPS,</span>
+<span class="pc" id="L99">    val recordAudio: Boolean = false,</span>
+<span class="pc" id="L100">    val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,</span>
+<span class="pc" id="L101">    val positiveReinforcementEnabled: Boolean = true,</span>
+<span class="pc" id="L102">    val countRepsAloud: Boolean = false,</span>
+<span class="pc" id="L103">    val defaultUnits: LoadUnits = LoadUnits.KG,</span>
+<span class="pc" id="L104">    val rawVideoRetentionDays: Int = 14,</span>
+<span class="pc" id="L105">    val retainUntrimmedRecordingHours: Int = 0,</span>
+<span class="pc" id="L106">    val developerModeEnabled: Boolean = true,</span>
+<span class="pc" id="L107">    val debugOverlayEnabled: Boolean = false,</span>
+<span class="pc" id="L108">    val squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,</span>
+<span class="pc" id="L109">    val disclaimerAcknowledged: Boolean = false</span>
+<span class="fc" id="L110">) {</span>
+    fun effectiveSamplingFps(clipDurationSec: Double): Int {
+<span class="fc bfc" id="L112" title="All 2 branches covered.">        return if (clipDurationSec &lt;= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {</span>
+<span class="fc" id="L113">            samplingFpsShortClip</span>
+        } else {
+<span class="fc" id="L115">            samplingFpsLongClip</span>
+        }
+    }
+
+<span class="fc" id="L119">    companion object {</span>
+        const val DEFAULT_DEBRIEF_MODEL_ID = &quot;gemini-4-argon&quot;
+        const val DEFAULT_FLASH_MODEL_ID = &quot;gemini-3.8-flash&quot;
+        const val DEFAULT_SAMPLING_FPS_SHORT = 8
+        const val DEFAULT_SAMPLING_FPS_LONG = 5
+    }
+}
+
+@Serializable
+<span class="fc" id="L128">data class ThresholdDescriptor(</span>
+<span class="pc" id="L129">    val key: String,</span>
+<span class="pc" id="L130">    val displayName: String,</span>
+<span class="pc" id="L131">    val section: String,</span>
+<span class="pc" id="L132">    val unit: String,</span>
+<span class="pc" id="L133">    val defaultValue: Double,</span>
+<span class="pc" id="L134">    val minValue: Double,</span>
+<span class="pc" id="L135">    val maxValue: Double</span>
+)
+
+@Serializable
+<span class="fc" id="L139">data class ThresholdConfig(</span>
+    // Section 5.2 Framing Assistant (FRM-1..6)
+<span class="fc" id="L141">    val frmMinVisibility: Double = 0.5,</span>
+<span class="fc" id="L142">    val frmFrameMarginRatio: Double = 0.05,</span>
+<span class="fc" id="L143">    val frmSideViewMaxShoulderTorsoRatio: Double = 0.35,</span>
+<span class="fc" id="L144">    val frmSideViewMaxShoulderXDiffRatio: Double = 0.10,</span>
+<span class="fc" id="L145">    val frmMinStandingHeightRatio: Double = 0.45,</span>
+<span class="fc" id="L146">    val frmMaxStandingHeightRatio: Double = 0.85,</span>
+<span class="fc" id="L147">    val frmPerspectiveRatioTolerance: Double = 0.15,</span>
+<span class="fc" id="L148">    val frmMinLuminance: Double = 40.0,</span>
+<span class="fc" id="L149">    val frmMaxLuminance: Double = 230.0,</span>
+<span class="fc" id="L150">    val frmBacklightMinSubjectToBgRatio: Double = 0.55,</span>
+<span class="fc" id="L151">    val frmBottomMarginRatio: Double = 0.10,</span>
+<span class="fc" id="L152">    val frmOhpClearanceArmLengths: Double = 1.2,</span>
+
+    // Section 5.3 Pose pipeline (POSE-3..7)
+<span class="fc" id="L155">    val oneEuroMinCutoff: Double = 1.0,</span>
+<span class="fc" id="L156">    val oneEuroBeta: Double = 0.007,</span>
+<span class="pc" id="L157">    val angleSmoothingAlpha: Double = 0.4,</span>
+<span class="fc" id="L158">    val maxHoldLowVisFrames: Double = 5.0,</span>
+<span class="pc" id="L159">    val nearSideWindowSec: Double = 1.0,</span>
+<span class="fc" id="L160">    val farSideBlendVisibility: Double = 0.7,</span>
+<span class="fc" id="L161">    val minLandmarkVisibility: Double = 0.6,</span>
+<span class="fc" id="L162">    val midfootFallbackFootLengthRatio: Double = 0.40,</span>
+
+    // Section 5.4 Recording &amp; trimming (REC-3)
+<span class="pc" id="L165">    val leadInSquatBenchSec: Double = 3.0,</span>
+<span class="pc" id="L166">    val leadInDeadliftPressSec: Double = 2.0,</span>
+<span class="fc" id="L167">    val leadOutSec: Double = 2.0,</span>
+<span class="pc" id="L168">    val snippetPaddingSec: Double = 0.5,</span>
+
+    // Section 6 Lift state machine &amp; segmentation (SEG-1..5)
+<span class="fc" id="L171">    val autoArmStaticVelocityCmPerS: Double = 2.0,</span>
+<span class="fc" id="L172">    val autoArmHoldSec: Double = 0.75,</span>
+<span class="pc" id="L173">    val manualStartCountdownSec: Double = 10.0,</span>
+<span class="fc" id="L174">    val minPhaseDurationMs: Double = 150.0,</span>
+<span class="fc" id="L175">    val minRomFraction: Double = 0.60,</span>
+<span class="fc" id="L176">    val autoEndIdleSec: Double = 8.0,</span>
+<span class="fc" id="L177">    val hardCapSetDurationSec: Double = 600.0,</span>
+<span class="fc" id="L178">    val pauseMaxVelocityCmPerS: Double = 2.0,</span>
+<span class="fc" id="L179">    val pauseMinDurationSec: Double = 0.6,</span>
+
+    // Section 7.1 Deadlift (DL-1..13)
+<span class="fc" id="L182">    val dl1BarMidfootMaxOffsetCm: Double = 5.0,</span>
+<span class="fc" id="L183">    val dl2ShoulderAheadMaxCm: Double = 10.0,</span>
+<span class="fc" id="L184">    val dl3ShoulderBehindMinCm: Double = -2.0,</span>
+<span class="fc" id="L185">    val dl4BackAngleMinDeg: Double = 15.0,</span>
+<span class="fc" id="L186">    val dl4BaselineDeltaDeg: Double = 8.0,</span>
+<span class="fc" id="L187">    val dl5BackAngleMaxDeg: Double = 50.0,</span>
+<span class="fc" id="L188">    val dl5BaselineDeltaDeg: Double = 8.0,</span>
+<span class="fc" id="L189">    val dl6MinElbowAngleDeg: Double = 165.0,</span>
+<span class="fc" id="L190">    val dl7MaxHipShoulderRiseRatio: Double = 1.5,</span>
+<span class="fc" id="L191">    val dl7MaxBackAngleDropDeg: Double = 10.0,</span>
+<span class="fc" id="L192">    val dl8MaxBarForwardDriftCm: Double = 5.0,</span>
+<span class="fc" id="L193">    val dl9MinLockoutAngleDeg: Double = 165.0,</span>
+<span class="pc" id="L194">    val dl9MinLockoutHoldMs: Double = 200.0,</span>
+<span class="fc" id="L195">    val dl10MaxHyperextensionDeg: Double = 10.0,</span>
+<span class="fc" id="L196">    val dl11MaxEarlyKneeBendDeg: Double = 15.0,</span>
+<span class="fc" id="L197">    val dl13VelocityLossWarnFraction: Double = 0.20,</span>
+
+    // Section 7.2 Back Squat (SQ-1..10)
+<span class="fc" id="L200">    val sq1DepthBelowKneeCm: Double = 2.0,</span>
+<span class="fc" id="L201">    val sq2MaxHipShoulderRiseRatio: Double = 1.4,</span>
+<span class="fc" id="L202">    val sq2MaxTrunkInclinationIncreaseDeg: Double = 15.0,</span>
+<span class="fc" id="L203">    val sq3MaxBarForwardDriftCm: Double = 5.0,</span>
+<span class="fc" id="L204">    val sq4MaxHeelRiseCm: Double = 2.0,</span>
+<span class="fc" id="L205">    val sq5MinEccentricDurationSec: Double = 0.6,</span>
+<span class="fc" id="L206">    val sq6MinLockoutAngleDeg: Double = 165.0,</span>
+<span class="fc" id="L207">    val sq7BarPathDeviationFlagCm: Double = 6.0,</span>
+<span class="fc" id="L208">    val sq10VelocityLossWarnFraction: Double = 0.20,</span>
+
+    // Section 7.3 Bench Press (BP-1..7)
+<span class="fc" id="L211">    val bp1MinCaudalTouchCm: Double = 3.0,</span>
+<span class="fc" id="L212">    val bp2MaxForearmAngleFromVerticalDeg: Double = 15.0,</span>
+<span class="fc" id="L213">    val bp3MinCranialTravelCm: Double = 3.0,</span>
+<span class="fc" id="L214">    val bp4MaxHipRiseCm: Double = 3.0,</span>
+<span class="fc" id="L215">    val bp5MinTouchDwellMs: Double = 80.0,</span>
+<span class="pc" id="L216">    val bp5MaxReversalAccelCmPerS2: Double = 500.0,</span>
+<span class="fc" id="L217">    val bp6MaxWristExtensionDeg: Double = 30.0,</span>
+<span class="fc" id="L218">    val bp7MinLockoutElbowAngleDeg: Double = 165.0,</span>
+
+    // Section 7.4 Overhead Press (OP-1..6)
+<span class="fc" id="L221">    val op1MaxLaybackDeg: Double = 15.0,</span>
+<span class="fc" id="L222">    val op2MaxBarForwardMidRangeCm: Double = 8.0,</span>
+<span class="fc" id="L223">    val op3MaxLockoutOffsetCm: Double = 5.0,</span>
+<span class="fc" id="L224">    val op3MinLockoutElbowAngleDeg: Double = 165.0,</span>
+<span class="fc" id="L225">    val op4MinElbowAheadOfWristCm: Double = 0.0,</span>
+<span class="fc" id="L226">    val op5MaxKneeDipDeg: Double = 10.0,</span>
+<span class="fc" id="L227">    val op6MaxRackForwardCm: Double = 8.0,</span>
+
+    // Section 8 Cue Engine (CUE-1..8) &amp; Overlays (OVL-4)
+<span class="fc" id="L230">    val setupCueRepeatCooldownSec: Double = 3.0,</span>
+<span class="fc" id="L231">    val setupPassHoldSec: Double = 0.5,</span>
+<span class="fc" id="L232">    val minPoseFpsForCue: Double = 15.0,</span>
+<span class="pc" id="L233">    val ghostAngleDiffMarginDeg: Double = 10.0</span>
+<span class="fc" id="L234">) {</span>
+<span class="fc" id="L235">    fun toMap(): Map&lt;String, Double&gt; = linkedMapOf(</span>
+<span class="fc" id="L236">        &quot;frmMinVisibility&quot; to frmMinVisibility,</span>
+<span class="fc" id="L237">        &quot;frmFrameMarginRatio&quot; to frmFrameMarginRatio,</span>
+<span class="fc" id="L238">        &quot;frmSideViewMaxShoulderTorsoRatio&quot; to frmSideViewMaxShoulderTorsoRatio,</span>
+<span class="fc" id="L239">        &quot;frmSideViewMaxShoulderXDiffRatio&quot; to frmSideViewMaxShoulderXDiffRatio,</span>
+<span class="fc" id="L240">        &quot;frmMinStandingHeightRatio&quot; to frmMinStandingHeightRatio,</span>
+<span class="fc" id="L241">        &quot;frmMaxStandingHeightRatio&quot; to frmMaxStandingHeightRatio,</span>
+<span class="fc" id="L242">        &quot;frmPerspectiveRatioTolerance&quot; to frmPerspectiveRatioTolerance,</span>
+<span class="fc" id="L243">        &quot;frmMinLuminance&quot; to frmMinLuminance,</span>
+<span class="fc" id="L244">        &quot;frmMaxLuminance&quot; to frmMaxLuminance,</span>
+<span class="fc" id="L245">        &quot;frmBacklightMinSubjectToBgRatio&quot; to frmBacklightMinSubjectToBgRatio,</span>
+<span class="fc" id="L246">        &quot;frmBottomMarginRatio&quot; to frmBottomMarginRatio,</span>
+<span class="fc" id="L247">        &quot;frmOhpClearanceArmLengths&quot; to frmOhpClearanceArmLengths,</span>
+<span class="fc" id="L248">        &quot;oneEuroMinCutoff&quot; to oneEuroMinCutoff,</span>
+<span class="fc" id="L249">        &quot;oneEuroBeta&quot; to oneEuroBeta,</span>
+<span class="fc" id="L250">        &quot;angleSmoothingAlpha&quot; to angleSmoothingAlpha,</span>
+<span class="fc" id="L251">        &quot;maxHoldLowVisFrames&quot; to maxHoldLowVisFrames,</span>
+<span class="fc" id="L252">        &quot;nearSideWindowSec&quot; to nearSideWindowSec,</span>
+<span class="fc" id="L253">        &quot;farSideBlendVisibility&quot; to farSideBlendVisibility,</span>
+<span class="fc" id="L254">        &quot;minLandmarkVisibility&quot; to minLandmarkVisibility,</span>
+<span class="fc" id="L255">        &quot;midfootFallbackFootLengthRatio&quot; to midfootFallbackFootLengthRatio,</span>
+<span class="fc" id="L256">        &quot;leadInSquatBenchSec&quot; to leadInSquatBenchSec,</span>
+<span class="fc" id="L257">        &quot;leadInDeadliftPressSec&quot; to leadInDeadliftPressSec,</span>
+<span class="fc" id="L258">        &quot;leadOutSec&quot; to leadOutSec,</span>
+<span class="fc" id="L259">        &quot;snippetPaddingSec&quot; to snippetPaddingSec,</span>
+<span class="fc" id="L260">        &quot;autoArmStaticVelocityCmPerS&quot; to autoArmStaticVelocityCmPerS,</span>
+<span class="fc" id="L261">        &quot;autoArmHoldSec&quot; to autoArmHoldSec,</span>
+<span class="fc" id="L262">        &quot;manualStartCountdownSec&quot; to manualStartCountdownSec,</span>
+<span class="fc" id="L263">        &quot;minPhaseDurationMs&quot; to minPhaseDurationMs,</span>
+<span class="fc" id="L264">        &quot;minRomFraction&quot; to minRomFraction,</span>
+<span class="fc" id="L265">        &quot;autoEndIdleSec&quot; to autoEndIdleSec,</span>
+<span class="fc" id="L266">        &quot;hardCapSetDurationSec&quot; to hardCapSetDurationSec,</span>
+<span class="fc" id="L267">        &quot;pauseMaxVelocityCmPerS&quot; to pauseMaxVelocityCmPerS,</span>
+<span class="fc" id="L268">        &quot;pauseMinDurationSec&quot; to pauseMinDurationSec,</span>
+<span class="fc" id="L269">        &quot;dl1BarMidfootMaxOffsetCm&quot; to dl1BarMidfootMaxOffsetCm,</span>
+<span class="fc" id="L270">        &quot;dl2ShoulderAheadMaxCm&quot; to dl2ShoulderAheadMaxCm,</span>
+<span class="fc" id="L271">        &quot;dl3ShoulderBehindMinCm&quot; to dl3ShoulderBehindMinCm,</span>
+<span class="fc" id="L272">        &quot;dl4BackAngleMinDeg&quot; to dl4BackAngleMinDeg,</span>
+<span class="fc" id="L273">        &quot;dl4BaselineDeltaDeg&quot; to dl4BaselineDeltaDeg,</span>
+<span class="fc" id="L274">        &quot;dl5BackAngleMaxDeg&quot; to dl5BackAngleMaxDeg,</span>
+<span class="fc" id="L275">        &quot;dl5BaselineDeltaDeg&quot; to dl5BaselineDeltaDeg,</span>
+<span class="fc" id="L276">        &quot;dl6MinElbowAngleDeg&quot; to dl6MinElbowAngleDeg,</span>
+<span class="fc" id="L277">        &quot;dl7MaxHipShoulderRiseRatio&quot; to dl7MaxHipShoulderRiseRatio,</span>
+<span class="fc" id="L278">        &quot;dl7MaxBackAngleDropDeg&quot; to dl7MaxBackAngleDropDeg,</span>
+<span class="fc" id="L279">        &quot;dl8MaxBarForwardDriftCm&quot; to dl8MaxBarForwardDriftCm,</span>
+<span class="fc" id="L280">        &quot;dl9MinLockoutAngleDeg&quot; to dl9MinLockoutAngleDeg,</span>
+<span class="fc" id="L281">        &quot;dl9MinLockoutHoldMs&quot; to dl9MinLockoutHoldMs,</span>
+<span class="fc" id="L282">        &quot;dl10MaxHyperextensionDeg&quot; to dl10MaxHyperextensionDeg,</span>
+<span class="fc" id="L283">        &quot;dl11MaxEarlyKneeBendDeg&quot; to dl11MaxEarlyKneeBendDeg,</span>
+<span class="fc" id="L284">        &quot;dl13VelocityLossWarnFraction&quot; to dl13VelocityLossWarnFraction,</span>
+<span class="fc" id="L285">        &quot;sq1DepthBelowKneeCm&quot; to sq1DepthBelowKneeCm,</span>
+<span class="fc" id="L286">        &quot;sq2MaxHipShoulderRiseRatio&quot; to sq2MaxHipShoulderRiseRatio,</span>
+<span class="fc" id="L287">        &quot;sq2MaxTrunkInclinationIncreaseDeg&quot; to sq2MaxTrunkInclinationIncreaseDeg,</span>
+<span class="fc" id="L288">        &quot;sq3MaxBarForwardDriftCm&quot; to sq3MaxBarForwardDriftCm,</span>
+<span class="fc" id="L289">        &quot;sq4MaxHeelRiseCm&quot; to sq4MaxHeelRiseCm,</span>
+<span class="fc" id="L290">        &quot;sq5MinEccentricDurationSec&quot; to sq5MinEccentricDurationSec,</span>
+<span class="fc" id="L291">        &quot;sq6MinLockoutAngleDeg&quot; to sq6MinLockoutAngleDeg,</span>
+<span class="fc" id="L292">        &quot;sq7BarPathDeviationFlagCm&quot; to sq7BarPathDeviationFlagCm,</span>
+<span class="fc" id="L293">        &quot;sq10VelocityLossWarnFraction&quot; to sq10VelocityLossWarnFraction,</span>
+<span class="fc" id="L294">        &quot;bp1MinCaudalTouchCm&quot; to bp1MinCaudalTouchCm,</span>
+<span class="fc" id="L295">        &quot;bp2MaxForearmAngleFromVerticalDeg&quot; to bp2MaxForearmAngleFromVerticalDeg,</span>
+<span class="fc" id="L296">        &quot;bp3MinCranialTravelCm&quot; to bp3MinCranialTravelCm,</span>
+<span class="fc" id="L297">        &quot;bp4MaxHipRiseCm&quot; to bp4MaxHipRiseCm,</span>
+<span class="fc" id="L298">        &quot;bp5MinTouchDwellMs&quot; to bp5MinTouchDwellMs,</span>
+<span class="fc" id="L299">        &quot;bp5MaxReversalAccelCmPerS2&quot; to bp5MaxReversalAccelCmPerS2,</span>
+<span class="fc" id="L300">        &quot;bp6MaxWristExtensionDeg&quot; to bp6MaxWristExtensionDeg,</span>
+<span class="fc" id="L301">        &quot;bp7MinLockoutElbowAngleDeg&quot; to bp7MinLockoutElbowAngleDeg,</span>
+<span class="fc" id="L302">        &quot;op1MaxLaybackDeg&quot; to op1MaxLaybackDeg,</span>
+<span class="fc" id="L303">        &quot;op2MaxBarForwardMidRangeCm&quot; to op2MaxBarForwardMidRangeCm,</span>
+<span class="fc" id="L304">        &quot;op3MaxLockoutOffsetCm&quot; to op3MaxLockoutOffsetCm,</span>
+<span class="fc" id="L305">        &quot;op3MinLockoutElbowAngleDeg&quot; to op3MinLockoutElbowAngleDeg,</span>
+<span class="fc" id="L306">        &quot;op4MinElbowAheadOfWristCm&quot; to op4MinElbowAheadOfWristCm,</span>
+<span class="fc" id="L307">        &quot;op5MaxKneeDipDeg&quot; to op5MaxKneeDipDeg,</span>
+<span class="fc" id="L308">        &quot;op6MaxRackForwardCm&quot; to op6MaxRackForwardCm,</span>
+<span class="fc" id="L309">        &quot;setupCueRepeatCooldownSec&quot; to setupCueRepeatCooldownSec,</span>
+<span class="fc" id="L310">        &quot;setupPassHoldSec&quot; to setupPassHoldSec,</span>
+<span class="fc" id="L311">        &quot;minPoseFpsForCue&quot; to minPoseFpsForCue,</span>
+<span class="fc" id="L312">        &quot;ghostAngleDiffMarginDeg&quot; to ghostAngleDiffMarginDeg</span>
+<span class="fc" id="L313">    )</span>
+
+    fun withOverride(key: String, value: Double): ThresholdConfig {
+<span class="fc" id="L316">        val updated = toMap().toMutableMap()</span>
+<span class="pc bpc" id="L317" title="1 of 2 branches missed.">        if (updated.containsKey(key)) {</span>
+<span class="fc" id="L318">            updated[key] = value</span>
+        }
+<span class="fc" id="L320">        return fromMap(updated)</span>
+    }
+
+<span class="fc bfc" id="L323" title="All 2 branches covered.">    fun leadInSecondsFor(liftType: LiftType): Double = when (liftType) {</span>
+<span class="fc" id="L324">        LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -&gt; leadInSquatBenchSec</span>
+<span class="fc" id="L325">        LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS -&gt; leadInDeadliftPressSec</span>
+<span class="fc" id="L326">    }</span>
+
+    companion object {
+        const val DEFAULT_SHORT_CLIP_MAX_SEC = 60.0
+        const val DEFAULT_MAX_UPLOAD_CLIP_SEC = 90.0
+
+<span class="fc" id="L332">        val DEFAULTS = ThresholdConfig()</span>
+
+<span class="fc" id="L334">        fun resetToDefaults(): ThresholdConfig = DEFAULTS</span>
+
+        fun fromMap(map: Map&lt;String, Double&gt;): ThresholdConfig {
+<span class="fc" id="L337">            val d = DEFAULTS</span>
+<span class="fc" id="L338">            return ThresholdConfig(</span>
+<span class="pc bpc" id="L339" title="1 of 2 branches missed.">                frmMinVisibility = map[&quot;frmMinVisibility&quot;] ?: d.frmMinVisibility,</span>
+<span class="pc bpc" id="L340" title="1 of 2 branches missed.">                frmFrameMarginRatio = map[&quot;frmFrameMarginRatio&quot;] ?: d.frmFrameMarginRatio,</span>
+<span class="pc bpc" id="L341" title="1 of 2 branches missed.">                frmSideViewMaxShoulderTorsoRatio = map[&quot;frmSideViewMaxShoulderTorsoRatio&quot;] ?: d.frmSideViewMaxShoulderTorsoRatio,</span>
+<span class="pc bpc" id="L342" title="1 of 2 branches missed.">                frmSideViewMaxShoulderXDiffRatio = map[&quot;frmSideViewMaxShoulderXDiffRatio&quot;] ?: d.frmSideViewMaxShoulderXDiffRatio,</span>
+<span class="pc bpc" id="L343" title="1 of 2 branches missed.">                frmMinStandingHeightRatio = map[&quot;frmMinStandingHeightRatio&quot;] ?: d.frmMinStandingHeightRatio,</span>
+<span class="pc bpc" id="L344" title="1 of 2 branches missed.">                frmMaxStandingHeightRatio = map[&quot;frmMaxStandingHeightRatio&quot;] ?: d.frmMaxStandingHeightRatio,</span>
+<span class="pc bpc" id="L345" title="1 of 2 branches missed.">                frmPerspectiveRatioTolerance = map[&quot;frmPerspectiveRatioTolerance&quot;] ?: d.frmPerspectiveRatioTolerance,</span>
+<span class="pc bpc" id="L346" title="1 of 2 branches missed.">                frmMinLuminance = map[&quot;frmMinLuminance&quot;] ?: d.frmMinLuminance,</span>
+<span class="pc bpc" id="L347" title="1 of 2 branches missed.">                frmMaxLuminance = map[&quot;frmMaxLuminance&quot;] ?: d.frmMaxLuminance,</span>
+<span class="pc bpc" id="L348" title="1 of 2 branches missed.">                frmBacklightMinSubjectToBgRatio = map[&quot;frmBacklightMinSubjectToBgRatio&quot;] ?: d.frmBacklightMinSubjectToBgRatio,</span>
+<span class="pc bpc" id="L349" title="1 of 2 branches missed.">                frmBottomMarginRatio = map[&quot;frmBottomMarginRatio&quot;] ?: d.frmBottomMarginRatio,</span>
+<span class="pc bpc" id="L350" title="1 of 2 branches missed.">                frmOhpClearanceArmLengths = map[&quot;frmOhpClearanceArmLengths&quot;] ?: d.frmOhpClearanceArmLengths,</span>
+<span class="pc bpc" id="L351" title="1 of 2 branches missed.">                oneEuroMinCutoff = map[&quot;oneEuroMinCutoff&quot;] ?: d.oneEuroMinCutoff,</span>
+<span class="pc bpc" id="L352" title="1 of 2 branches missed.">                oneEuroBeta = map[&quot;oneEuroBeta&quot;] ?: d.oneEuroBeta,</span>
+<span class="pc bpc" id="L353" title="1 of 2 branches missed.">                angleSmoothingAlpha = map[&quot;angleSmoothingAlpha&quot;] ?: d.angleSmoothingAlpha,</span>
+<span class="pc bpc" id="L354" title="1 of 2 branches missed.">                maxHoldLowVisFrames = map[&quot;maxHoldLowVisFrames&quot;] ?: d.maxHoldLowVisFrames,</span>
+<span class="pc bpc" id="L355" title="1 of 2 branches missed.">                nearSideWindowSec = map[&quot;nearSideWindowSec&quot;] ?: d.nearSideWindowSec,</span>
+<span class="pc bpc" id="L356" title="1 of 2 branches missed.">                farSideBlendVisibility = map[&quot;farSideBlendVisibility&quot;] ?: d.farSideBlendVisibility,</span>
+<span class="pc bpc" id="L357" title="1 of 2 branches missed.">                minLandmarkVisibility = map[&quot;minLandmarkVisibility&quot;] ?: d.minLandmarkVisibility,</span>
+<span class="pc bpc" id="L358" title="1 of 2 branches missed.">                midfootFallbackFootLengthRatio = map[&quot;midfootFallbackFootLengthRatio&quot;] ?: d.midfootFallbackFootLengthRatio,</span>
+<span class="pc bpc" id="L359" title="1 of 2 branches missed.">                leadInSquatBenchSec = map[&quot;leadInSquatBenchSec&quot;] ?: d.leadInSquatBenchSec,</span>
+<span class="pc bpc" id="L360" title="1 of 2 branches missed.">                leadInDeadliftPressSec = map[&quot;leadInDeadliftPressSec&quot;] ?: d.leadInDeadliftPressSec,</span>
+<span class="pc bpc" id="L361" title="1 of 2 branches missed.">                leadOutSec = map[&quot;leadOutSec&quot;] ?: d.leadOutSec,</span>
+<span class="pc bpc" id="L362" title="1 of 2 branches missed.">                snippetPaddingSec = map[&quot;snippetPaddingSec&quot;] ?: d.snippetPaddingSec,</span>
+<span class="pc bpc" id="L363" title="1 of 2 branches missed.">                autoArmStaticVelocityCmPerS = map[&quot;autoArmStaticVelocityCmPerS&quot;] ?: d.autoArmStaticVelocityCmPerS,</span>
+<span class="pc bpc" id="L364" title="1 of 2 branches missed.">                autoArmHoldSec = map[&quot;autoArmHoldSec&quot;] ?: d.autoArmHoldSec,</span>
+<span class="pc bpc" id="L365" title="1 of 2 branches missed.">                manualStartCountdownSec = map[&quot;manualStartCountdownSec&quot;] ?: d.manualStartCountdownSec,</span>
+<span class="pc bpc" id="L366" title="1 of 2 branches missed.">                minPhaseDurationMs = map[&quot;minPhaseDurationMs&quot;] ?: d.minPhaseDurationMs,</span>
+<span class="pc bpc" id="L367" title="1 of 2 branches missed.">                minRomFraction = map[&quot;minRomFraction&quot;] ?: d.minRomFraction,</span>
+<span class="pc bpc" id="L368" title="1 of 2 branches missed.">                autoEndIdleSec = map[&quot;autoEndIdleSec&quot;] ?: d.autoEndIdleSec,</span>
+<span class="pc bpc" id="L369" title="1 of 2 branches missed.">                hardCapSetDurationSec = map[&quot;hardCapSetDurationSec&quot;] ?: d.hardCapSetDurationSec,</span>
+<span class="pc bpc" id="L370" title="1 of 2 branches missed.">                pauseMaxVelocityCmPerS = map[&quot;pauseMaxVelocityCmPerS&quot;] ?: d.pauseMaxVelocityCmPerS,</span>
+<span class="pc bpc" id="L371" title="1 of 2 branches missed.">                pauseMinDurationSec = map[&quot;pauseMinDurationSec&quot;] ?: d.pauseMinDurationSec,</span>
+<span class="pc bpc" id="L372" title="1 of 2 branches missed.">                dl1BarMidfootMaxOffsetCm = map[&quot;dl1BarMidfootMaxOffsetCm&quot;] ?: d.dl1BarMidfootMaxOffsetCm,</span>
+<span class="pc bpc" id="L373" title="1 of 2 branches missed.">                dl2ShoulderAheadMaxCm = map[&quot;dl2ShoulderAheadMaxCm&quot;] ?: d.dl2ShoulderAheadMaxCm,</span>
+<span class="pc bpc" id="L374" title="1 of 2 branches missed.">                dl3ShoulderBehindMinCm = map[&quot;dl3ShoulderBehindMinCm&quot;] ?: d.dl3ShoulderBehindMinCm,</span>
+<span class="pc bpc" id="L375" title="1 of 2 branches missed.">                dl4BackAngleMinDeg = map[&quot;dl4BackAngleMinDeg&quot;] ?: d.dl4BackAngleMinDeg,</span>
+<span class="pc bpc" id="L376" title="1 of 2 branches missed.">                dl4BaselineDeltaDeg = map[&quot;dl4BaselineDeltaDeg&quot;] ?: d.dl4BaselineDeltaDeg,</span>
+<span class="pc bpc" id="L377" title="1 of 2 branches missed.">                dl5BackAngleMaxDeg = map[&quot;dl5BackAngleMaxDeg&quot;] ?: d.dl5BackAngleMaxDeg,</span>
+<span class="pc bpc" id="L378" title="1 of 2 branches missed.">                dl5BaselineDeltaDeg = map[&quot;dl5BaselineDeltaDeg&quot;] ?: d.dl5BaselineDeltaDeg,</span>
+<span class="pc bpc" id="L379" title="1 of 2 branches missed.">                dl6MinElbowAngleDeg = map[&quot;dl6MinElbowAngleDeg&quot;] ?: d.dl6MinElbowAngleDeg,</span>
+<span class="pc bpc" id="L380" title="1 of 2 branches missed.">                dl7MaxHipShoulderRiseRatio = map[&quot;dl7MaxHipShoulderRiseRatio&quot;] ?: d.dl7MaxHipShoulderRiseRatio,</span>
+<span class="pc bpc" id="L381" title="1 of 2 branches missed.">                dl7MaxBackAngleDropDeg = map[&quot;dl7MaxBackAngleDropDeg&quot;] ?: d.dl7MaxBackAngleDropDeg,</span>
+<span class="pc bpc" id="L382" title="1 of 2 branches missed.">                dl8MaxBarForwardDriftCm = map[&quot;dl8MaxBarForwardDriftCm&quot;] ?: d.dl8MaxBarForwardDriftCm,</span>
+<span class="pc bpc" id="L383" title="1 of 2 branches missed.">                dl9MinLockoutAngleDeg = map[&quot;dl9MinLockoutAngleDeg&quot;] ?: d.dl9MinLockoutAngleDeg,</span>
+<span class="pc bpc" id="L384" title="1 of 2 branches missed.">                dl9MinLockoutHoldMs = map[&quot;dl9MinLockoutHoldMs&quot;] ?: d.dl9MinLockoutHoldMs,</span>
+<span class="pc bpc" id="L385" title="1 of 2 branches missed.">                dl10MaxHyperextensionDeg = map[&quot;dl10MaxHyperextensionDeg&quot;] ?: d.dl10MaxHyperextensionDeg,</span>
+<span class="pc bpc" id="L386" title="1 of 2 branches missed.">                dl11MaxEarlyKneeBendDeg = map[&quot;dl11MaxEarlyKneeBendDeg&quot;] ?: d.dl11MaxEarlyKneeBendDeg,</span>
+<span class="pc bpc" id="L387" title="1 of 2 branches missed.">                dl13VelocityLossWarnFraction = map[&quot;dl13VelocityLossWarnFraction&quot;] ?: d.dl13VelocityLossWarnFraction,</span>
+<span class="pc bpc" id="L388" title="1 of 2 branches missed.">                sq1DepthBelowKneeCm = map[&quot;sq1DepthBelowKneeCm&quot;] ?: d.sq1DepthBelowKneeCm,</span>
+<span class="pc bpc" id="L389" title="1 of 2 branches missed.">                sq2MaxHipShoulderRiseRatio = map[&quot;sq2MaxHipShoulderRiseRatio&quot;] ?: d.sq2MaxHipShoulderRiseRatio,</span>
+<span class="pc bpc" id="L390" title="1 of 2 branches missed.">                sq2MaxTrunkInclinationIncreaseDeg = map[&quot;sq2MaxTrunkInclinationIncreaseDeg&quot;] ?: d.sq2MaxTrunkInclinationIncreaseDeg,</span>
+<span class="pc bpc" id="L391" title="1 of 2 branches missed.">                sq3MaxBarForwardDriftCm = map[&quot;sq3MaxBarForwardDriftCm&quot;] ?: d.sq3MaxBarForwardDriftCm,</span>
+<span class="pc bpc" id="L392" title="1 of 2 branches missed.">                sq4MaxHeelRiseCm = map[&quot;sq4MaxHeelRiseCm&quot;] ?: d.sq4MaxHeelRiseCm,</span>
+<span class="pc bpc" id="L393" title="1 of 2 branches missed.">                sq5MinEccentricDurationSec = map[&quot;sq5MinEccentricDurationSec&quot;] ?: d.sq5MinEccentricDurationSec,</span>
+<span class="pc bpc" id="L394" title="1 of 2 branches missed.">                sq6MinLockoutAngleDeg = map[&quot;sq6MinLockoutAngleDeg&quot;] ?: d.sq6MinLockoutAngleDeg,</span>
+<span class="pc bpc" id="L395" title="1 of 2 branches missed.">                sq7BarPathDeviationFlagCm = map[&quot;sq7BarPathDeviationFlagCm&quot;] ?: d.sq7BarPathDeviationFlagCm,</span>
+<span class="pc bpc" id="L396" title="1 of 2 branches missed.">                sq10VelocityLossWarnFraction = map[&quot;sq10VelocityLossWarnFraction&quot;] ?: d.sq10VelocityLossWarnFraction,</span>
+<span class="pc bpc" id="L397" title="1 of 2 branches missed.">                bp1MinCaudalTouchCm = map[&quot;bp1MinCaudalTouchCm&quot;] ?: d.bp1MinCaudalTouchCm,</span>
+<span class="pc bpc" id="L398" title="1 of 2 branches missed.">                bp2MaxForearmAngleFromVerticalDeg = map[&quot;bp2MaxForearmAngleFromVerticalDeg&quot;] ?: d.bp2MaxForearmAngleFromVerticalDeg,</span>
+<span class="pc bpc" id="L399" title="1 of 2 branches missed.">                bp3MinCranialTravelCm = map[&quot;bp3MinCranialTravelCm&quot;] ?: d.bp3MinCranialTravelCm,</span>
+<span class="pc bpc" id="L400" title="1 of 2 branches missed.">                bp4MaxHipRiseCm = map[&quot;bp4MaxHipRiseCm&quot;] ?: d.bp4MaxHipRiseCm,</span>
+<span class="pc bpc" id="L401" title="1 of 2 branches missed.">                bp5MinTouchDwellMs = map[&quot;bp5MinTouchDwellMs&quot;] ?: d.bp5MinTouchDwellMs,</span>
+<span class="pc bpc" id="L402" title="1 of 2 branches missed.">                bp5MaxReversalAccelCmPerS2 = map[&quot;bp5MaxReversalAccelCmPerS2&quot;] ?: d.bp5MaxReversalAccelCmPerS2,</span>
+<span class="pc bpc" id="L403" title="1 of 2 branches missed.">                bp6MaxWristExtensionDeg = map[&quot;bp6MaxWristExtensionDeg&quot;] ?: d.bp6MaxWristExtensionDeg,</span>
+<span class="pc bpc" id="L404" title="1 of 2 branches missed.">                bp7MinLockoutElbowAngleDeg = map[&quot;bp7MinLockoutElbowAngleDeg&quot;] ?: d.bp7MinLockoutElbowAngleDeg,</span>
+<span class="pc bpc" id="L405" title="1 of 2 branches missed.">                op1MaxLaybackDeg = map[&quot;op1MaxLaybackDeg&quot;] ?: d.op1MaxLaybackDeg,</span>
+<span class="pc bpc" id="L406" title="1 of 2 branches missed.">                op2MaxBarForwardMidRangeCm = map[&quot;op2MaxBarForwardMidRangeCm&quot;] ?: d.op2MaxBarForwardMidRangeCm,</span>
+<span class="pc bpc" id="L407" title="1 of 2 branches missed.">                op3MaxLockoutOffsetCm = map[&quot;op3MaxLockoutOffsetCm&quot;] ?: d.op3MaxLockoutOffsetCm,</span>
+<span class="pc bpc" id="L408" title="1 of 2 branches missed.">                op3MinLockoutElbowAngleDeg = map[&quot;op3MinLockoutElbowAngleDeg&quot;] ?: d.op3MinLockoutElbowAngleDeg,</span>
+<span class="pc bpc" id="L409" title="1 of 2 branches missed.">                op4MinElbowAheadOfWristCm = map[&quot;op4MinElbowAheadOfWristCm&quot;] ?: d.op4MinElbowAheadOfWristCm,</span>
+<span class="pc bpc" id="L410" title="1 of 2 branches missed.">                op5MaxKneeDipDeg = map[&quot;op5MaxKneeDipDeg&quot;] ?: d.op5MaxKneeDipDeg,</span>
+<span class="pc bpc" id="L411" title="1 of 2 branches missed.">                op6MaxRackForwardCm = map[&quot;op6MaxRackForwardCm&quot;] ?: d.op6MaxRackForwardCm,</span>
+<span class="pc bpc" id="L412" title="1 of 2 branches missed.">                setupCueRepeatCooldownSec = map[&quot;setupCueRepeatCooldownSec&quot;] ?: d.setupCueRepeatCooldownSec,</span>
+<span class="pc bpc" id="L413" title="1 of 2 branches missed.">                setupPassHoldSec = map[&quot;setupPassHoldSec&quot;] ?: d.setupPassHoldSec,</span>
+<span class="pc bpc" id="L414" title="1 of 2 branches missed.">                minPoseFpsForCue = map[&quot;minPoseFpsForCue&quot;] ?: d.minPoseFpsForCue,</span>
+<span class="pc bpc" id="L415" title="1 of 2 branches missed.">                ghostAngleDiffMarginDeg = map[&quot;ghostAngleDiffMarginDeg&quot;] ?: d.ghostAngleDiffMarginDeg</span>
+            )
+        }
+
+<span class="fc" id="L419">        val DESCRIPTORS: List&lt;ThresholdDescriptor&gt; by lazy {</span>
+<span class="fc" id="L420">            DEFAULTS.toMap().map { (key, defaultVal) -&gt;</span>
+<span class="fc" id="L421">                val section = when {</span>
+<span class="fc bfc" id="L422" title="All 2 branches covered.">                    key.startsWith(&quot;frm&quot;) -&gt; &quot;Framing&quot;</span>
+<span class="pc bpc" id="L423" title="1 of 12 branches missed.">                    key.startsWith(&quot;oneEuro&quot;) || key.startsWith(&quot;angle&quot;) || key.contains(&quot;Vis&quot;) || key.startsWith(&quot;nearSide&quot;) || key.startsWith(&quot;farSide&quot;) || key.startsWith(&quot;midfoot&quot;) -&gt; &quot;Pose&quot;</span>
+<span class="fc bfc" id="L424" title="All 4 branches covered.">                    key.startsWith(&quot;lead&quot;) || key.startsWith(&quot;snippet&quot;) -&gt; &quot;Recording&quot;</span>
+<span class="fc bfc" id="L425" title="All 10 branches covered.">                    key.startsWith(&quot;auto&quot;) || key.startsWith(&quot;manual&quot;) || key.startsWith(&quot;min&quot;) || key.startsWith(&quot;hardCap&quot;) || key.startsWith(&quot;pause&quot;) -&gt; &quot;Segmentation&quot;</span>
+<span class="fc bfc" id="L426" title="All 2 branches covered.">                    key.startsWith(&quot;dl&quot;) -&gt; &quot;Deadlift&quot;</span>
+<span class="fc bfc" id="L427" title="All 2 branches covered.">                    key.startsWith(&quot;sq&quot;) -&gt; &quot;Back Squat&quot;</span>
+<span class="fc bfc" id="L428" title="All 2 branches covered.">                    key.startsWith(&quot;bp&quot;) -&gt; &quot;Bench Press&quot;</span>
+<span class="fc bfc" id="L429" title="All 2 branches covered.">                    key.startsWith(&quot;op&quot;) -&gt; &quot;Overhead Press&quot;</span>
+<span class="fc" id="L430">                    else -&gt; &quot;Cue Engine&quot;</span>
+                }
+<span class="fc" id="L432">                val unit = when {</span>
+<span class="fc bfc" id="L433" title="All 2 branches covered.">                    key.endsWith(&quot;Cm&quot;) -&gt; &quot;cm&quot;</span>
+<span class="fc bfc" id="L434" title="All 2 branches covered.">                    key.endsWith(&quot;Deg&quot;) -&gt; &quot;deg&quot;</span>
+<span class="fc bfc" id="L435" title="All 2 branches covered.">                    key.endsWith(&quot;Sec&quot;) -&gt; &quot;s&quot;</span>
+<span class="fc bfc" id="L436" title="All 2 branches covered.">                    key.endsWith(&quot;Ms&quot;) -&gt; &quot;ms&quot;</span>
+<span class="fc bfc" id="L437" title="All 2 branches covered.">                    key.endsWith(&quot;CmPerS&quot;) -&gt; &quot;cm/s&quot;</span>
+<span class="fc bfc" id="L438" title="All 2 branches covered.">                    key.endsWith(&quot;CmPerS2&quot;) -&gt; &quot;cm/s²&quot;</span>
+<span class="fc" id="L439">                    else -&gt; &quot;ratio&quot;</span>
+                }
+<span class="fc" id="L441">                ThresholdDescriptor(</span>
+<span class="fc" id="L442">                    key = key,</span>
+<span class="fc" id="L443">                    displayName = key,</span>
+<span class="fc" id="L444">                    section = section,</span>
+<span class="fc" id="L445">                    unit = unit,</span>
+<span class="fc" id="L446">                    defaultValue = defaultVal,</span>
+<span class="fc bfc" id="L447" title="All 2 branches covered.">                    minValue = if (defaultVal &lt; 0.0) defaultVal * 5.0 else 0.0,</span>
+<span class="fc bfc" id="L448" title="All 2 branches covered.">                    maxValue = if (defaultVal &lt;= 0.0) 50.0 else defaultVal * 3.0</span>
+<span class="fc" id="L449">                )</span>
+<span class="fc" id="L450">            }</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.16.202610240946</span></div></body></html>

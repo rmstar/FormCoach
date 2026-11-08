@@ -1,0 +1,312 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KinematicJsonBuilder.kt</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">core</a> &gt; <a href="index.source.html" class="el_package">com.example.formcoach.core.gemini</a> &gt; <span class="el_source">KinematicJsonBuilder.kt</span></div><h1>KinematicJsonBuilder.kt</h1><pre class="source lang-java linenums">package com.example.formcoach.core.gemini
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.LoadUnits
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.Geometry
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.rules.DetectedFault
+import com.example.formcoach.core.rules.NotEvaluatedReason
+import com.example.formcoach.core.rules.SetRuleEvaluation
+import com.example.formcoach.core.state.SegmentedRep
+import com.example.formcoach.core.time.RecordingTimeMapping
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Serializable
+<span class="fc" id="L23">data class BarPathSampleCm(</span>
+<span class="pc" id="L24">    @SerialName(&quot;t_s&quot;) val timeClipSec: Double,</span>
+<span class="pc" id="L25">    @SerialName(&quot;x_cm&quot;) val xCm: Double,</span>
+<span class="pc" id="L26">    @SerialName(&quot;y_cm&quot;) val yCm: Double</span>
+)
+
+@Serializable
+<span class="fc" id="L30">data class KeyAnglesAtInstants(</span>
+<span class="pc" id="L31">    @SerialName(&quot;back_angle_start_deg&quot;) val backAngleStartDeg: Double?,</span>
+<span class="pc" id="L32">    @SerialName(&quot;back_angle_bar_at_knee_deg&quot;) val backAngleBarAtKneeDeg: Double?,</span>
+<span class="pc" id="L33">    @SerialName(&quot;back_angle_lockout_deg&quot;) val backAngleLockoutDeg: Double?,</span>
+<span class="pc" id="L34">    @SerialName(&quot;hip_angle_start_deg&quot;) val hipAngleStartDeg: Double?,</span>
+<span class="pc" id="L35">    @SerialName(&quot;hip_angle_bottom_deg&quot;) val hipAngleBottomDeg: Double?,</span>
+<span class="pc" id="L36">    @SerialName(&quot;hip_angle_lockout_deg&quot;) val hipAngleLockoutDeg: Double?,</span>
+<span class="pc" id="L37">    @SerialName(&quot;knee_angle_start_deg&quot;) val kneeAngleStartDeg: Double?,</span>
+<span class="pc" id="L38">    @SerialName(&quot;knee_angle_bottom_deg&quot;) val kneeAngleBottomDeg: Double?,</span>
+<span class="pc" id="L39">    @SerialName(&quot;knee_angle_lockout_deg&quot;) val kneeAngleLockoutDeg: Double?,</span>
+<span class="pc" id="L40">    @SerialName(&quot;elbow_angle_start_deg&quot;) val elbowAngleStartDeg: Double?,</span>
+<span class="pc" id="L41">    @SerialName(&quot;elbow_angle_bottom_deg&quot;) val elbowAngleBottomDeg: Double?,</span>
+<span class="pc" id="L42">    @SerialName(&quot;elbow_angle_lockout_deg&quot;) val elbowAngleLockoutDeg: Double?,</span>
+<span class="pc" id="L43">    @SerialName(&quot;trunk_inclination_max_deg&quot;) val trunkInclinationMaxDeg: Double?</span>
+)
+
+@Serializable
+<span class="nc" id="L47">data class KinematicFaultFlag(</span>
+<span class="nc" id="L48">    @SerialName(&quot;fault_id&quot;) val faultId: String,</span>
+<span class="nc" id="L49">    val severity: Int,</span>
+<span class="nc" id="L50">    val confidence: Double,</span>
+<span class="nc" id="L51">    val phase: String,</span>
+<span class="nc" id="L52">    @SerialName(&quot;measured_value&quot;) val measuredValue: Double,</span>
+<span class="nc" id="L53">    @SerialName(&quot;threshold_used&quot;) val thresholdUsed: Double</span>
+)
+
+@Serializable
+<span class="nc" id="L57">data class KinematicNotEvaluated(</span>
+<span class="nc" id="L58">    @SerialName(&quot;fault_id&quot;) val faultId: String,</span>
+<span class="nc" id="L59">    val reason: String</span>
+)
+
+@Serializable
+<span class="pc" id="L63">data class KinematicPhaseTimestampsSec(</span>
+<span class="pc" id="L64">    @SerialName(&quot;rep_start_s&quot;) val repStartSec: Double,</span>
+<span class="pc" id="L65">    @SerialName(&quot;concentric_start_s&quot;) val concentricStartSec: Double,</span>
+<span class="pc" id="L66">    @SerialName(&quot;mid_point_s&quot;) val midPointSec: Double,</span>
+<span class="pc" id="L67">    @SerialName(&quot;lockout_s&quot;) val lockoutSec: Double,</span>
+<span class="pc" id="L68">    @SerialName(&quot;eccentric_start_s&quot;) val eccentricStartSec: Double,</span>
+<span class="pc" id="L69">    @SerialName(&quot;bottom_s&quot;) val bottomSec: Double? = null,</span>
+<span class="pc" id="L70">    @SerialName(&quot;rep_end_s&quot;) val repEndSec: Double</span>
+<span class="nc" id="L71">)</span>
+
+@Serializable
+<span class="fc" id="L74">data class KinematicRepDurationsSec(</span>
+<span class="pc" id="L75">    @SerialName(&quot;eccentric_s&quot;) val eccentricSec: Double,</span>
+<span class="pc" id="L76">    @SerialName(&quot;concentric_s&quot;) val concentricSec: Double,</span>
+<span class="pc" id="L77">    @SerialName(&quot;bottom_dwell_s&quot;) val bottomDwellSec: Double,</span>
+<span class="pc" id="L78">    @SerialName(&quot;pause_after_s&quot;) val pauseAfterSec: Double</span>
+)
+
+<span class="fc" id="L81">@Serializable</span>
+<span class="fc" id="L82">data class KinematicRepPayload(</span>
+<span class="pc" id="L83">    @SerialName(&quot;rep_index&quot;) val repIndex: Int,</span>
+<span class="pc" id="L84">    @SerialName(&quot;phase_timestamps&quot;) val phaseTimestamps: KinematicPhaseTimestampsSec,</span>
+<span class="pc" id="L85">    val durations: KinematicRepDurationsSec,</span>
+<span class="pc" id="L86">    @SerialName(&quot;rom_cm&quot;) val romCm: Double,</span>
+<span class="pc" id="L87">    @SerialName(&quot;bar_path_cm&quot;) val barPathCm: List&lt;BarPathSampleCm&gt;,</span>
+<span class="pc" id="L88">    @SerialName(&quot;max_horizontal_bar_deviation_cm&quot;) val maxHorizontalBarDeviationCm: Double,</span>
+<span class="pc" id="L89">    @SerialName(&quot;peak_concentric_velocity_m_s&quot;) val peakConcentricVelocityMpS: Double,</span>
+<span class="pc" id="L90">    @SerialName(&quot;mean_concentric_velocity_m_s&quot;) val meanConcentricVelocityMpS: Double,</span>
+<span class="pc" id="L91">    @SerialName(&quot;key_angles&quot;) val keyAngles: KeyAnglesAtInstants,</span>
+<span class="pc" id="L92">    @SerialName(&quot;hip_vs_shoulder_rise_ratio&quot;) val hipVsShoulderRiseRatio: Double?,</span>
+<span class="pc" id="L93">    @SerialName(&quot;fault_flags&quot;) val faultFlags: List&lt;KinematicFaultFlag&gt;,</span>
+<span class="pc" id="L94">    @SerialName(&quot;not_evaluated&quot;) val notEvaluated: List&lt;KinematicNotEvaluated&gt;</span>
+)
+
+@Serializable
+<span class="fc" id="L98">data class PoseFpsStats(</span>
+<span class="fc" id="L99">    @SerialName(&quot;mean_fps&quot;) val meanFps: Double,</span>
+<span class="fc" id="L100">    @SerialName(&quot;min_fps&quot;) val minFps: Double</span>
+)
+
+<span class="fc" id="L103">@Serializable</span>
+<span class="fc" id="L104">data class KinematicSetPayload(</span>
+<span class="pc" id="L105">    val lift: String,</span>
+<span class="pc" id="L106">    val variant: String,</span>
+<span class="pc" id="L107">    val load: Double?,</span>
+<span class="pc" id="L108">    val units: String,</span>
+<span class="pc" id="L109">    @SerialName(&quot;camera_side&quot;) val cameraSide: String,</span>
+<span class="pc" id="L110">    @SerialName(&quot;framing_status&quot;) val framingStatus: String,</span>
+<span class="pc" id="L111">    @SerialName(&quot;scale_px_per_cm&quot;) val scalePxPerCm: Double,</span>
+<span class="pc" id="L112">    @SerialName(&quot;pose_fps_stats&quot;) val poseFpsStats: PoseFpsStats,</span>
+<span class="pc" id="L113">    @SerialName(&quot;rep_count&quot;) val repCount: Int,</span>
+<span class="pc" id="L114">    @SerialName(&quot;failed_reps&quot;) val failedReps: Int,</span>
+<span class="pc" id="L115">    @SerialName(&quot;set_duration_s&quot;) val setDurationSec: Double,</span>
+<span class="pc" id="L116">    val reps: List&lt;KinematicRepPayload&gt;</span>
+)
+
+/**
+ * PRD Section 9.4: Builds deterministic kinematic JSON for the Gemini debrief.
+ * Converts raw recording timestamps (`t_rec`) to clip timestamps (`t_clip` or `t_up`) at the
+ * Gemini boundary (REC-4) and downsamples bar path polylines to ~20 Hz so the payload stays well under 8k tokens.
+ */
+object KinematicJsonBuilder {
+
+<span class="fc" id="L126">    private val jsonFormat = Json {</span>
+<span class="fc" id="L127">        prettyPrint = false</span>
+<span class="fc" id="L128">        encodeDefaults = true</span>
+<span class="fc" id="L129">    }</span>
+
+<span class="fc" id="L131">    fun buildPayload(</span>
+        liftType: LiftType,
+        variant: LiftVariant,
+        load: Double?,
+        units: LoadUnits,
+        nearSide: BodySide,
+        framingState: FramingOverallState,
+        scalePxPerCm: Double,
+        poseFpsStats: PoseFpsStats,
+        segmentedReps: List&lt;SegmentedRep&gt;,
+        ruleEvaluation: SetRuleEvaluation,
+        timeMapping: RecordingTimeMapping,
+<span class="fc" id="L143">        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS</span>
+    ): KinematicSetPayload {
+<span class="pc bpc" id="L145" title="2 of 4 branches missed.">        val countedReps = segmentedReps.filter { it.counted &amp;&amp; !it.isFailedRep }</span>
+<span class="fc" id="L146">        val evalByRep = ruleEvaluation.repEvaluations.associateBy { it.repNumber }</span>
+
+<span class="fc" id="L148">        val repPayloads = countedReps.map { rep -&gt;</span>
+<span class="fc" id="L149">            val eval = evalByRep[rep.repNumber]</span>
+<span class="fc" id="L150">            buildRepPayload(</span>
+<span class="fc" id="L151">                rep = rep,</span>
+<span class="pc bpc" id="L152" title="2 of 4 branches missed.">                faults = eval?.faults ?: emptyList(),</span>
+<span class="pc bpc" id="L153" title="2 of 4 branches missed.">                notEvaluated = eval?.notEvaluated ?: emptyList(),</span>
+<span class="fc" id="L154">                nearSide = nearSide,</span>
+<span class="fc" id="L155">                scalePxPerCm = scalePxPerCm,</span>
+<span class="fc" id="L156">                timeMapping = timeMapping,</span>
+<span class="fc" id="L157">                thresholds = thresholds</span>
+<span class="fc" id="L158">            )</span>
+        }
+
+<span class="fc" id="L161">        val setDurationSec = round2(timeMapping.sentDurationMs / 1000.0)</span>
+<span class="fc" id="L162">        return KinematicSetPayload(</span>
+<span class="fc" id="L163">            lift = liftType.name,</span>
+<span class="fc" id="L164">            variant = variant.name,</span>
+<span class="pc bpc" id="L165" title="1 of 2 branches missed.">            load = load?.let { round2(it) },</span>
+<span class="fc" id="L166">            units = units.symbol,</span>
+<span class="pc bpc" id="L167" title="1 of 2 branches missed.">            cameraSide = if (nearSide == BodySide.LEFT) &quot;L&quot; else &quot;R&quot;,</span>
+<span class="fc" id="L168">            framingStatus = framingState.name,</span>
+<span class="fc" id="L169">            scalePxPerCm = round2(scalePxPerCm),</span>
+<span class="fc" id="L170">            poseFpsStats = PoseFpsStats(</span>
+<span class="fc" id="L171">                meanFps = round2(poseFpsStats.meanFps),</span>
+<span class="fc" id="L172">                minFps = round2(poseFpsStats.minFps)</span>
+            ),
+<span class="fc" id="L174">            repCount = countedReps.size,</span>
+<span class="fc" id="L175">            failedReps = segmentedReps.count { it.isFailedRep },</span>
+<span class="fc" id="L176">            setDurationSec = setDurationSec,</span>
+<span class="fc" id="L177">            reps = repPayloads</span>
+        )
+    }
+
+    fun buildJsonString(payload: KinematicSetPayload): String =
+<span class="fc" id="L182">        jsonFormat.encodeToString(KinematicSetPayload.serializer(), payload)</span>
+
+    private fun buildRepPayload(
+        rep: SegmentedRep,
+        faults: List&lt;DetectedFault&gt;,
+        notEvaluated: List&lt;NotEvaluatedReason&gt;,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        timeMapping: RecordingTimeMapping,
+        thresholds: ThresholdConfig
+    ): KinematicRepPayload {
+<span class="fc" id="L193">        val ts = rep.phaseTimestamps</span>
+<span class="fc" id="L194">        val phaseTimestampsSec = KinematicPhaseTimestampsSec(</span>
+<span class="fc" id="L195">            repStartSec = round2(timeMapping.rawToSentMs(ts.repStartMs) / 1000.0),</span>
+<span class="fc" id="L196">            concentricStartSec = round2(timeMapping.rawToSentMs(ts.concentricStartMs) / 1000.0),</span>
+<span class="fc" id="L197">            midPointSec = round2(timeMapping.rawToSentMs(ts.midPointMs) / 1000.0),</span>
+<span class="fc" id="L198">            lockoutSec = round2(timeMapping.rawToSentMs(ts.lockoutMs) / 1000.0),</span>
+<span class="fc" id="L199">            eccentricStartSec = round2(timeMapping.rawToSentMs(ts.eccentricStartMs) / 1000.0),</span>
+<span class="pc bpc" id="L200" title="1 of 2 branches missed.">            bottomSec = ts.bottomMs?.let { round2(timeMapping.rawToSentMs(it) / 1000.0) },</span>
+<span class="fc" id="L201">            repEndSec = round2(timeMapping.rawToSentMs(ts.repEndMs) / 1000.0)</span>
+        )
+
+<span class="fc" id="L204">        val durations = KinematicRepDurationsSec(</span>
+<span class="fc" id="L205">            eccentricSec = round2(rep.eccentricDurationSec),</span>
+<span class="fc" id="L206">            concentricSec = round2(rep.concentricDurationSec),</span>
+<span class="fc" id="L207">            bottomDwellSec = round2(rep.bottomDwellSec),</span>
+<span class="fc" id="L208">            pauseAfterSec = round2(rep.pauseAfterSec)</span>
+        )
+
+<span class="fc" id="L211">        val (barPath, maxDevCm) = downsampleBarPath20Hz(rep.frames, nearSide, scalePxPerCm, timeMapping, thresholds)</span>
+
+<span class="fc" id="L213">        val startFrame = rep.frames.firstOrNull()</span>
+<span class="fc" id="L214">        val midFrame = findClosestFrame(rep.frames, ts.midPointMs)</span>
+<span class="pc bpc" id="L215" title="2 of 4 branches missed.">        val bottomFrame = ts.bottomMs?.let { findClosestFrame(rep.frames, it) } ?: midFrame</span>
+<span class="fc" id="L216">        val lockoutFrame = findClosestFrame(rep.frames, ts.lockoutMs)</span>
+
+<span class="fc" id="L218">        val trunkMax = rep.frames.mapNotNull {</span>
+<span class="pc bpc" id="L219" title="1 of 2 branches missed.">            Geometry.trunkInclination(it, nearSide, thresholds)?.degrees</span>
+<span class="fc" id="L220">        }.maxByOrNull { abs(it) }</span>
+
+<span class="fc" id="L222">        val keyAngles = KeyAnglesAtInstants(</span>
+<span class="pc bpc" id="L223" title="3 of 6 branches missed.">            backAngleStartDeg = startFrame?.let { Geometry.backAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L224" title="3 of 6 branches missed.">            backAngleBarAtKneeDeg = midFrame?.let { Geometry.backAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L225" title="3 of 6 branches missed.">            backAngleLockoutDeg = lockoutFrame?.let { Geometry.backAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L226" title="3 of 6 branches missed.">            hipAngleStartDeg = startFrame?.let { Geometry.hipAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L227" title="3 of 6 branches missed.">            hipAngleBottomDeg = bottomFrame?.let { Geometry.hipAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L228" title="3 of 6 branches missed.">            hipAngleLockoutDeg = lockoutFrame?.let { Geometry.hipAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L229" title="3 of 6 branches missed.">            kneeAngleStartDeg = startFrame?.let { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L230" title="3 of 6 branches missed.">            kneeAngleBottomDeg = bottomFrame?.let { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L231" title="3 of 6 branches missed.">            kneeAngleLockoutDeg = lockoutFrame?.let { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L232" title="3 of 6 branches missed.">            elbowAngleStartDeg = startFrame?.let { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L233" title="3 of 6 branches missed.">            elbowAngleBottomDeg = bottomFrame?.let { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L234" title="3 of 6 branches missed.">            elbowAngleLockoutDeg = lockoutFrame?.let { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),</span>
+<span class="pc bpc" id="L235" title="1 of 2 branches missed.">            trunkInclinationMaxDeg = trunkMax?.let(::round2)</span>
+        )
+
+<span class="fc bfc" id="L238" title="All 4 branches covered.">        val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }</span>
+<span class="pc bpc" id="L239" title="1 of 2 branches missed.">        val riseRatio = if (concFrames.size &gt;= 2) {</span>
+<span class="fc" id="L240">            val earlyIdx = maxOf(1, (concFrames.size * 0.35).toInt().coerceAtMost(concFrames.lastIndex))</span>
+<span class="pc bpc" id="L241" title="1 of 2 branches missed.">            Geometry.hipShoulderRiseRatio(concFrames.first(), concFrames[earlyIdx], nearSide, thresholds)?.let(::round2)</span>
+<span class="nc" id="L242">        } else null</span>
+
+<span class="fc" id="L244">        return KinematicRepPayload(</span>
+<span class="fc" id="L245">            repIndex = rep.repNumber,</span>
+<span class="fc" id="L246">            phaseTimestamps = phaseTimestampsSec,</span>
+<span class="fc" id="L247">            durations = durations,</span>
+<span class="fc" id="L248">            romCm = round2(rep.romCm),</span>
+<span class="fc" id="L249">            barPathCm = barPath,</span>
+<span class="fc" id="L250">            maxHorizontalBarDeviationCm = round2(maxDevCm),</span>
+<span class="fc" id="L251">            peakConcentricVelocityMpS = round2(rep.peakConcentricVelocityMpS),</span>
+<span class="fc" id="L252">            meanConcentricVelocityMpS = round2(rep.meanConcentricVelocityMpS),</span>
+<span class="fc" id="L253">            keyAngles = keyAngles,</span>
+<span class="fc" id="L254">            hipVsShoulderRiseRatio = riseRatio,</span>
+<span class="fc" id="L255">            faultFlags = faults.map {</span>
+<span class="nc" id="L256">                KinematicFaultFlag(</span>
+<span class="nc" id="L257">                    faultId = it.faultId,</span>
+<span class="nc" id="L258">                    severity = it.severity,</span>
+<span class="nc" id="L259">                    confidence = round2(it.confidence),</span>
+<span class="nc" id="L260">                    phase = it.phase.name,</span>
+<span class="nc" id="L261">                    measuredValue = round2(it.measuredValue),</span>
+<span class="nc" id="L262">                    thresholdUsed = round2(it.thresholdUsed)</span>
+<span class="nc" id="L263">                )</span>
+            },
+<span class="fc" id="L265">            notEvaluated = notEvaluated.map {</span>
+<span class="nc" id="L266">                KinematicNotEvaluated(faultId = it.faultId, reason = it.reason)</span>
+            }
+        )
+    }
+
+    private fun downsampleBarPath20Hz(
+        frames: List&lt;PoseFrame&gt;,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        timeMapping: RecordingTimeMapping,
+        thresholds: ThresholdConfig
+    ): Pair&lt;List&lt;BarPathSampleCm&gt;, Double&gt; {
+<span class="pc bpc" id="L278" title="2 of 4 branches missed.">        if (frames.isEmpty() || scalePxPerCm &lt;= 0.0) return emptyList&lt;BarPathSampleCm&gt;() to 0.0</span>
+<span class="pc bpc" id="L279" title="4 of 8 branches missed.">        val startBar = frames.firstNotNullOfOrNull { Geometry.barProxy(it, nearSide, thresholds)?.pointPx }</span>
+<span class="nc" id="L280">            ?: return emptyList&lt;BarPathSampleCm&gt;() to 0.0</span>
+<span class="fc" id="L281">        val toeSign = Geometry.toeDirectionSign(frames.first(), nearSide, thresholds)</span>
+
+<span class="fc" id="L283">        val samples = mutableListOf&lt;BarPathSampleCm&gt;()</span>
+<span class="fc" id="L284">        var lastSampleSentMs = Long.MIN_VALUE</span>
+<span class="fc" id="L285">        var maxHorizDevCm = 0.0</span>
+
+<span class="fc bfc" id="L287" title="All 2 branches covered.">        for (f in frames) {</span>
+<span class="pc bpc" id="L288" title="2 of 4 branches missed.">            val bp = Geometry.barProxy(f, nearSide, thresholds)?.pointPx ?: continue</span>
+<span class="fc" id="L289">            val dxCm = ((bp.x - startBar.x) * toeSign) / scalePxPerCm</span>
+<span class="fc" id="L290">            val dyCm = (startBar.y - bp.y) / scalePxPerCm</span>
+<span class="fc" id="L291">            maxHorizDevCm = maxOf(maxHorizDevCm, abs(dxCm))</span>
+
+<span class="fc" id="L293">            val sentMs = timeMapping.rawToSentMs(f.timestampMs)</span>
+            // ~20 Hz = 50 ms step
+<span class="fc bfc" id="L295" title="All 4 branches covered.">            if (lastSampleSentMs == Long.MIN_VALUE || (sentMs - lastSampleSentMs) &gt;= 45L) {</span>
+<span class="fc" id="L296">                lastSampleSentMs = sentMs</span>
+<span class="fc" id="L297">                samples += BarPathSampleCm(</span>
+<span class="fc" id="L298">                    timeClipSec = round2(sentMs / 1000.0),</span>
+<span class="fc" id="L299">                    xCm = round2(dxCm),</span>
+<span class="fc" id="L300">                    yCm = round2(dyCm)</span>
+                )
+            }
+        }
+<span class="fc" id="L304">        return samples to maxHorizDevCm</span>
+    }
+
+    private fun findClosestFrame(frames: List&lt;PoseFrame&gt;, targetMs: Long): PoseFrame? =
+<span class="fc" id="L308">        frames.minByOrNull { abs(it.timestampMs - targetMs) }</span>
+
+<span class="fc" id="L310">    private fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.16.202610240946</span></div></body></html>

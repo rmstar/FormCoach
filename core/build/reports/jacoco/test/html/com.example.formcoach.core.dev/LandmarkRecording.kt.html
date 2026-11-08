@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LandmarkRecording.kt</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">core</a> &gt; <a href="index.source.html" class="el_package">com.example.formcoach.core.dev</a> &gt; <span class="el_source">LandmarkRecording.kt</span></div><h1>LandmarkRecording.kt</h1><pre class="source lang-java linenums">package com.example.formcoach.core.dev
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.FramingStatus
+import com.example.formcoach.core.pose.PoseFrame
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * DEV-1: Landmark recorder file format.
+ * Stores the raw and smoothed landmark stream (image + world + visibility),
+ * frame timestamps, framing status, and scale to a JSON file alongside the video.
+ */
+@Serializable
+<span class="fc" id="L17">data class RecordedLandmarkFrame(</span>
+<span class="fc" id="L18">    val rawFrame: PoseFrame,</span>
+<span class="fc" id="L19">    val smoothedFrame: PoseFrame,</span>
+<span class="pc" id="L20">    val framingStatus: FramingStatus</span>
+)
+
+@Serializable
+<span class="fc" id="L24">data class LandmarkStreamFile(</span>
+<span class="pc" id="L25">    val formatVersion: Int = 1,</span>
+<span class="pc" id="L26">    val setId: Long? = null,</span>
+<span class="pc" id="L27">    val liftType: LiftType,</span>
+<span class="pc" id="L28">    val variant: LiftVariant,</span>
+<span class="pc" id="L29">    val nearSide: BodySide,</span>
+<span class="pc" id="L30">    val scalePxPerCm: Double,</span>
+<span class="pc" id="L31">    val profileHeightCm: Double = 175.0,</span>
+<span class="pc" id="L32">    val recordingFps: Int = 30,</span>
+<span class="fc" id="L33">    val frames: List&lt;RecordedLandmarkFrame&gt;,</span>
+<span class="pc" id="L34">    val expectedFaultIds: List&lt;String&gt; = emptyList()</span>
+<span class="fc" id="L35">) {</span>
+<span class="fc" id="L36">    fun rawFrames(): List&lt;PoseFrame&gt; = frames.map { it.rawFrame }</span>
+<span class="fc" id="L37">    fun smoothedFrames(): List&lt;PoseFrame&gt; = frames.map { it.smoothedFrame }</span>
+
+<span class="fc" id="L39">    companion object {</span>
+<span class="fc" id="L40">        private val json = Json {</span>
+<span class="fc" id="L41">            prettyPrint = false</span>
+<span class="fc" id="L42">            ignoreUnknownKeys = true</span>
+<span class="fc" id="L43">            encodeDefaults = true</span>
+<span class="fc" id="L44">        }</span>
+
+        fun toJsonString(streamFile: LandmarkStreamFile): String =
+<span class="fc" id="L47">            json.encodeToString(serializer(), streamFile)</span>
+
+        fun fromJsonString(jsonText: String): LandmarkStreamFile =
+<span class="fc" id="L50">            json.decodeFromString(serializer(), jsonText)</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.16.202610240946</span></div></body></html>

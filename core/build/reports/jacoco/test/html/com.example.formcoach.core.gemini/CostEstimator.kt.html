@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CostEstimator.kt</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">core</a> &gt; <a href="index.source.html" class="el_package">com.example.formcoach.core.gemini</a> &gt; <span class="el_source">CostEstimator.kt</span></div><h1>CostEstimator.kt</h1><pre class="source lang-java linenums">package com.example.formcoach.core.gemini
+
+import com.example.formcoach.core.config.MediaResolution
+import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.ThinkingLevel
+import kotlinx.serialization.Serializable
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+@Serializable
+<span class="pc" id="L11">data class UsageMetadata(</span>
+<span class="fc" id="L12">    val promptTokenCount: Int,</span>
+<span class="pc" id="L13">    val candidatesTokenCount: Int,</span>
+<span class="pc" id="L14">    val thoughtsTokenCount: Int = 0,</span>
+<span class="pc" id="L15">    val cachedContentTokenCount: Int = 0</span>
+<span class="nc" id="L16">) {</span>
+    val totalOutputTokens: Int
+<span class="fc" id="L18">        get() = candidatesTokenCount + thoughtsTokenCount</span>
+}
+
+@Serializable
+<span class="fc" id="L22">data class CostEstimate(</span>
+<span class="pc" id="L23">    val modelId: String,</span>
+<span class="fc" id="L24">    val videoFramesCount: Int,</span>
+<span class="fc" id="L25">    val videoInputTokens: Int,</span>
+<span class="pc" id="L26">    val keyframeCount: Int,</span>
+<span class="fc" id="L27">    val keyframeInputTokens: Int,</span>
+<span class="pc" id="L28">    val textInputTokens: Int,</span>
+<span class="fc" id="L29">    val totalInputTokens: Int,</span>
+<span class="pc" id="L30">    val estimatedOutputJsonTokens: Int,</span>
+<span class="pc" id="L31">    val estimatedThinkingTokens: Int,</span>
+<span class="fc" id="L32">    val totalOutputTokens: Int,</span>
+<span class="fc" id="L33">    val introductoryCostUsd: Double,</span>
+<span class="fc" id="L34">    val standardCostUsd: Double</span>
+)
+
+/**
+ * PRD Section 9.1 (GEM-8) &amp; Appendix E:
+ * Calculates input/output token counts and USD costs before sending a Gemini request,
+ * and calibrates the token estimator against actual `usage_metadata` returned by the API.
+ */
+<span class="fc" id="L42">class CostEstimator(</span>
+<span class="fc" id="L43">    private var calibrationMultiplier: Double = 1.0</span>
+<span class="fc" id="L44">) {</span>
+<span class="fc" id="L45">    fun currentCalibrationMultiplier(): Double = calibrationMultiplier</span>
+
+<span class="fc" id="L47">    fun estimateDebriefCost(</span>
+        clipDurationSec: Double,
+        sampledFps: Int,
+<span class="fc" id="L50">        videoResolution: MediaResolution = MediaResolution.LOW,</span>
+        keyframeCount: Int,
+<span class="fc" id="L52">        keyframeResolution: MediaResolution = MediaResolution.MEDIUM,</span>
+<span class="fc" id="L53">        textWordCount: Int = 7_700,</span>
+<span class="fc" id="L54">        thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,</span>
+<span class="nc" id="L55">        modelId: String = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,</span>
+<span class="fc" id="L56">        cachedTokensEstimate: Int = 0</span>
+    ): CostEstimate {
+<span class="fc" id="L58">        val frames = ceil(clipDurationSec.coerceAtLeast(0.0) * sampledFps.coerceAtLeast(1)).toInt()</span>
+<span class="fc" id="L59">        val videoTokens = frames * videoResolution.videoTokensPerFrame</span>
+<span class="fc" id="L60">        val imageTokens = keyframeCount.coerceAtLeast(0) * keyframeResolution.imageTokens</span>
+<span class="fc" id="L61">        val textTokens = ceil(textWordCount.coerceAtLeast(0) * TOKENS_PER_WORD).toInt()</span>
+
+<span class="fc" id="L63">        val rawInputTokens = videoTokens + imageTokens + textTokens</span>
+<span class="fc" id="L64">        val calibratedInputTokens = (rawInputTokens * calibrationMultiplier).roundToInt()</span>
+
+<span class="fc" id="L66">        val outputJsonTokens = DEFAULT_JSON_OUTPUT_TOKENS</span>
+<span class="fc" id="L67">        val thinkingTokens = thinkingLevel.estimatedThinkingTokens</span>
+<span class="fc" id="L68">        val totalOutputTokens = outputJsonTokens + thinkingTokens</span>
+
+<span class="fc" id="L70">        val isFlash = modelId.contains(&quot;flash&quot;, ignoreCase = true)</span>
+<span class="fc" id="L71">        val cached = cachedTokensEstimate.coerceIn(0, calibratedInputTokens)</span>
+<span class="fc" id="L72">        val uncachedInput = (calibratedInputTokens - cached).coerceAtLeast(0)</span>
+
+<span class="fc bfc" id="L74" title="All 2 branches covered.">        val introInRate = if (isFlash) FLASH_INTRO_INPUT_PER_M else ARGON_INTRO_INPUT_PER_M</span>
+<span class="fc bfc" id="L75" title="All 2 branches covered.">        val introOutRate = if (isFlash) FLASH_INTRO_OUTPUT_PER_M else ARGON_INTRO_OUTPUT_PER_M</span>
+<span class="fc bfc" id="L76" title="All 2 branches covered.">        val introCacheRate = if (isFlash) FLASH_INTRO_CACHE_PER_M else ARGON_INTRO_CACHE_PER_M</span>
+
+<span class="fc bfc" id="L78" title="All 2 branches covered.">        val stdInRate = if (isFlash) FLASH_STD_INPUT_PER_M else ARGON_STD_INPUT_PER_M</span>
+<span class="fc bfc" id="L79" title="All 2 branches covered.">        val stdOutRate = if (isFlash) FLASH_STD_OUTPUT_PER_M else ARGON_STD_OUTPUT_PER_M</span>
+<span class="fc bfc" id="L80" title="All 2 branches covered.">        val stdCacheRate = if (isFlash) FLASH_STD_CACHE_PER_M else ARGON_STD_CACHE_PER_M</span>
+
+<span class="fc" id="L82">        val introCost = (uncachedInput * introInRate + cached * introCacheRate + totalOutputTokens * introOutRate) / 1_000_000.0</span>
+<span class="fc" id="L83">        val stdCost = (uncachedInput * stdInRate + cached * stdCacheRate + totalOutputTokens * stdOutRate) / 1_000_000.0</span>
+
+<span class="fc" id="L85">        return CostEstimate(</span>
+<span class="fc" id="L86">            modelId = modelId,</span>
+<span class="fc" id="L87">            videoFramesCount = frames,</span>
+<span class="fc" id="L88">            videoInputTokens = videoTokens,</span>
+<span class="fc" id="L89">            keyframeCount = keyframeCount,</span>
+<span class="fc" id="L90">            keyframeInputTokens = imageTokens,</span>
+<span class="fc" id="L91">            textInputTokens = textTokens,</span>
+<span class="fc" id="L92">            totalInputTokens = calibratedInputTokens,</span>
+<span class="fc" id="L93">            estimatedOutputJsonTokens = outputJsonTokens,</span>
+<span class="fc" id="L94">            estimatedThinkingTokens = thinkingTokens,</span>
+<span class="fc" id="L95">            totalOutputTokens = totalOutputTokens,</span>
+<span class="fc" id="L96">            introductoryCostUsd = introCost,</span>
+<span class="fc" id="L97">            standardCostUsd = stdCost</span>
+        )
+    }
+
+<span class="nc" id="L101">    fun calculateActualCostUsd(</span>
+        modelId: String,
+        usage: UsageMetadata,
+<span class="nc" id="L104">        useStandardPricing: Boolean = false</span>
+    ): Double {
+<span class="fc" id="L106">        val isFlash = modelId.contains(&quot;flash&quot;, ignoreCase = true)</span>
+<span class="fc" id="L107">        val cached = usage.cachedContentTokenCount.coerceIn(0, usage.promptTokenCount)</span>
+<span class="fc" id="L108">        val uncached = (usage.promptTokenCount - cached).coerceAtLeast(0)</span>
+<span class="fc" id="L109">        val outTokens = usage.totalOutputTokens</span>
+
+<span class="fc bfc" id="L111" title="All 2 branches covered.">        return if (!useStandardPricing) {</span>
+<span class="pc bpc" id="L112" title="1 of 2 branches missed.">            val inRate = if (isFlash) FLASH_INTRO_INPUT_PER_M else ARGON_INTRO_INPUT_PER_M</span>
+<span class="pc bpc" id="L113" title="1 of 2 branches missed.">            val cacheRate = if (isFlash) FLASH_INTRO_CACHE_PER_M else ARGON_INTRO_CACHE_PER_M</span>
+<span class="pc bpc" id="L114" title="1 of 2 branches missed.">            val outRate = if (isFlash) FLASH_INTRO_OUTPUT_PER_M else ARGON_INTRO_OUTPUT_PER_M</span>
+<span class="fc" id="L115">            (uncached * inRate + cached * cacheRate + outTokens * outRate) / 1_000_000.0</span>
+        } else {
+<span class="pc bpc" id="L117" title="1 of 2 branches missed.">            val inRate = if (isFlash) FLASH_STD_INPUT_PER_M else ARGON_STD_INPUT_PER_M</span>
+<span class="pc bpc" id="L118" title="1 of 2 branches missed.">            val cacheRate = if (isFlash) FLASH_STD_CACHE_PER_M else ARGON_STD_CACHE_PER_M</span>
+<span class="pc bpc" id="L119" title="1 of 2 branches missed.">            val outRate = if (isFlash) FLASH_STD_OUTPUT_PER_M else ARGON_STD_OUTPUT_PER_M</span>
+<span class="fc" id="L120">            (uncached * inRate + cached * cacheRate + outTokens * outRate) / 1_000_000.0</span>
+        }
+    }
+
+    /**
+     * Calibrates the estimator against actual `usage_metadata` returned by Gemini (Appendix E.2).
+     */
+    fun calibrateWithActualUsage(estimatedInputTokens: Int, actualUsage: UsageMetadata) {
+<span class="pc bpc" id="L128" title="2 of 4 branches missed.">        if (estimatedInputTokens &gt; 0 &amp;&amp; actualUsage.promptTokenCount &gt; 0) {</span>
+<span class="fc" id="L129">            val observedRatio = actualUsage.promptTokenCount.toDouble() / estimatedInputTokens.toDouble()</span>
+<span class="fc" id="L130">            calibrationMultiplier = (0.7 * calibrationMultiplier + 0.3 * observedRatio).coerceIn(0.5, 2.0)</span>
+        }
+<span class="fc" id="L132">    }</span>
+
+    companion object {
+        // Appendix E.1 &amp; E.2 constants
+        const val TOKENS_PER_WORD: Double = 1.3
+        const val DEFAULT_JSON_OUTPUT_TOKENS: Int = 1_500
+
+        const val ARGON_INTRO_INPUT_PER_M: Double = 2.00
+        const val ARGON_INTRO_OUTPUT_PER_M: Double = 10.00
+        const val ARGON_INTRO_CACHE_PER_M: Double = 0.10
+
+        const val ARGON_STD_INPUT_PER_M: Double = 4.00
+        const val ARGON_STD_OUTPUT_PER_M: Double = 20.00
+        const val ARGON_STD_CACHE_PER_M: Double = 0.20
+
+        const val FLASH_INTRO_INPUT_PER_M: Double = 0.75
+        const val FLASH_INTRO_OUTPUT_PER_M: Double = 3.75
+        const val FLASH_INTRO_CACHE_PER_M: Double = 0.04
+
+        const val FLASH_STD_INPUT_PER_M: Double = 1.50
+        const val FLASH_STD_OUTPUT_PER_M: Double = 7.50
+        const val FLASH_STD_CACHE_PER_M: Double = 0.08
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.16.202610240946</span></div></body></html>

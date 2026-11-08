@@ -23,4 +23,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "FormCoach"
+include(":core")
 include(":app")

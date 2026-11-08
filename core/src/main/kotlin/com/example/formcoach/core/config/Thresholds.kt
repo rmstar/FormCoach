@@ -1,0 +1,453 @@
+package com.example.formcoach.core.config
+
+import kotlinx.serialization.Serializable
+
+/**
+ * PRD Section 0 (#3, #6), Sections 5–9, DEV-4:
+ * All numeric thresholds, model IDs, fps, media resolution, and thinking level are named
+ * constants surfaced in Settings with a reset-to-defaults action. Never inline them.
+ */
+@Serializable
+enum class LiftType(val displayName: String) {
+    DEADLIFT("Deadlift"),
+    BACK_SQUAT("Back Squat"),
+    BENCH_PRESS("Bench Press"),
+    OVERHEAD_PRESS("Overhead Press")
+}
+
+@Serializable
+enum class LiftVariant(val displayName: String, val liftType: LiftType) {
+    CONVENTIONAL("Conventional", LiftType.DEADLIFT),
+    HIGH_BAR("High Bar", LiftType.BACK_SQUAT),
+    LOW_BAR("Low Bar", LiftType.BACK_SQUAT),
+    FLAT_BENCH("Flat Bench", LiftType.BENCH_PRESS),
+    STRICT_PRESS("Strict Press", LiftType.OVERHEAD_PRESS)
+}
+
+@Serializable
+enum class SquatDepthMode {
+    COMPETITION,
+    PARALLEL
+}
+
+@Serializable
+enum class CueTimingMode(val label: String) {
+    MODE_A("A — Setup + between reps only"),
+    MODE_B("B — Setup + between reps + eccentric"),
+    MODE_C("C — Silent (visual only)")
+}
+
+@Serializable
+enum class MediaResolution(val apiValue: String, val videoTokensPerFrame: Int, val imageTokens: Int) {
+    LOW("MEDIA_RESOLUTION_LOW", 70, 280),
+    MEDIUM("MEDIA_RESOLUTION_MEDIUM", 70, 560),
+    HIGH("MEDIA_RESOLUTION_HIGH", 280, 1120)
+}
+
+@Serializable
+enum class ThinkingLevel(val apiValue: String, val estimatedThinkingTokens: Int) {
+    LOW("LOW", 3_000),
+    MEDIUM("MEDIUM", 8_000)
+}
+
+@Serializable
+enum class UploadPolicy(val label: String) {
+    WIFI_ONLY("Wi-Fi only"),
+    ANY_NETWORK("Any network"),
+    ASK_EVERY_TIME("Ask every time"),
+    NEVER("Never (rules-only)")
+}
+
+@Serializable
+enum class RecordingPreset(
+    val label: String,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fps: Int,
+    val targetBitrateBps: Int,
+    val transcodeProxyForUpload: Boolean
+) {
+    UPLOAD_720P_30_2_5MBPS("Default (720p30 @ 2.5 Mbps)", 1280, 720, 30, 2_500_000, false),
+    HIGH_QUALITY_1080P_30("High quality (1080p30 + proxy)", 1920, 1080, 30, 16_000_000, true),
+    HIGH_FPS_720P_60_4MBPS("720p60 @ 4 Mbps", 1280, 720, 60, 4_000_000, false)
+}
+
+@Serializable
+enum class LoadUnits(val symbol: String) {
+    KG("kg"),
+    LB("lb")
+}
+
+@Serializable
+enum class CameraFacing {
+    REAR,
+    FRONT
+}
+
+@Serializable
+data class ModelAndAppSettings(
+    val debriefModelId: String = DEFAULT_DEBRIEF_MODEL_ID,
+    val flashModelId: String = DEFAULT_FLASH_MODEL_ID,
+    val samplingFpsShortClip: Int = DEFAULT_SAMPLING_FPS_SHORT,
+    val samplingFpsLongClip: Int = DEFAULT_SAMPLING_FPS_LONG,
+    val videoMediaResolution: MediaResolution = MediaResolution.LOW,
+    val keyframeMediaResolution: MediaResolution = MediaResolution.MEDIUM,
+    val thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
+    val agenticVideoMode: Boolean = false,
+    val uploadPolicy: UploadPolicy = UploadPolicy.WIFI_ONLY,
+    val recordingPreset: RecordingPreset = RecordingPreset.UPLOAD_720P_30_2_5MBPS,
+    val recordAudio: Boolean = false,
+    val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
+    val positiveReinforcementEnabled: Boolean = true,
+    val countRepsAloud: Boolean = false,
+    val defaultUnits: LoadUnits = LoadUnits.KG,
+    val rawVideoRetentionDays: Int = 14,
+    val retainUntrimmedRecordingHours: Int = 0,
+    val developerModeEnabled: Boolean = true,
+    val debugOverlayEnabled: Boolean = false,
+    val squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
+    val disclaimerAcknowledged: Boolean = false
+) {
+    fun effectiveSamplingFps(clipDurationSec: Double): Int {
+        return if (clipDurationSec <= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {
+            samplingFpsShortClip
+        } else {
+            samplingFpsLongClip
+        }
+    }
+
+    companion object {
+        const val DEFAULT_DEBRIEF_MODEL_ID = "gemini-4-argon"
+        const val DEFAULT_FLASH_MODEL_ID = "gemini-3.8-flash"
+        const val DEFAULT_SAMPLING_FPS_SHORT = 8
+        const val DEFAULT_SAMPLING_FPS_LONG = 5
+    }
+}
+
+@Serializable
+data class ThresholdDescriptor(
+    val key: String,
+    val displayName: String,
+    val section: String,
+    val unit: String,
+    val defaultValue: Double,
+    val minValue: Double,
+    val maxValue: Double
+)
+
+@Serializable
+data class ThresholdConfig(
+    // Section 5.2 Framing Assistant (FRM-1..6)
+    val frmMinVisibility: Double = 0.5,
+    val frmFrameMarginRatio: Double = 0.05,
+    val frmSideViewMaxShoulderTorsoRatio: Double = 0.35,
+    val frmSideViewMaxShoulderXDiffRatio: Double = 0.10,
+    val frmMinStandingHeightRatio: Double = 0.45,
+    val frmMaxStandingHeightRatio: Double = 0.85,
+    val frmPerspectiveRatioTolerance: Double = 0.15,
+    val frmMinLuminance: Double = 40.0,
+    val frmMaxLuminance: Double = 230.0,
+    val frmBacklightMinSubjectToBgRatio: Double = 0.55,
+    val frmBottomMarginRatio: Double = 0.10,
+    val frmOhpClearanceArmLengths: Double = 1.2,
+
+    // Section 5.3 Pose pipeline (POSE-3..7)
+    val oneEuroMinCutoff: Double = 1.0,
+    val oneEuroBeta: Double = 0.007,
+    val angleSmoothingAlpha: Double = 0.4,
+    val maxHoldLowVisFrames: Double = 5.0,
+    val nearSideWindowSec: Double = 1.0,
+    val farSideBlendVisibility: Double = 0.7,
+    val minLandmarkVisibility: Double = 0.6,
+    val midfootFallbackFootLengthRatio: Double = 0.40,
+
+    // Section 5.4 Recording & trimming (REC-3)
+    val leadInSquatBenchSec: Double = 3.0,
+    val leadInDeadliftPressSec: Double = 2.0,
+    val leadOutSec: Double = 2.0,
+    val snippetPaddingSec: Double = 0.5,
+
+    // Section 6 Lift state machine & segmentation (SEG-1..5)
+    val autoArmStaticVelocityCmPerS: Double = 2.0,
+    val autoArmHoldSec: Double = 0.75,
+    val manualStartCountdownSec: Double = 10.0,
+    val minPhaseDurationMs: Double = 150.0,
+    val minRomFraction: Double = 0.60,
+    val autoEndIdleSec: Double = 8.0,
+    val hardCapSetDurationSec: Double = 600.0,
+    val pauseMaxVelocityCmPerS: Double = 2.0,
+    val pauseMinDurationSec: Double = 0.6,
+
+    // Section 7.1 Deadlift (DL-1..13)
+    val dl1BarMidfootMaxOffsetCm: Double = 5.0,
+    val dl2ShoulderAheadMaxCm: Double = 10.0,
+    val dl3ShoulderBehindMinCm: Double = -2.0,
+    val dl4BackAngleMinDeg: Double = 15.0,
+    val dl4BaselineDeltaDeg: Double = 8.0,
+    val dl5BackAngleMaxDeg: Double = 50.0,
+    val dl5BaselineDeltaDeg: Double = 8.0,
+    val dl6MinElbowAngleDeg: Double = 165.0,
+    val dl7MaxHipShoulderRiseRatio: Double = 1.5,
+    val dl7MaxBackAngleDropDeg: Double = 10.0,
+    val dl8MaxBarForwardDriftCm: Double = 5.0,
+    val dl9MinLockoutAngleDeg: Double = 165.0,
+    val dl9MinLockoutHoldMs: Double = 200.0,
+    val dl10MaxHyperextensionDeg: Double = 10.0,
+    val dl11MaxEarlyKneeBendDeg: Double = 15.0,
+    val dl13VelocityLossWarnFraction: Double = 0.20,
+
+    // Section 7.2 Back Squat (SQ-1..10)
+    val sq1DepthBelowKneeCm: Double = 2.0,
+    val sq2MaxHipShoulderRiseRatio: Double = 1.4,
+    val sq2MaxTrunkInclinationIncreaseDeg: Double = 15.0,
+    val sq3MaxBarForwardDriftCm: Double = 5.0,
+    val sq4MaxHeelRiseCm: Double = 2.0,
+    val sq5MinEccentricDurationSec: Double = 0.6,
+    val sq6MinLockoutAngleDeg: Double = 165.0,
+    val sq7BarPathDeviationFlagCm: Double = 6.0,
+    val sq10VelocityLossWarnFraction: Double = 0.20,
+
+    // Section 7.3 Bench Press (BP-1..7)
+    val bp1MinCaudalTouchCm: Double = 3.0,
+    val bp2MaxForearmAngleFromVerticalDeg: Double = 15.0,
+    val bp3MinCranialTravelCm: Double = 3.0,
+    val bp4MaxHipRiseCm: Double = 3.0,
+    val bp5MinTouchDwellMs: Double = 80.0,
+    val bp5MaxReversalAccelCmPerS2: Double = 500.0,
+    val bp6MaxWristExtensionDeg: Double = 30.0,
+    val bp7MinLockoutElbowAngleDeg: Double = 165.0,
+
+    // Section 7.4 Overhead Press (OP-1..6)
+    val op1MaxLaybackDeg: Double = 15.0,
+    val op2MaxBarForwardMidRangeCm: Double = 8.0,
+    val op3MaxLockoutOffsetCm: Double = 5.0,
+    val op3MinLockoutElbowAngleDeg: Double = 165.0,
+    val op4MinElbowAheadOfWristCm: Double = 0.0,
+    val op5MaxKneeDipDeg: Double = 10.0,
+    val op6MaxRackForwardCm: Double = 8.0,
+
+    // Section 8 Cue Engine (CUE-1..8) & Overlays (OVL-4)
+    val setupCueRepeatCooldownSec: Double = 3.0,
+    val setupPassHoldSec: Double = 0.5,
+    val minPoseFpsForCue: Double = 15.0,
+    val ghostAngleDiffMarginDeg: Double = 10.0
+) {
+    fun toMap(): Map<String, Double> = linkedMapOf(
+        "frmMinVisibility" to frmMinVisibility,
+        "frmFrameMarginRatio" to frmFrameMarginRatio,
+        "frmSideViewMaxShoulderTorsoRatio" to frmSideViewMaxShoulderTorsoRatio,
+        "frmSideViewMaxShoulderXDiffRatio" to frmSideViewMaxShoulderXDiffRatio,
+        "frmMinStandingHeightRatio" to frmMinStandingHeightRatio,
+        "frmMaxStandingHeightRatio" to frmMaxStandingHeightRatio,
+        "frmPerspectiveRatioTolerance" to frmPerspectiveRatioTolerance,
+        "frmMinLuminance" to frmMinLuminance,
+        "frmMaxLuminance" to frmMaxLuminance,
+        "frmBacklightMinSubjectToBgRatio" to frmBacklightMinSubjectToBgRatio,
+        "frmBottomMarginRatio" to frmBottomMarginRatio,
+        "frmOhpClearanceArmLengths" to frmOhpClearanceArmLengths,
+        "oneEuroMinCutoff" to oneEuroMinCutoff,
+        "oneEuroBeta" to oneEuroBeta,
+        "angleSmoothingAlpha" to angleSmoothingAlpha,
+        "maxHoldLowVisFrames" to maxHoldLowVisFrames,
+        "nearSideWindowSec" to nearSideWindowSec,
+        "farSideBlendVisibility" to farSideBlendVisibility,
+        "minLandmarkVisibility" to minLandmarkVisibility,
+        "midfootFallbackFootLengthRatio" to midfootFallbackFootLengthRatio,
+        "leadInSquatBenchSec" to leadInSquatBenchSec,
+        "leadInDeadliftPressSec" to leadInDeadliftPressSec,
+        "leadOutSec" to leadOutSec,
+        "snippetPaddingSec" to snippetPaddingSec,
+        "autoArmStaticVelocityCmPerS" to autoArmStaticVelocityCmPerS,
+        "autoArmHoldSec" to autoArmHoldSec,
+        "manualStartCountdownSec" to manualStartCountdownSec,
+        "minPhaseDurationMs" to minPhaseDurationMs,
+        "minRomFraction" to minRomFraction,
+        "autoEndIdleSec" to autoEndIdleSec,
+        "hardCapSetDurationSec" to hardCapSetDurationSec,
+        "pauseMaxVelocityCmPerS" to pauseMaxVelocityCmPerS,
+        "pauseMinDurationSec" to pauseMinDurationSec,
+        "dl1BarMidfootMaxOffsetCm" to dl1BarMidfootMaxOffsetCm,
+        "dl2ShoulderAheadMaxCm" to dl2ShoulderAheadMaxCm,
+        "dl3ShoulderBehindMinCm" to dl3ShoulderBehindMinCm,
+        "dl4BackAngleMinDeg" to dl4BackAngleMinDeg,
+        "dl4BaselineDeltaDeg" to dl4BaselineDeltaDeg,
+        "dl5BackAngleMaxDeg" to dl5BackAngleMaxDeg,
+        "dl5BaselineDeltaDeg" to dl5BaselineDeltaDeg,
+        "dl6MinElbowAngleDeg" to dl6MinElbowAngleDeg,
+        "dl7MaxHipShoulderRiseRatio" to dl7MaxHipShoulderRiseRatio,
+        "dl7MaxBackAngleDropDeg" to dl7MaxBackAngleDropDeg,
+        "dl8MaxBarForwardDriftCm" to dl8MaxBarForwardDriftCm,
+        "dl9MinLockoutAngleDeg" to dl9MinLockoutAngleDeg,
+        "dl9MinLockoutHoldMs" to dl9MinLockoutHoldMs,
+        "dl10MaxHyperextensionDeg" to dl10MaxHyperextensionDeg,
+        "dl11MaxEarlyKneeBendDeg" to dl11MaxEarlyKneeBendDeg,
+        "dl13VelocityLossWarnFraction" to dl13VelocityLossWarnFraction,
+        "sq1DepthBelowKneeCm" to sq1DepthBelowKneeCm,
+        "sq2MaxHipShoulderRiseRatio" to sq2MaxHipShoulderRiseRatio,
+        "sq2MaxTrunkInclinationIncreaseDeg" to sq2MaxTrunkInclinationIncreaseDeg,
+        "sq3MaxBarForwardDriftCm" to sq3MaxBarForwardDriftCm,
+        "sq4MaxHeelRiseCm" to sq4MaxHeelRiseCm,
+        "sq5MinEccentricDurationSec" to sq5MinEccentricDurationSec,
+        "sq6MinLockoutAngleDeg" to sq6MinLockoutAngleDeg,
+        "sq7BarPathDeviationFlagCm" to sq7BarPathDeviationFlagCm,
+        "sq10VelocityLossWarnFraction" to sq10VelocityLossWarnFraction,
+        "bp1MinCaudalTouchCm" to bp1MinCaudalTouchCm,
+        "bp2MaxForearmAngleFromVerticalDeg" to bp2MaxForearmAngleFromVerticalDeg,
+        "bp3MinCranialTravelCm" to bp3MinCranialTravelCm,
+        "bp4MaxHipRiseCm" to bp4MaxHipRiseCm,
+        "bp5MinTouchDwellMs" to bp5MinTouchDwellMs,
+        "bp5MaxReversalAccelCmPerS2" to bp5MaxReversalAccelCmPerS2,
+        "bp6MaxWristExtensionDeg" to bp6MaxWristExtensionDeg,
+        "bp7MinLockoutElbowAngleDeg" to bp7MinLockoutElbowAngleDeg,
+        "op1MaxLaybackDeg" to op1MaxLaybackDeg,
+        "op2MaxBarForwardMidRangeCm" to op2MaxBarForwardMidRangeCm,
+        "op3MaxLockoutOffsetCm" to op3MaxLockoutOffsetCm,
+        "op3MinLockoutElbowAngleDeg" to op3MinLockoutElbowAngleDeg,
+        "op4MinElbowAheadOfWristCm" to op4MinElbowAheadOfWristCm,
+        "op5MaxKneeDipDeg" to op5MaxKneeDipDeg,
+        "op6MaxRackForwardCm" to op6MaxRackForwardCm,
+        "setupCueRepeatCooldownSec" to setupCueRepeatCooldownSec,
+        "setupPassHoldSec" to setupPassHoldSec,
+        "minPoseFpsForCue" to minPoseFpsForCue,
+        "ghostAngleDiffMarginDeg" to ghostAngleDiffMarginDeg
+    )
+
+    fun withOverride(key: String, value: Double): ThresholdConfig {
+        val updated = toMap().toMutableMap()
+        if (updated.containsKey(key)) {
+            updated[key] = value
+        }
+        return fromMap(updated)
+    }
+
+    fun leadInSecondsFor(liftType: LiftType): Double = when (liftType) {
+        LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -> leadInSquatBenchSec
+        LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS -> leadInDeadliftPressSec
+    }
+
+    companion object {
+        const val DEFAULT_SHORT_CLIP_MAX_SEC = 60.0
+        const val DEFAULT_MAX_UPLOAD_CLIP_SEC = 90.0
+
+        val DEFAULTS = ThresholdConfig()
+
+        fun resetToDefaults(): ThresholdConfig = DEFAULTS
+
+        fun fromMap(map: Map<String, Double>): ThresholdConfig {
+            val d = DEFAULTS
+            return ThresholdConfig(
+                frmMinVisibility = map["frmMinVisibility"] ?: d.frmMinVisibility,
+                frmFrameMarginRatio = map["frmFrameMarginRatio"] ?: d.frmFrameMarginRatio,
+                frmSideViewMaxShoulderTorsoRatio = map["frmSideViewMaxShoulderTorsoRatio"] ?: d.frmSideViewMaxShoulderTorsoRatio,
+                frmSideViewMaxShoulderXDiffRatio = map["frmSideViewMaxShoulderXDiffRatio"] ?: d.frmSideViewMaxShoulderXDiffRatio,
+                frmMinStandingHeightRatio = map["frmMinStandingHeightRatio"] ?: d.frmMinStandingHeightRatio,
+                frmMaxStandingHeightRatio = map["frmMaxStandingHeightRatio"] ?: d.frmMaxStandingHeightRatio,
+                frmPerspectiveRatioTolerance = map["frmPerspectiveRatioTolerance"] ?: d.frmPerspectiveRatioTolerance,
+                frmMinLuminance = map["frmMinLuminance"] ?: d.frmMinLuminance,
+                frmMaxLuminance = map["frmMaxLuminance"] ?: d.frmMaxLuminance,
+                frmBacklightMinSubjectToBgRatio = map["frmBacklightMinSubjectToBgRatio"] ?: d.frmBacklightMinSubjectToBgRatio,
+                frmBottomMarginRatio = map["frmBottomMarginRatio"] ?: d.frmBottomMarginRatio,
+                frmOhpClearanceArmLengths = map["frmOhpClearanceArmLengths"] ?: d.frmOhpClearanceArmLengths,
+                oneEuroMinCutoff = map["oneEuroMinCutoff"] ?: d.oneEuroMinCutoff,
+                oneEuroBeta = map["oneEuroBeta"] ?: d.oneEuroBeta,
+                angleSmoothingAlpha = map["angleSmoothingAlpha"] ?: d.angleSmoothingAlpha,
+                maxHoldLowVisFrames = map["maxHoldLowVisFrames"] ?: d.maxHoldLowVisFrames,
+                nearSideWindowSec = map["nearSideWindowSec"] ?: d.nearSideWindowSec,
+                farSideBlendVisibility = map["farSideBlendVisibility"] ?: d.farSideBlendVisibility,
+                minLandmarkVisibility = map["minLandmarkVisibility"] ?: d.minLandmarkVisibility,
+                midfootFallbackFootLengthRatio = map["midfootFallbackFootLengthRatio"] ?: d.midfootFallbackFootLengthRatio,
+                leadInSquatBenchSec = map["leadInSquatBenchSec"] ?: d.leadInSquatBenchSec,
+                leadInDeadliftPressSec = map["leadInDeadliftPressSec"] ?: d.leadInDeadliftPressSec,
+                leadOutSec = map["leadOutSec"] ?: d.leadOutSec,
+                snippetPaddingSec = map["snippetPaddingSec"] ?: d.snippetPaddingSec,
+                autoArmStaticVelocityCmPerS = map["autoArmStaticVelocityCmPerS"] ?: d.autoArmStaticVelocityCmPerS,
+                autoArmHoldSec = map["autoArmHoldSec"] ?: d.autoArmHoldSec,
+                manualStartCountdownSec = map["manualStartCountdownSec"] ?: d.manualStartCountdownSec,
+                minPhaseDurationMs = map["minPhaseDurationMs"] ?: d.minPhaseDurationMs,
+                minRomFraction = map["minRomFraction"] ?: d.minRomFraction,
+                autoEndIdleSec = map["autoEndIdleSec"] ?: d.autoEndIdleSec,
+                hardCapSetDurationSec = map["hardCapSetDurationSec"] ?: d.hardCapSetDurationSec,
+                pauseMaxVelocityCmPerS = map["pauseMaxVelocityCmPerS"] ?: d.pauseMaxVelocityCmPerS,
+                pauseMinDurationSec = map["pauseMinDurationSec"] ?: d.pauseMinDurationSec,
+                dl1BarMidfootMaxOffsetCm = map["dl1BarMidfootMaxOffsetCm"] ?: d.dl1BarMidfootMaxOffsetCm,
+                dl2ShoulderAheadMaxCm = map["dl2ShoulderAheadMaxCm"] ?: d.dl2ShoulderAheadMaxCm,
+                dl3ShoulderBehindMinCm = map["dl3ShoulderBehindMinCm"] ?: d.dl3ShoulderBehindMinCm,
+                dl4BackAngleMinDeg = map["dl4BackAngleMinDeg"] ?: d.dl4BackAngleMinDeg,
+                dl4BaselineDeltaDeg = map["dl4BaselineDeltaDeg"] ?: d.dl4BaselineDeltaDeg,
+                dl5BackAngleMaxDeg = map["dl5BackAngleMaxDeg"] ?: d.dl5BackAngleMaxDeg,
+                dl5BaselineDeltaDeg = map["dl5BaselineDeltaDeg"] ?: d.dl5BaselineDeltaDeg,
+                dl6MinElbowAngleDeg = map["dl6MinElbowAngleDeg"] ?: d.dl6MinElbowAngleDeg,
+                dl7MaxHipShoulderRiseRatio = map["dl7MaxHipShoulderRiseRatio"] ?: d.dl7MaxHipShoulderRiseRatio,
+                dl7MaxBackAngleDropDeg = map["dl7MaxBackAngleDropDeg"] ?: d.dl7MaxBackAngleDropDeg,
+                dl8MaxBarForwardDriftCm = map["dl8MaxBarForwardDriftCm"] ?: d.dl8MaxBarForwardDriftCm,
+                dl9MinLockoutAngleDeg = map["dl9MinLockoutAngleDeg"] ?: d.dl9MinLockoutAngleDeg,
+                dl9MinLockoutHoldMs = map["dl9MinLockoutHoldMs"] ?: d.dl9MinLockoutHoldMs,
+                dl10MaxHyperextensionDeg = map["dl10MaxHyperextensionDeg"] ?: d.dl10MaxHyperextensionDeg,
+                dl11MaxEarlyKneeBendDeg = map["dl11MaxEarlyKneeBendDeg"] ?: d.dl11MaxEarlyKneeBendDeg,
+                dl13VelocityLossWarnFraction = map["dl13VelocityLossWarnFraction"] ?: d.dl13VelocityLossWarnFraction,
+                sq1DepthBelowKneeCm = map["sq1DepthBelowKneeCm"] ?: d.sq1DepthBelowKneeCm,
+                sq2MaxHipShoulderRiseRatio = map["sq2MaxHipShoulderRiseRatio"] ?: d.sq2MaxHipShoulderRiseRatio,
+                sq2MaxTrunkInclinationIncreaseDeg = map["sq2MaxTrunkInclinationIncreaseDeg"] ?: d.sq2MaxTrunkInclinationIncreaseDeg,
+                sq3MaxBarForwardDriftCm = map["sq3MaxBarForwardDriftCm"] ?: d.sq3MaxBarForwardDriftCm,
+                sq4MaxHeelRiseCm = map["sq4MaxHeelRiseCm"] ?: d.sq4MaxHeelRiseCm,
+                sq5MinEccentricDurationSec = map["sq5MinEccentricDurationSec"] ?: d.sq5MinEccentricDurationSec,
+                sq6MinLockoutAngleDeg = map["sq6MinLockoutAngleDeg"] ?: d.sq6MinLockoutAngleDeg,
+                sq7BarPathDeviationFlagCm = map["sq7BarPathDeviationFlagCm"] ?: d.sq7BarPathDeviationFlagCm,
+                sq10VelocityLossWarnFraction = map["sq10VelocityLossWarnFraction"] ?: d.sq10VelocityLossWarnFraction,
+                bp1MinCaudalTouchCm = map["bp1MinCaudalTouchCm"] ?: d.bp1MinCaudalTouchCm,
+                bp2MaxForearmAngleFromVerticalDeg = map["bp2MaxForearmAngleFromVerticalDeg"] ?: d.bp2MaxForearmAngleFromVerticalDeg,
+                bp3MinCranialTravelCm = map["bp3MinCranialTravelCm"] ?: d.bp3MinCranialTravelCm,
+                bp4MaxHipRiseCm = map["bp4MaxHipRiseCm"] ?: d.bp4MaxHipRiseCm,
+                bp5MinTouchDwellMs = map["bp5MinTouchDwellMs"] ?: d.bp5MinTouchDwellMs,
+                bp5MaxReversalAccelCmPerS2 = map["bp5MaxReversalAccelCmPerS2"] ?: d.bp5MaxReversalAccelCmPerS2,
+                bp6MaxWristExtensionDeg = map["bp6MaxWristExtensionDeg"] ?: d.bp6MaxWristExtensionDeg,
+                bp7MinLockoutElbowAngleDeg = map["bp7MinLockoutElbowAngleDeg"] ?: d.bp7MinLockoutElbowAngleDeg,
+                op1MaxLaybackDeg = map["op1MaxLaybackDeg"] ?: d.op1MaxLaybackDeg,
+                op2MaxBarForwardMidRangeCm = map["op2MaxBarForwardMidRangeCm"] ?: d.op2MaxBarForwardMidRangeCm,
+                op3MaxLockoutOffsetCm = map["op3MaxLockoutOffsetCm"] ?: d.op3MaxLockoutOffsetCm,
+                op3MinLockoutElbowAngleDeg = map["op3MinLockoutElbowAngleDeg"] ?: d.op3MinLockoutElbowAngleDeg,
+                op4MinElbowAheadOfWristCm = map["op4MinElbowAheadOfWristCm"] ?: d.op4MinElbowAheadOfWristCm,
+                op5MaxKneeDipDeg = map["op5MaxKneeDipDeg"] ?: d.op5MaxKneeDipDeg,
+                op6MaxRackForwardCm = map["op6MaxRackForwardCm"] ?: d.op6MaxRackForwardCm,
+                setupCueRepeatCooldownSec = map["setupCueRepeatCooldownSec"] ?: d.setupCueRepeatCooldownSec,
+                setupPassHoldSec = map["setupPassHoldSec"] ?: d.setupPassHoldSec,
+                minPoseFpsForCue = map["minPoseFpsForCue"] ?: d.minPoseFpsForCue,
+                ghostAngleDiffMarginDeg = map["ghostAngleDiffMarginDeg"] ?: d.ghostAngleDiffMarginDeg
+            )
+        }
+
+        val DESCRIPTORS: List<ThresholdDescriptor> by lazy {
+            DEFAULTS.toMap().map { (key, defaultVal) ->
+                val section = when {
+                    key.startsWith("frm") -> "Framing"
+                    key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
+                    key.startsWith("lead") || key.startsWith("snippet") -> "Recording"
+                    key.startsWith("auto") || key.startsWith("manual") || key.startsWith("min") || key.startsWith("hardCap") || key.startsWith("pause") -> "Segmentation"
+                    key.startsWith("dl") -> "Deadlift"
+                    key.startsWith("sq") -> "Back Squat"
+                    key.startsWith("bp") -> "Bench Press"
+                    key.startsWith("op") -> "Overhead Press"
+                    else -> "Cue Engine"
+                }
+                val unit = when {
+                    key.endsWith("Cm") -> "cm"
+                    key.endsWith("Deg") -> "deg"
+                    key.endsWith("Sec") -> "s"
+                    key.endsWith("Ms") -> "ms"
+                    key.endsWith("CmPerS") -> "cm/s"
+                    key.endsWith("CmPerS2") -> "cm/s²"
+                    else -> "ratio"
+                }
+                ThresholdDescriptor(
+                    key = key,
+                    displayName = key,
+                    section = section,
+                    unit = unit,
+                    defaultValue = defaultVal,
+                    minValue = if (defaultVal < 0.0) defaultVal * 5.0 else 0.0,
+                    maxValue = if (defaultVal <= 0.0) 50.0 else defaultVal * 3.0
+                )
+            }
+        }
+    }
+}
