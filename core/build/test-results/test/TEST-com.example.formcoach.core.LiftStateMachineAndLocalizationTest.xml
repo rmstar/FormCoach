@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.formcoach.core.LiftStateMachineAndLocalizationTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-11-08T22:59:34.738Z" hostname="pjaikumar-mac2.roam.internal" time="0.243">
-  <properties/>
-  <testcase name="REC-7 walk-in and walk-out fixtures with 0s, 15s, and 90s lead-ins produce consistent rep and phase-still timestamps" classname="com.example.formcoach.core.LiftStateMachineAndLocalizationTest" time="0.167"/>
-  <testcase name="state machine handles clean sets, failed reps, walk-offs, dropout bursts, two-person, and scale errors" classname="com.example.formcoach.core.LiftStateMachineAndLocalizationTest" time="0.073"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

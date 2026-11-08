@@ -8,8 +8,19 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
+build/
+**/build/
 /captures
 .externalNativeBuild
 .cxx
 local.properties
+
+# OSS-2: Keep real recordings, videos, phase stills, and evaluation bundles out of the repository
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.m4v
+*evaluation_bundle*
+!**/synthetic_fixtures/**
