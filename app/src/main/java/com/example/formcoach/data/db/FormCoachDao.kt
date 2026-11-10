@@ -1,0 +1,170 @@
+package com.example.formcoach.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface FormCoachDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLifterProfile(profile: LifterProfileEntity): Long
+
+    @Query("SELECT * FROM lifter_profiles ORDER BY id ASC LIMIT 1")
+    suspend fun getPrimaryLifterProfile(): LifterProfileEntity?
+
+    @Query("SELECT * FROM lifter_profiles ORDER BY id ASC LIMIT 1")
+    fun observePrimaryLifterProfile(): Flow<LifterProfileEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBaseline(baseline: BaselineEntity): Long
+
+    @Query("SELECT * FROM baselines WHERE lift = :lift ORDER BY created_at DESC LIMIT 1")
+    suspend fun getLatestBaselineForLift(lift: String): BaselineEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSession(session: SessionEntity): Long
+
+    @Query("SELECT * FROM sessions ORDER BY started_at DESC")
+    suspend fun getAllSessions(): List<SessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSet(set: SetEntity): Long
+
+    @Update
+    suspend fun updateSet(set: SetEntity)
+
+    @Query("UPDATE sets SET notes = :notes WHERE id = :setId")
+    suspend fun updateSetNotes(setId: Long, notes: String)
+
+    @Query("UPDATE sets SET video_uri = NULL, proxy_video_uri = NULL WHERE id = :setId")
+    suspend fun clearSetVideoKeepMetrics(setId: Long)
+
+    @Query("SELECT * FROM sets WHERE id = :setId")
+    suspend fun getSetById(setId: Long): SetEntity?
+
+    @Query("SELECT * FROM sets WHERE id = :setId")
+    fun observeSetById(setId: Long): Flow<SetEntity?>
+
+    @Query("SELECT * FROM sets ORDER BY created_at DESC")
+    fun observeAllSets(): Flow<List<SetEntity>>
+
+    @Query("SELECT * FROM sets ORDER BY created_at DESC")
+    suspend fun getAllSets(): List<SetEntity>
+
+    @Query("SELECT * FROM sets WHERE status = 'queued' ORDER BY created_at ASC")
+    suspend fun getQueuedSets(): List<SetEntity>
+
+    @Query("SELECT * FROM sets WHERE lift = :lift ORDER BY created_at DESC")
+    fun observeSetsByLift(lift: String): Flow<List<SetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRep(rep: RepEntity): Long
+
+    @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
+    suspend fun getRepsForSet(setId: Long): List<RepEntity>
+
+    @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
+    fun observeRepsForSet(setId: Long): Flow<List<RepEntity>>
+
+    @Query("UPDATE reps SET is_reference = (:repId == id) WHERE set_id = :setId")
+    suspend fun setReferenceRepForSet(setId: Long, repId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFaults(faults: List<FaultEntity>): List<Long>
+
+    @Query("SELECT * FROM faults WHERE rep_id = :repId")
+    suspend fun getFaultsForRep(repId: Long): List<FaultEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCueLogs(logs: List<CueLogEntity>): List<Long>
+
+    @Query("SELECT * FROM cue_logs WHERE set_id = :setId ORDER BY timestamp ASC")
+    suspend fun getCueLogsForSet(setId: Long): List<CueLogEntity>
+
+    @Query("SELECT * FROM cue_logs WHERE set_id = :setId ORDER BY timestamp ASC")
+    fun observeCueLogsForSet(setId: Long): Flow<List<CueLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCoachReport(report: CoachReportEntity): Long
+
+    @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC LIMIT 1")
+    suspend fun getLatestReportForSet(setId: Long): CoachReportEntity?
+
+    @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC LIMIT 1")
+    fun observeLatestReportForSet(setId: Long): Flow<CoachReportEntity?>
+
+    @Query("SELECT * FROM coach_reports ORDER BY created_at DESC")
+    fun observeAllCoachReports(): Flow<List<CoachReportEntity>>
+
+    @Query(
+        """
+        SELECT cr.* FROM coach_reports cr
+        INNER JOIN sets s ON s.id = cr.set_id
+        WHERE s.lift = :lift AND cr.set_id != :excludeSetId AND cr.mode != 'rules_only'
+        ORDER BY cr.created_at DESC
+        LIMIT 3
+        """
+    )
+    suspend fun getPreviousReportsForLift(lift: String, excludeSetId: Long): List<CoachReportEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSnippets(snippets: List<SnippetEntity>): List<Long>
+
+    @Query("SELECT * FROM snippets WHERE report_issue_id = :reportId ORDER BY start_ts ASC")
+    suspend fun getSnippetsForReport(reportId: Long): List<SnippetEntity>
+
+    @Query("SELECT * FROM snippets WHERE report_issue_id = :reportId ORDER BY start_ts ASC")
+    fun observeSnippetsForReport(reportId: Long): Flow<List<SnippetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFeedback(feedback: FeedbackEntity): Long
+
+    @Query("DELETE FROM feedback WHERE report_id = :reportId AND issue_index = :issueIndex")
+    suspend fun deleteFeedbackForReportIssue(reportId: Long, issueIndex: Int)
+
+    @Query("SELECT * FROM feedback WHERE report_issue_id = :reportIssueId")
+    suspend fun getFeedbackForIssue(reportIssueId: Long): List<FeedbackEntity>
+
+    @Query("SELECT * FROM feedback WHERE report_id = :reportId ORDER BY issue_index ASC")
+    fun observeFeedbackForReport(reportId: Long): Flow<List<FeedbackEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGroundTruthRepLabel(label: GroundTruthRepLabelEntity): Long
+
+    @Query("SELECT * FROM ground_truth_rep_labels WHERE set_id = :setId ORDER BY rep_number ASC")
+    suspend fun getGroundTruthLabelsForSet(setId: Long): List<GroundTruthRepLabelEntity>
+
+    @Query("SELECT * FROM ground_truth_rep_labels WHERE set_id = :setId ORDER BY rep_number ASC")
+    fun observeGroundTruthLabelsForSet(setId: Long): Flow<List<GroundTruthRepLabelEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSetEvalRating(rating: SetEvalRatingEntity): Long
+
+    @Query("SELECT * FROM set_eval_ratings WHERE set_id = :setId ORDER BY created_at DESC")
+    suspend fun getEvalRatingsForSet(setId: Long): List<SetEvalRatingEntity>
+
+    @Query("SELECT * FROM set_eval_ratings WHERE set_id = :setId ORDER BY created_at DESC")
+    fun observeEvalRatingsForSet(setId: Long): Flow<List<SetEvalRatingEntity>>
+
+    @Query("DELETE FROM set_eval_ratings")
+    suspend fun deleteAllEvalRatings()
+
+    @Query("DELETE FROM ground_truth_rep_labels")
+    suspend fun deleteAllGroundTruthLabels()
+
+    @Query("DELETE FROM feedback")
+    suspend fun deleteAllFeedback()
+
+    @Query("DELETE FROM baselines")
+    suspend fun deleteAllBaselines()
+
+    @Query("DELETE FROM sessions")
+    suspend fun deleteAllSessions()
+
+    @Query("DELETE FROM lifter_profiles")
+    suspend fun deleteAllProfiles()
+}

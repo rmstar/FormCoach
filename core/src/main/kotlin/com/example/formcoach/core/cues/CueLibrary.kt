@@ -19,7 +19,10 @@ data class CueEntry(
  * Authoritative cue wording and priority order within each lift.
  */
 object CueLibrary {
+    const val FRAMING_READY_CUE = "Ready."
     const val SET_READY_CUE = "Set."
+    const val RECORDING_START_CUE = "Recording."
+    const val RECORDING_STOP_CUE = "Done."
     const val CLEAN_REP_CUE = "Good."
     const val IMPROVED_REP_CUE = "Better."
     const val MISSED_REP_END_SET_NOTE = "Logged a missed rep"
@@ -349,4 +352,29 @@ object CueLibrary {
             .replace(" — ", "—")
             .split(Regex("\\s+"))
             .count { it.isNotEmpty() }
+
+    /**
+     * CUE-9: Complete list of fixed cue phrases to pre-synthesize into local audio files
+     * at first launch and whenever the TTS voice changes for sub-100 ms playback.
+     */
+    fun allCacheablePhrases(maxRepCount: Int = 20): List<String> {
+        val phrases = linkedSetOf(
+            FRAMING_READY_CUE,
+            SET_READY_CUE,
+            RECORDING_START_CUE,
+            RECORDING_STOP_CUE,
+            CLEAN_REP_CUE,
+            IMPROVED_REP_CUE,
+            MISSED_REP_END_SET_NOTE
+        )
+        for (entry in ENTRIES) {
+            entry.liveCue?.let { phrases += it }
+            entry.betweenRepCue?.let { phrases += it }
+            entry.tip?.let { phrases += it }
+        }
+        for (rep in 1..maxRepCount) {
+            phrases += rep.toString()
+        }
+        return phrases.toList()
+    }
 }

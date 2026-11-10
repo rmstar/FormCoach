@@ -1,3 +1,4 @@
+import java.util.Locale
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -42,6 +43,23 @@ tasks.jacocoTestReport {
     reports {
         xml.required.set(true)
         html.required.set(true)
+    }
+    doLast {
+        val xmlFile = reports.xml.outputLocation.get().asFile
+        if (xmlFile.exists()) {
+            val text = xmlFile.readText()
+            val counterRegex = Regex("""<counter type="([A-Z]+)" missed="(\d+)" covered="(\d+)"/>""")
+            val topLevel = text.substringAfterLast("</package>", "")
+            val matches = counterRegex.findAll(topLevel).toList()
+            matches.forEach { m ->
+                val type = m.groupValues[1]
+                val missed = m.groupValues[2].toInt()
+                val covered = m.groupValues[3].toInt()
+                val total = missed + covered
+                val pct = if (total > 0) (covered * 100.0) / total else 100.0
+                println(String.format(Locale.US, "JaCoCo :core %s coverage: %d/%d (%.2f%%)", type, covered, total, pct))
+            }
+        }
     }
 }
 

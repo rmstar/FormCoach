@@ -86,7 +86,8 @@ data class CoachReportValidationResult(
 object GeminiContract {
 
     private val strictJson = Json {
-        ignoreUnknownKeys = false
+        // PRD Section 15.2 (#3): ignore unknown extra fields while enforcing required fields & constraints
+        ignoreUnknownKeys = true
         isLenient = false
         explicitNulls = false
     }
@@ -180,7 +181,7 @@ object GeminiContract {
 
             val isVisualOnly = issue.id == "other" ||
                 issue.id in RulesEngine.VISUAL_ONLY_FAULT_IDS ||
-                CueLibrary.entryFor(issue.id) == null ||
+                (CueLibrary.entryFor(issue.id) == null && issue.id !in setOf("SQ-7", "DL-13", "SQ-10")) ||
                 issue.source == IssueSource.VISUAL
 
             ValidatedIssue(
@@ -260,8 +261,101 @@ object GeminiContract {
                         )
                     }
                 )
-                put("issues", buildJsonObject { put("type", "ARRAY") })
-                put("positives", buildJsonObject { put("type", "ARRAY") })
+                put(
+                    "issues",
+                    buildJsonObject {
+                        put("type", "ARRAY")
+                        put(
+                            "items",
+                            buildJsonObject {
+                                put("type", "OBJECT")
+                                put(
+                                    "required",
+                                    buildJsonArray {
+                                        add(kotlinx.serialization.json.JsonPrimitive("id"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("title"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("severity"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("source"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("confidence"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("reps"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("timestamps"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("what_i_see"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("why_it_matters"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("correction_cue"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("drill"))
+                                    }
+                                )
+                                put(
+                                    "properties",
+                                    buildJsonObject {
+                                        put("id", buildJsonObject { put("type", "STRING") })
+                                        put("title", buildJsonObject { put("type", "STRING") })
+                                        put("severity", buildJsonObject { put("type", "INTEGER") })
+                                        put(
+                                            "source",
+                                            buildJsonObject {
+                                                put("type", "STRING")
+                                                put(
+                                                    "enum",
+                                                    buildJsonArray {
+                                                        add(kotlinx.serialization.json.JsonPrimitive("measured"))
+                                                        add(kotlinx.serialization.json.JsonPrimitive("visual"))
+                                                        add(kotlinx.serialization.json.JsonPrimitive("both"))
+                                                    }
+                                                )
+                                            }
+                                        )
+                                        put("confidence", buildJsonObject { put("type", "NUMBER") })
+                                        put(
+                                            "reps",
+                                            buildJsonObject {
+                                                put("type", "ARRAY")
+                                                put("items", buildJsonObject { put("type", "INTEGER") })
+                                            }
+                                        )
+                                        put(
+                                            "timestamps",
+                                            buildJsonObject {
+                                                put("type", "ARRAY")
+                                                put(
+                                                    "items",
+                                                    buildJsonObject {
+                                                        put("type", "OBJECT")
+                                                        put(
+                                                            "required",
+                                                            buildJsonArray {
+                                                                add(kotlinx.serialization.json.JsonPrimitive("start_s"))
+                                                                add(kotlinx.serialization.json.JsonPrimitive("end_s"))
+                                                            }
+                                                        )
+                                                        put(
+                                                            "properties",
+                                                            buildJsonObject {
+                                                                put("start_s", buildJsonObject { put("type", "NUMBER") })
+                                                                put("end_s", buildJsonObject { put("type", "NUMBER") })
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        )
+                                        put("what_i_see", buildJsonObject { put("type", "STRING") })
+                                        put("why_it_matters", buildJsonObject { put("type", "STRING") })
+                                        put("correction_cue", buildJsonObject { put("type", "STRING") })
+                                        put("drill", buildJsonObject { put("type", "STRING") })
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "positives",
+                    buildJsonObject {
+                        put("type", "ARRAY")
+                        put("items", buildJsonObject { put("type", "STRING") })
+                    }
+                )
                 put("next_set_focus", buildJsonObject { put("type", "STRING") })
                 put("progress_vs_previous", buildJsonObject { put("type", "STRING"); put("nullable", true) })
                 put("disagreement_with_measurements", buildJsonObject { put("type", "STRING"); put("nullable", true) })
@@ -434,3 +528,143 @@ class StreamingSummaryExtractor {
         }
     }
 }
+
+@Serializable
+data class PreviousDebriefContext(
+    val setId: Long,
+    val summary: String,
+    val issueIds: List<String>,
+    val nextSetFocus: String? = null
+)
+
+@Serializable
+data class GeminiDynamicPromptParams(
+    val liftDisplayName: String,
+    val variantDisplayName: String,
+    val loadValue: Double?,
+    val loadUnitsSymbol: String,
+    val targetReps: Int?,
+    val lifterHeightCm: Double,
+    val experienceLevel: String,
+    val coachNotes: String,
+    val framingStatus: String,
+    val sentClipDurationSec: Double,
+    val wasClipCappedTo90Sec: Boolean,
+    val sampledFps: Int,
+    val kinematicJson: String,
+    val previousDebriefs: List<PreviousDebriefContext> = emptyList(),
+    val customPromptAddendum: String? = null
+)
+
+object GeminiDynamicPromptBuilder {
+    /**
+     * GEM-2 & GEM-3: Builds the dynamic per-set context prompt ordered AFTER the static coaching prefix (GEM-19).
+     */
+    fun buildUserContextText(params: GeminiDynamicPromptParams): String = buildString {
+        appendLine("=== CURRENT SET CONTEXT ===")
+        appendLine("Lift: ${params.liftDisplayName} (${params.variantDisplayName})")
+        val loadStr = params.loadValue?.let { "$it ${params.loadUnitsSymbol}" } ?: "unloaded / unspecified"
+        appendLine("Load: $loadStr | Target reps: ${params.targetReps ?: "unspecified"}")
+        appendLine("Lifter profile: height=${params.lifterHeightCm} cm, experience=${params.experienceLevel}")
+        if (params.coachNotes.isNotBlank()) {
+            appendLine("Lifter injury/coach notes (respect strictly): ${params.coachNotes.trim()}")
+        }
+        appendLine("Camera framing status: ${params.framingStatus}")
+        appendLine(
+            "Uploaded video clip duration: ${params.sentClipDurationSec} s (sampled at ${params.sampledFps} fps)" +
+                if (params.wasClipCappedTo90Sec) " [NOTE: clip capped to 90.0 s maximum per GEM-3]" else ""
+        )
+        if (params.previousDebriefs.isNotEmpty()) {
+            appendLine()
+            appendLine("=== CONTINUITY: PREVIOUS <= 3 DEBRIEFS ON THIS LIFT ===")
+            params.previousDebriefs.take(3).forEachIndexed { index, prev ->
+                val ids = if (prev.issueIds.isEmpty()) "none" else prev.issueIds.joinToString(", ")
+                appendLine(
+                    "Prior set #${index + 1} (id=${prev.setId}): issues=[$ids] | summary=\"${prev.summary}\"" +
+                        (prev.nextSetFocus?.let { " | prior_focus=\"$it\"" } ?: "")
+                )
+            }
+        }
+        appendLine()
+        appendLine("=== ON-DEVICE MEASURED KINEMATIC GROUND TRUTH (JSON) ===")
+        appendLine(params.kinematicJson)
+        if (!params.customPromptAddendum.isNullOrBlank()) {
+            appendLine()
+            appendLine("=== DEVELOPER INSPECTOR OVERRIDE / ADDENDUM (DEV-5) ===")
+            appendLine(params.customPromptAddendum.trim())
+        }
+        appendLine()
+        appendLine("Return ONLY valid JSON conforming to the CoachReport schema with `summary` first.")
+    }
+}
+
+@Serializable
+data class SseParsedChunk(
+    val textDelta: String,
+    val usageMetadata: UsageMetadata? = null
+)
+
+/**
+ * GEM-17: Parses Server-Sent Events (`data: {...}`) lines emitted by `:streamGenerateContent?alt=sse`.
+ * Filters out thinking parts (`"thought": true`) so only output JSON tokens enter [StreamingSummaryExtractor]
+ * and the final JSON buffer.
+ */
+object SseStreamChunkParser {
+    private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun parseSseLine(rawLine: String): SseParsedChunk? {
+        val trimmed = rawLine.trim()
+        if (!trimmed.startsWith("data:")) return null
+        val payload = trimmed.removePrefix("data:").trim()
+        if (payload.isEmpty() || payload == "[DONE]") return null
+        return parseJsonChunk(payload)
+    }
+
+    fun parseJsonChunk(jsonPayload: String): SseParsedChunk? {
+        val root = try {
+            lenientJson.parseToJsonElement(jsonPayload) as? JsonObject ?: return null
+        } catch (_: Exception) {
+            return null
+        }
+
+        val textOut = StringBuilder()
+        val candidates = root["candidates"] as? kotlinx.serialization.json.JsonArray
+        val firstCandidate = candidates?.firstOrNull() as? JsonObject
+        val content = firstCandidate?.get("content") as? JsonObject
+        val parts = content?.get("parts") as? kotlinx.serialization.json.JsonArray
+        if (parts != null) {
+            for (el in parts) {
+                val partObj = el as? JsonObject ?: continue
+                val isThought = (partObj["thought"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.content?.equals("true", ignoreCase = true) == true
+                if (!isThought) {
+                    val t = (partObj["text"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    if (t != null) textOut.append(t)
+                }
+            }
+        }
+
+        val usageObj = root["usageMetadata"] as? JsonObject
+        val usage = if (usageObj != null) {
+            val prompt = intField(usageObj, "promptTokenCount")
+            val cand = intField(usageObj, "candidatesTokenCount")
+            val thoughts = intField(usageObj, "thoughtsTokenCount")
+            val cached = intField(usageObj, "cachedContentTokenCount")
+            if (prompt > 0 || cand > 0 || thoughts > 0) {
+                UsageMetadata(
+                    promptTokenCount = prompt,
+                    candidatesTokenCount = cand,
+                    thoughtsTokenCount = thoughts,
+                    cachedContentTokenCount = cached
+                )
+            } else null
+        } else null
+
+        if (textOut.isEmpty() && usage == null) return null
+        return SseParsedChunk(textDelta = textOut.toString(), usageMetadata = usage)
+    }
+
+    private fun intField(obj: JsonObject, key: String): Int =
+        (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
+}
+

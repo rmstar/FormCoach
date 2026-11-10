@@ -167,4 +167,37 @@ class LiftStateMachineAndLocalizationTest {
             }
         }
     }
+
+    @Test
+    fun `lifter stepping toward phone out of full-body view after completing reps auto-ends set within 2 seconds`() {
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 2, leadOutSec = 0.2)
+        val repFrames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val sm = LiftStateMachine(
+            liftType = LiftType.DEADLIFT,
+            scalePxPerCm = spec.scalePxPerCm,
+            requireGreenFramingToArm = false
+        )
+        repFrames.forEach { sm.processFrame(it) }
+        assertEquals(2, sm.snapshot().repCount)
+
+        // Simulate lifter walking close to phone to check screen (legs cropped below y > 1.05 so fullBodyVisible == false,
+        // while torso/hips remain visible so numPosesDetected == 1)
+        val lastFrame = repFrames.last()
+        val croppedLandmarks = lastFrame.imageLandmarks.map { lm ->
+            lm.copy(y = (lm.y + 0.35).coerceAtMost(1.25))
+        }
+        var snap = sm.snapshot()
+        for (i in 1..40) {
+            snap = sm.processFrame(
+                lastFrame.copy(
+                    frameIndex = lastFrame.frameIndex + i,
+                    timestampMs = lastFrame.timestampMs + i * 66L,
+                    imageLandmarks = croppedLandmarks
+                )
+            )
+            if (snap.state == SetState.SET_END) break
+        }
+        assertEquals("Expected auto SET_END when lifter steps away/toward phone after reps", SetState.SET_END, snap.state)
+        assertEquals(2, snap.repCount)
+    }
 }

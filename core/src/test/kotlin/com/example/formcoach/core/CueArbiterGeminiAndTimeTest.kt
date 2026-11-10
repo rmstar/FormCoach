@@ -431,6 +431,8 @@ class CueArbiterGeminiAndTimeTest {
         val defaults = ThresholdConfig.resetToDefaults()
         val modified = defaults.withOverride("dl1BarMidfootMaxOffsetCm", 6.5)
         assertEquals(6.5, modified.dl1BarMidfootMaxOffsetCm, 1e-6)
+        assertEquals(6.5, modified.getValue("dl1BarMidfootMaxOffsetCm"), 1e-6)
+        assertEquals(0.0, modified.getValue("nonExistentKey"), 1e-6)
         val roundTripThresholds = ThresholdConfig.fromMap(modified.toMap())
         assertEquals(6.5, roundTripThresholds.dl1BarMidfootMaxOffsetCm, 1e-6)
         assertTrue(ThresholdConfig.DESCRIPTORS.size >= 45)

@@ -32,9 +32,9 @@ enum class SquatDepthMode {
 
 @Serializable
 enum class CueTimingMode(val label: String) {
-    MODE_A("A — Setup + between reps only"),
-    MODE_B("B — Setup + between reps + eccentric"),
-    MODE_C("C — Silent (visual only)")
+    MODE_A("Between reps (Recommended)"),
+    MODE_B("During descent + between reps"),
+    MODE_C("Silent (post-set review only)")
 }
 
 @Serializable
@@ -52,10 +52,10 @@ enum class ThinkingLevel(val apiValue: String, val estimatedThinkingTokens: Int)
 
 @Serializable
 enum class UploadPolicy(val label: String) {
-    WIFI_ONLY("Wi-Fi only"),
-    ANY_NETWORK("Any network"),
-    ASK_EVERY_TIME("Ask every time"),
-    NEVER("Never (rules-only)")
+    WIFI_ONLY("On Wi-Fi only"),
+    ANY_NETWORK("Wi-Fi or mobile data"),
+    ASK_EVERY_TIME("Ask me each time"),
+    NEVER("Never upload (stay offline)")
 }
 
 @Serializable
@@ -98,15 +98,20 @@ data class ModelAndAppSettings(
     val recordingPreset: RecordingPreset = RecordingPreset.UPLOAD_720P_30_2_5MBPS,
     val recordAudio: Boolean = false,
     val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
+    val cueVolume: Float = 1.0f,
     val positiveReinforcementEnabled: Boolean = true,
     val countRepsAloud: Boolean = false,
+    val dimPreviewDuringSet: Boolean = false,
     val defaultUnits: LoadUnits = LoadUnits.KG,
     val rawVideoRetentionDays: Int = 14,
     val retainUntrimmedRecordingHours: Int = 0,
-    val developerModeEnabled: Boolean = true,
+    val developerModeEnabled: Boolean = false,
+    val developerModeUserSelected: Boolean = false,
     val debugOverlayEnabled: Boolean = false,
     val squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
-    val disclaimerAcknowledged: Boolean = false
+    val disclaimerAcknowledged: Boolean = false,
+    val tokenCalibrationMultiplier: Double = 1.0,
+    val evaluationGcsBucketUri: String = DEFAULT_EVAL_GCS_BUCKET_URI
 ) {
     fun effectiveSamplingFps(clipDurationSec: Double): Int {
         return if (clipDurationSec <= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {
@@ -121,6 +126,7 @@ data class ModelAndAppSettings(
         const val DEFAULT_FLASH_MODEL_ID = "gemini-3.8-flash"
         const val DEFAULT_SAMPLING_FPS_SHORT = 8
         const val DEFAULT_SAMPLING_FPS_LONG = 5
+        const val DEFAULT_EVAL_GCS_BUCKET_URI = "gs://cdf-project-261000-formcoach-eval"
     }
 }
 
@@ -230,7 +236,8 @@ data class ThresholdConfig(
     val setupCueRepeatCooldownSec: Double = 3.0,
     val setupPassHoldSec: Double = 0.5,
     val minPoseFpsForCue: Double = 15.0,
-    val ghostAngleDiffMarginDeg: Double = 10.0
+    val ghostAngleDiffMarginDeg: Double = 10.0,
+    val frmReadyGreenHoldSec: Double = 1.0
 ) {
     fun toMap(): Map<String, Double> = linkedMapOf(
         "frmMinVisibility" to frmMinVisibility,
@@ -309,8 +316,13 @@ data class ThresholdConfig(
         "setupCueRepeatCooldownSec" to setupCueRepeatCooldownSec,
         "setupPassHoldSec" to setupPassHoldSec,
         "minPoseFpsForCue" to minPoseFpsForCue,
-        "ghostAngleDiffMarginDeg" to ghostAngleDiffMarginDeg
+        "ghostAngleDiffMarginDeg" to ghostAngleDiffMarginDeg,
+        "frmReadyGreenHoldSec" to frmReadyGreenHoldSec
     )
+
+    fun getValue(key: String): Double {
+        return toMap()[key] ?: DEFAULTS.toMap()[key] ?: 0.0
+    }
 
     fun withOverride(key: String, value: Double): ThresholdConfig {
         val updated = toMap().toMutableMap()
@@ -412,7 +424,8 @@ data class ThresholdConfig(
                 setupCueRepeatCooldownSec = map["setupCueRepeatCooldownSec"] ?: d.setupCueRepeatCooldownSec,
                 setupPassHoldSec = map["setupPassHoldSec"] ?: d.setupPassHoldSec,
                 minPoseFpsForCue = map["minPoseFpsForCue"] ?: d.minPoseFpsForCue,
-                ghostAngleDiffMarginDeg = map["ghostAngleDiffMarginDeg"] ?: d.ghostAngleDiffMarginDeg
+                ghostAngleDiffMarginDeg = map["ghostAngleDiffMarginDeg"] ?: d.ghostAngleDiffMarginDeg,
+                frmReadyGreenHoldSec = map["frmReadyGreenHoldSec"] ?: d.frmReadyGreenHoldSec
             )
         }
 

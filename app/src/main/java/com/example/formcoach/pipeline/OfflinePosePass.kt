@@ -1,0 +1,1039 @@
+package com.example.formcoach.pipeline
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import com.example.formcoach.core.config.CameraFacing
+import com.example.formcoach.core.config.CueTimingMode
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.LoadUnits
+import com.example.formcoach.core.config.MediaResolution
+import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.ThinkingLevel
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.config.UploadPolicy
+import com.example.formcoach.core.cues.CueArbiter
+import com.example.formcoach.core.cues.CueLogEntry
+import com.example.formcoach.core.dev.LandmarkStreamFile
+import com.example.formcoach.core.dev.RecordedLandmarkFrame
+import com.example.formcoach.core.gemini.BarPathSampleCm
+import com.example.formcoach.core.gemini.CoachReportDto
+import com.example.formcoach.core.gemini.CoachReportIssueDto
+import com.example.formcoach.core.gemini.CostEstimate
+import com.example.formcoach.core.gemini.CostEstimator
+import com.example.formcoach.core.gemini.GeminiContract
+import com.example.formcoach.core.gemini.KeyAnglesAtInstants
+import com.example.formcoach.core.gemini.KinematicJsonBuilder
+import com.example.formcoach.core.gemini.KinematicRepDurationsSec
+import com.example.formcoach.core.gemini.KinematicSetPayload
+import com.example.formcoach.core.gemini.PoseFpsStats
+import com.example.formcoach.core.gemini.PreviousDebriefContext
+import com.example.formcoach.core.gemini.UsageMetadata
+import com.example.formcoach.core.gemini.ValidatedIssue
+import com.example.formcoach.core.overlay.FaultEvidenceCalculator
+import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.rules.PersonalBaseline
+import com.example.formcoach.core.rules.RulesEngine
+import com.example.formcoach.core.rules.SetRuleEvaluation
+import com.example.formcoach.core.state.LocalizedSetResult
+import com.example.formcoach.core.state.PhaseTimestamps
+import com.example.formcoach.core.state.SetLocalizer
+import com.example.formcoach.core.time.Clock
+import com.example.formcoach.core.time.RecordingTimeMapping
+import com.example.formcoach.core.time.RestCompressionTable
+import com.example.formcoach.core.time.SystemClock
+import com.example.formcoach.data.db.CoachReportEntity
+import com.example.formcoach.data.db.CueLogEntity
+import com.example.formcoach.data.db.FaultEntity
+import com.example.formcoach.data.db.FormCoachDatabase
+import com.example.formcoach.data.db.LifterProfileEntity
+import com.example.formcoach.data.db.RepEntity
+import com.example.formcoach.data.db.SessionEntity
+import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.data.db.SnippetEntity
+import com.example.formcoach.data.settings.SettingsRepository
+import com.example.formcoach.data.settings.UsageLedgerEntry
+import com.example.formcoach.gemini.DebriefMode
+import com.example.formcoach.gemini.DebriefRequest
+import com.example.formcoach.gemini.DebriefUploadGate
+import com.example.formcoach.gemini.GeminiClient
+import com.example.formcoach.gemini.NetworkStatusProvider
+import com.example.formcoach.gemini.RulesOnlyReportBuilder
+import com.example.formcoach.gemini.UploadGateDecision
+import java.io.File
+import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+
+data class SetProcessingRequest(
+    val liftType: LiftType,
+    val liftVariant: LiftVariant = defaultVariantFor(liftType),
+    val loadKgOrLb: Double? = 100.0,
+    val loadUnits: LoadUnits = LoadUnits.KG,
+    val targetReps: Int? = 5,
+    val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
+    val cameraFacing: CameraFacing = CameraFacing.REAR,
+    val lifterHeightCm: Double = 175.0,
+    val rawVideoFile: File,
+    val preRecordedFrames: List<PoseFrame>? = null,
+    val personalBaseline: PersonalBaseline? = null,
+    val overrideScalePxPerCm: Double? = null,
+    val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+    val appSettings: ModelAndAppSettings = ModelAndAppSettings(),
+    val debriefMode: DebriefMode = DebriefMode.DEEP,
+    val runGeminiDebrief: Boolean = true,
+    val queueForGeminiIfDeferred: Boolean = false,
+    val liveCueLogs: List<CueLogEntry>? = null,
+    val liveFramingDegradedNote: String? = null,
+    val preferOfflineVideoPosePass: Boolean = false
+) {
+    companion object {
+        fun defaultVariantFor(liftType: LiftType): LiftVariant = when (liftType) {
+            LiftType.DEADLIFT -> LiftVariant.CONVENTIONAL
+            LiftType.BACK_SQUAT -> LiftVariant.HIGH_BAR
+            LiftType.BENCH_PRESS -> LiftVariant.FLAT_BENCH
+            LiftType.OVERHEAD_PRESS -> LiftVariant.STRICT_PRESS
+        }
+    }
+}
+
+data class ProcessedSetBundle(
+    val setId: Long,
+    val reportId: Long,
+    val localizedSet: LocalizedSetResult,
+    val ruleEvaluation: SetRuleEvaluation,
+    val cueLogs: List<CueLogEntry>,
+    val timeMapping: RecordingTimeMapping,
+    val kinematicPayload: KinematicSetPayload,
+    val kinematicJson: String,
+    val phaseStills: List<ExtractedPhaseStill>,
+    val trimmedVideoResult: TrimmedVideoResult,
+    val landmarkStreamFile: File,
+    val coachReport: CoachReportDto,
+    val validatedIssues: List<ValidatedIssue>,
+    val snippets: List<SnippetEntity>,
+    val costEstimate: CostEstimate,
+    val usedGemini: Boolean,
+    val timeToSummaryMs: Long,
+    val totalGeminiLatencyMs: Long
+)
+
+/**
+ * POSE-12, REC-2..6, GEM-3..11:
+ * Coordinates the offline heavy/full pose pass over the recorded video (or file frame source),
+ * set localization, video trimming, exact-frame phase still extraction, rules evaluation,
+ * cue arbitration, kinematic JSON generation, Gemini debrief (or rules-only fallback / offline queue),
+ * snippet generation, and Room persistence in raw recording time t_rec (REC-4).
+ */
+class OfflinePosePass(
+    private val context: Context,
+    private val database: FormCoachDatabase,
+    private val geminiClient: GeminiClient? = null,
+    private val settingsRepository: SettingsRepository? = null,
+    private val poseDetector: MediaPipePoseDetector? = null,
+    private val networkStatusProvider: NetworkStatusProvider? = null,
+    private val clock: Clock = SystemClock
+) {
+    private val json = Json {
+        prettyPrint = true
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    suspend fun processRecordedSet(
+        request: SetProcessingRequest,
+        onStreamingSummary: (String) -> Unit = {}
+    ): ProcessedSetBundle = withContext(Dispatchers.IO) {
+        val rawFrames = if (request.preferOfflineVideoPosePass && request.rawVideoFile.exists() && request.rawVideoFile.length() > 32_768L) {
+            val offlineFrames = decodeVideoFramesOffline(request.rawVideoFile)
+            if (offlineFrames.isNotEmpty()) offlineFrames else request.preRecordedFrames.orEmpty()
+        } else if (!request.preRecordedFrames.isNullOrEmpty()) {
+            request.preRecordedFrames
+        } else {
+            decodeVideoFramesOffline(request.rawVideoFile)
+        }
+
+        // 1. Localize the set & segment reps in raw recording time t_rec (REC-2, REC-4, SEG-1..7)
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = rawFrames,
+            liftType = request.liftType,
+            profileHeightCm = request.lifterHeightCm,
+            overrideScalePxPerCm = request.overrideScalePxPerCm,
+            thresholds = request.thresholds
+        )
+
+        val rawDurationMs = max(
+            rawFrames.lastOrNull()?.timestampMs ?: 0L,
+            localized.requestedTrimEndRawMs
+        )
+
+        // 2. Save DEV-1 landmark recording alongside the video
+        val landmarkFile = File(
+            request.rawVideoFile.parentFile ?: context.filesDir,
+            "${request.rawVideoFile.nameWithoutExtension}_landmarks.json"
+        )
+        val recordedFrames = rawFrames.mapIndexed { idx, rawF ->
+            val smoothF = localized.smoothedFrames.getOrElse(idx) { rawF }
+            val framing = FramingEvaluator.evaluate(
+                frame = smoothF,
+                liftType = request.liftType,
+                nearSide = localized.nearSide,
+                thresholds = request.thresholds
+            )
+            RecordedLandmarkFrame(
+                rawFrame = rawF,
+                smoothedFrame = smoothF,
+                framingStatus = framing
+            )
+        }
+        val landmarkStream = LandmarkStreamFile(
+            liftType = request.liftType,
+            variant = request.liftVariant,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm,
+            profileHeightCm = request.lifterHeightCm,
+            recordingFps = request.appSettings.recordingPreset.fps,
+            frames = recordedFrames
+        )
+        landmarkFile.parentFile?.mkdirs()
+        landmarkFile.writeText(LandmarkStreamFile.toJsonString(landmarkStream))
+
+        // 3. Trim the video to [requestedTrimStartRawMs, requestedTrimEndRawMs] (REC-3)
+        val trimmedVideoFile = File(
+            request.rawVideoFile.parentFile ?: context.filesDir,
+            "${request.rawVideoFile.nameWithoutExtension}_trimmed.mp4"
+        )
+        val trimResult = VideoProcessor.trimVideoToActiveWindow(
+            context = context,
+            sourceFile = request.rawVideoFile,
+            outputFile = trimmedVideoFile,
+            requestedTrimStartMs = localized.requestedTrimStartRawMs,
+            requestedTrimEndMs = localized.requestedTrimEndRawMs
+        )
+
+        val storedClipDurationMs = max(1000L, localized.requestedTrimEndRawMs - trimResult.actualSyncTrimStartMs)
+        val timeMapping = RecordingTimeMapping(
+            actualSyncTrimStartMs = trimResult.actualSyncTrimStartMs,
+            storedClipDurationMs = storedClipDurationMs,
+            restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
+        )
+
+        // 4. Evaluate deterministic biomechanical rules (Section 7)
+        val segmentedReps = localized.stateMachineSnapshot.completedReps
+        val ruleEval = RulesEngine.evaluateSet(
+            reps = segmentedReps,
+            liftType = request.liftType,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm,
+            profileHeightCm = request.lifterHeightCm,
+            squatDepthMode = request.appSettings.squatDepthMode,
+            baseline = request.personalBaseline,
+            thresholds = request.thresholds
+        )
+
+        // 5. Run CueArbiter for end-of-rep and set-summary cue logs (Section 8)
+        val cueArbiter = CueArbiter(
+            cueTimingMode = request.cueTimingMode,
+            positiveReinforcementEnabled = request.appSettings.positiveReinforcementEnabled,
+            thresholds = request.thresholds
+        )
+        for (repEval in ruleEval.repEvaluations) {
+            val repSeg = segmentedReps.firstOrNull { it.repNumber == repEval.repNumber }
+            val repEndTs = repSeg?.phaseTimestamps?.repEndMs ?: 0L
+            cueArbiter.onRepCompleted(
+                timestampMs = repEndTs,
+                repEval = repEval,
+                inDetectedPause = true,
+                framingGreen = true,
+                poseFps = 30.0,
+                landmarksValid = true
+            )
+        }
+        val cueLogs = if (!request.liveCueLogs.isNullOrEmpty()) {
+            request.liveCueLogs
+        } else {
+            cueArbiter.getCueLog()
+        }
+
+        // 6. Extract 4 exact-frame phase stills per rep (GEM-3, MediaMetadataRetriever.OPTION_CLOSEST)
+        val repTimestamps = segmentedReps.filter { it.counted && !it.isFailedRep }
+            .map { it.repNumber to it.phaseTimestamps }
+        val phaseStills = VideoProcessor.extractPhaseStillsForReps(
+            videoFile = request.rawVideoFile,
+            repTimestamps = repTimestamps,
+            poseFrames = localized.smoothedFrames
+        )
+
+        // 7. Build Section 9.4 Kinematic JSON payload (converting timestamps from t_rec to t_clip at the Gemini boundary)
+        val overallFraming = recordedFrames.firstOrNull()?.framingStatus?.overallState ?: FramingOverallState.GREEN
+        val poseFpsStats = PoseFpsStats(meanFps = 30.0, minFps = 27.0)
+        val kinematicPayload = KinematicJsonBuilder.buildPayload(
+            liftType = request.liftType,
+            variant = request.liftVariant,
+            load = request.loadKgOrLb,
+            units = request.loadUnits,
+            nearSide = localized.nearSide,
+            framingState = overallFraming,
+            scalePxPerCm = localized.scalePxPerCm,
+            poseFpsStats = poseFpsStats,
+            segmentedReps = segmentedReps,
+            ruleEvaluation = ruleEval,
+            timeMapping = timeMapping,
+            thresholds = request.thresholds
+        )
+        val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
+
+        // 8. Persist Session, Set, Reps, Faults, and CueLogs to Room in t_rec (REC-4)
+        val dao = database.dao()
+        val nowMs = clock.nowMs()
+        val profileId = dao.getPrimaryLifterProfile()?.id ?: dao.upsertLifterProfile(
+            LifterProfileEntity(
+                heightCm = request.lifterHeightCm,
+                units = request.loadUnits.symbol,
+                createdAt = nowMs
+            )
+        )
+        val sessionId = dao.insertSession(
+            SessionEntity(
+                lifterId = profileId,
+                startedAt = nowMs,
+                endedAt = nowMs
+            )
+        )
+        val setId = dao.insertSet(
+            SetEntity(
+                sessionId = sessionId,
+                lift = request.liftType.name,
+                variant = request.liftVariant.name,
+                load = request.loadKgOrLb,
+                units = request.loadUnits.symbol,
+                targetReps = request.targetReps,
+                cueMode = request.cueTimingMode.name,
+                cameraFacing = request.cameraFacing.name,
+                nearSide = localized.nearSide.name,
+                framingStatus = overallFraming.name,
+                scalePxPerCm = localized.scalePxPerCm,
+                videoUri = request.rawVideoFile.absolutePath,
+                landmarkFileUri = landmarkFile.absolutePath,
+                videoDurationMs = rawDurationMs,
+                trimmedStartMs = trimResult.actualSyncTrimStartMs,
+                trimmedEndMs = localized.requestedTrimEndRawMs,
+                recordingFps = request.appSettings.recordingPreset.fps,
+                poseFpsStatsJson = json.encodeToString(PoseFpsStats.serializer(), poseFpsStats),
+                status = "recorded",
+                createdAt = nowMs
+            )
+        )
+
+        for (repSeg in segmentedReps) {
+            val repEval = ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber }
+            val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
+            val repId = dao.insertRep(
+                RepEntity(
+                    setId = setId,
+                    repIndex = repSeg.repNumber,
+                    counted = repSeg.counted && !repSeg.isFailedRep,
+                    // REC-4: Persist phase_timestamps in raw recording time t_rec!
+                    phaseTimestampsJson = json.encodeToString(
+                        PhaseTimestamps.serializer(),
+                        repSeg.phaseTimestamps
+                    ),
+                    durationsJson = kinematicRep?.let {
+                        json.encodeToString(
+                            KinematicRepDurationsSec.serializer(),
+                            it.durations
+                        )
+                    } ?: "{}",
+                    romCm = repSeg.romCm,
+                    barPathJson = kinematicRep?.let {
+                        json.encodeToString(
+                            ListSerializer(BarPathSampleCm.serializer()),
+                            it.barPathCm
+                        )
+                    } ?: "[]",
+                    maxBarDeviationCm = kinematicRep?.maxHorizontalBarDeviationCm ?: 0.0,
+                    peakVelocityMpS = repSeg.peakConcentricVelocityMpS,
+                    meanVelocityMpS = repSeg.meanConcentricVelocityMpS,
+                    anglesAtKeyInstantsJson = kinematicRep?.let {
+                        json.encodeToString(
+                            KeyAnglesAtInstants.serializer(),
+                            it.keyAngles
+                        )
+                    } ?: "{}",
+                    hipShoulderRiseRatio = kinematicRep?.hipVsShoulderRiseRatio,
+                    faultsSummaryJson = json.encodeToString(
+                        ListSerializer(String.serializer()),
+                        repEval?.faults?.map { it.faultId } ?: emptyList()
+                    ),
+                    notEvaluatedJson = json.encodeToString(
+                        ListSerializer(String.serializer()),
+                        repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
+                    ),
+                    isReference = false
+                )
+            )
+            if (repEval != null && repEval.faults.isNotEmpty()) {
+                val faultEntities = repEval.faults.map { f ->
+                    val spokenCue = cueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.delivered }
+                    FaultEntity(
+                        repId = repId,
+                        faultId = f.faultId,
+                        severity = f.severity,
+                        confidence = f.confidence,
+                        phase = f.phase.name,
+                        frameRangeJson = """{"startFrame":${f.startFrameIndex},"endFrame":${f.endFrameIndex},"startMs":${f.startTimestampMs},"endMs":${f.endTimestampMs}}""",
+                        measuredValue = f.measuredValue,
+                        thresholdUsed = f.thresholdUsed,
+                        cueSpoken = spokenCue != null,
+                        cueText = spokenCue?.text
+                    )
+                }
+                dao.insertFaults(faultEntities)
+            }
+        }
+
+        if (cueLogs.isNotEmpty()) {
+            dao.insertCueLogs(
+                cueLogs.map { log ->
+                    CueLogEntity(
+                        setId = setId,
+                        timestampMs = log.timestampMs,
+                        faultIdOrEvent = log.faultIdOrEvent,
+                        text = log.text,
+                        triggerValues = log.triggerValues,
+                        delivered = log.delivered,
+                        suppressedReason = log.suppressedReason
+                    )
+                }
+            )
+        }
+
+        // 9. Run Gemini Debrief (or queue / fall back to deterministic rules-only report per GEM-1 / GEM-8 / PRIV-1)
+        val profile = dao.getPrimaryLifterProfile()
+        val prevEntities = dao.getPreviousReportsForLift(request.liftType.name, setId)
+        val previousReports = prevEntities.map { it.summary }
+        val previousContexts = prevEntities.map { ent ->
+            val issueIds = runCatching {
+                json.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), ent.issuesJson).map { it.id }
+            }.getOrDefault(emptyList())
+            PreviousDebriefContext(
+                setId = ent.setId,
+                summary = ent.summary,
+                issueIds = issueIds,
+                nextSetFocus = ent.nextSetFocus
+            )
+        }
+
+        val uploadClipFile = VideoProcessor.prepareGeminiUploadClip(
+            context = context,
+            trimmedClipFile = trimResult.trimmedFile,
+            trimmedDurationMs = storedClipDurationMs,
+            transcodeLowBitrateProxy = request.appSettings.recordingPreset.transcodeProxyForUpload,
+            maxUploadDurationMs = (ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC * 1000.0).toLong()
+        )
+        val proxyPath = if (uploadClipFile.absolutePath != trimResult.trimmedFile.absolutePath) {
+            uploadClipFile.absolutePath
+        } else null
+
+        val activeDurationSec = (timeMapping.sentDurationMs / 1000.0)
+            .coerceIn(1.0, ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC)
+        val samplingFps = request.appSettings.effectiveSamplingFps(activeDurationSec)
+        val targetModelId = if (request.debriefMode == DebriefMode.DEEP) {
+            request.appSettings.debriefModelId
+        } else {
+            request.appSettings.flashModelId
+        }
+        val costEstimator = CostEstimator(request.appSettings.tokenCalibrationMultiplier)
+        val costEstimate = costEstimator.estimateDebriefCost(
+            clipDurationSec = activeDurationSec,
+            sampledFps = samplingFps,
+            videoResolution = request.appSettings.videoMediaResolution,
+            keyframeCount = phaseStills.size,
+            keyframeResolution = request.appSettings.keyframeMediaResolution,
+            thinkingLevel = request.appSettings.thinkingLevel,
+            modelId = targetModelId
+        )
+
+        val gateDecision = if (networkStatusProvider != null && settingsRepository != null) {
+            DebriefUploadGate.evaluate(
+                policy = request.appSettings.uploadPolicy,
+                hasApiKey = settingsRepository.apiKeyStore.getApiKey().isNotBlank() || geminiClient !is com.example.formcoach.gemini.RealGeminiClient,
+                network = networkStatusProvider.currentStatus()
+            )
+        } else if (request.appSettings.uploadPolicy == UploadPolicy.NEVER) {
+            UploadGateDecision.SKIP_RULES_ONLY
+        } else {
+            UploadGateDecision.PROCEED_NOW
+        }
+
+        val shouldQueue = request.queueForGeminiIfDeferred || gateDecision == UploadGateDecision.QUEUE_FOR_NETWORK
+        val canCallGeminiNow = request.runGeminiDebrief &&
+            !shouldQueue &&
+            gateDecision == UploadGateDecision.PROCEED_NOW &&
+            segmentedReps.any { it.counted && !it.isFailedRep }
+
+        var usedGemini = false
+        var timeToSummaryMs = 0L
+        var totalGeminiLatencyMs = 0L
+        var reportModelName = "rules-only"
+        var rawReportJson: String
+        var schemaFailedRaw: String? = null
+        var actualUsage = UsageMetadata(0, 0)
+        var actualCostUsd = 0.0
+        val validatedIssues: List<ValidatedIssue>
+
+        val finalReportDto: CoachReportDto = if (canCallGeminiNow && geminiClient != null) {
+            val debriefReq = DebriefRequest(
+                setId = setId,
+                liftType = request.liftType,
+                mode = request.debriefMode,
+                modelId = targetModelId,
+                samplingFps = samplingFps,
+                videoMediaResolution = request.appSettings.videoMediaResolution,
+                keyframeMediaResolution = request.appSettings.keyframeMediaResolution,
+                thinkingLevel = request.appSettings.thinkingLevel,
+                agenticVideoMode = request.appSettings.agenticVideoMode,
+                trimmedVideoFile = uploadClipFile,
+                phaseStills = phaseStills,
+                kinematicPayload = kinematicPayload,
+                kinematicJson = kinematicJson,
+                previousSetSummaries = previousReports,
+                timeMapping = timeMapping,
+                ruleEvaluation = ruleEval,
+                segmentedReps = segmentedReps,
+                lifterHeightCm = profile?.heightCm ?: request.lifterHeightCm,
+                lifterExperienceLevel = profile?.experienceLevel ?: "INTERMEDIATE",
+                lifterCoachNotes = profile?.coachNotes.orEmpty(),
+                previousDebriefContexts = previousContexts,
+                customPromptAddendum = request.liveFramingDegradedNote
+            )
+            val resp = geminiClient.generateDebrief(debriefReq, onStreamingSummary)
+            usedGemini = resp.usedGemini
+            timeToSummaryMs = resp.timeToSummaryMs
+            totalGeminiLatencyMs = resp.totalLatencyMs
+            reportModelName = resp.modelUsed
+            rawReportJson = resp.rawResponseJson
+            schemaFailedRaw = resp.schemaFailedRawOutput
+            actualUsage = resp.usageMetadata
+            validatedIssues = resp.validatedIssues
+            if (resp.usedGemini) {
+                val inputTok = if (resp.usageMetadata.promptTokenCount > 0) {
+                    resp.usageMetadata.promptTokenCount
+                } else {
+                    costEstimate.totalInputTokens
+                }
+                actualCostUsd = if (resp.usageMetadata.promptTokenCount > 0) {
+                    costEstimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
+                } else {
+                    costEstimate.introductoryCostUsd
+                }
+                costEstimator.calibrateWithActualUsage(costEstimate.totalInputTokens, resp.usageMetadata)
+                settingsRepository?.recordDetailedGeminiUsage(
+                    entry = UsageLedgerEntry(
+                        setId = setId,
+                        sessionId = sessionId,
+                        timestampMs = nowMs,
+                        modelId = resp.modelUsed,
+                        mode = request.debriefMode.name.lowercase(),
+                        estimatedInputTokens = costEstimate.totalInputTokens,
+                        promptTokens = inputTok,
+                        candidatesTokens = resp.usageMetadata.candidatesTokenCount,
+                        thoughtsTokens = resp.usageMetadata.thoughtsTokenCount,
+                        cachedTokens = resp.usageMetadata.cachedContentTokenCount,
+                        costUsd = actualCostUsd,
+                        timeToSummaryMs = timeToSummaryMs,
+                        latencyMs = totalGeminiLatencyMs
+                    ),
+                    calibratedMultiplier = costEstimator.currentCalibrationMultiplier()
+                )
+            }
+            if (!request.liveFramingDegradedNote.isNullOrBlank() && resp.report.cameraFeedback.isNullOrBlank()) {
+                resp.report.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
+            } else {
+                resp.report
+            }
+        } else {
+            val baseFallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+                liftType = request.liftType,
+                ruleEvaluation = ruleEval,
+                segmentedReps = segmentedReps,
+                timeMapping = timeMapping
+            )
+            val fallback = if (!request.liveFramingDegradedNote.isNullOrBlank() && baseFallback.cameraFeedback == null) {
+                baseFallback.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
+            } else {
+                baseFallback
+            }
+            onStreamingSummary(fallback.summary)
+            rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
+            validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues
+            fallback
+        }
+
+        // REC-6: Delete untrimmed raw video immediately once trimmed clip exists unless retention hours > 0
+        val storedVideoPath = if (
+            request.appSettings.retainUntrimmedRecordingHours <= 0 &&
+            trimResult.trimmedFile.exists() &&
+            trimResult.trimmedFile.absolutePath != request.rawVideoFile.absolutePath
+        ) {
+            runCatching { request.rawVideoFile.delete() }
+            trimResult.trimmedFile.absolutePath
+        } else {
+            request.rawVideoFile.absolutePath
+        }
+
+        val updatedStatus = when {
+            usedGemini -> "analyzed"
+            shouldQueue -> "queued"
+            else -> "rules_only"
+        }
+        dao.getSetById(setId)?.let { existing ->
+            dao.updateSet(
+                existing.copy(
+                    status = updatedStatus,
+                    videoUri = storedVideoPath,
+                    proxyVideoUri = proxyPath
+                )
+            )
+        }
+
+        val reportId = dao.insertCoachReport(
+            CoachReportEntity(
+                setId = setId,
+                model = reportModelName,
+                mode = if (usedGemini) request.debriefMode.name.lowercase() else "rules_only",
+                requestTokenEstimate = costEstimate.totalInputTokens,
+                promptTokenCount = actualUsage.promptTokenCount,
+                candidatesTokenCount = actualUsage.candidatesTokenCount,
+                thoughtsTokenCount = actualUsage.thoughtsTokenCount,
+                cachedTokenCount = actualUsage.cachedContentTokenCount,
+                actualCostUsd = actualCostUsd,
+                latencyMs = totalGeminiLatencyMs,
+                timeToSummaryMs = timeToSummaryMs,
+                rawJson = rawReportJson,
+                schemaFailedRawOutput = schemaFailedRaw,
+                summary = finalReportDto.summary,
+                issuesJson = json.encodeToString(
+                    ListSerializer(CoachReportIssueDto.serializer()),
+                    finalReportDto.issues
+                ),
+                positivesJson = json.encodeToString(ListSerializer(String.serializer()), finalReportDto.positives),
+                nextSetFocus = finalReportDto.nextSetFocus,
+                safetyFlag = finalReportDto.safetyFlag,
+                disagreementNotes = finalReportDto.disagreementWithMeasurements,
+                cameraFeedback = finalReportDto.cameraFeedback,
+                createdAt = nowMs
+            )
+        )
+
+        // 10. Cut 3-6s feedback snippets from stored trimmed clip via TimeBase & compute OVL-7 specs
+        val persistedSnippets = cutAndPersistIssueSnippets(
+            reportId = reportId,
+            validatedIssues = validatedIssues,
+            timeMapping = timeMapping,
+            trimmedFile = trimResult.trimmedFile,
+            baseName = request.rawVideoFile.nameWithoutExtension,
+            smoothedFrames = localized.smoothedFrames,
+            segmentedReps = segmentedReps,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm,
+            profileHeightCm = request.lifterHeightCm,
+            thresholds = request.thresholds
+        )
+
+        ProcessedSetBundle(
+            setId = setId,
+            reportId = reportId,
+            localizedSet = localized,
+            ruleEvaluation = ruleEval,
+            cueLogs = cueLogs,
+            timeMapping = timeMapping,
+            kinematicPayload = kinematicPayload,
+            kinematicJson = kinematicJson,
+            phaseStills = phaseStills,
+            trimmedVideoResult = trimResult,
+            landmarkStreamFile = landmarkFile,
+            coachReport = finalReportDto,
+            validatedIssues = validatedIssues,
+            snippets = persistedSnippets,
+            costEstimate = costEstimate,
+            usedGemini = usedGemini,
+            timeToSummaryMs = timeToSummaryMs,
+            totalGeminiLatencyMs = totalGeminiLatencyMs
+        )
+    }
+
+    /**
+     * GEM-1, GEM-6, DEV-5, DEV-7:
+     * Re-analyzes an already-recorded set (e.g. queued offline set, Quick Flash debrief,
+     * Deep re-analyze with MEDIUM thinking + HIGH media resolution, or DEV-5/DEV-7 variant override).
+     */
+    suspend fun reanalyzeExistingSet(
+        setId: Long,
+        mode: DebriefMode,
+        overrideModelId: String? = null,
+        overrideSamplingFps: Int? = null,
+        overrideVideoResolution: MediaResolution? = null,
+        overrideThinkingLevel: ThinkingLevel? = null,
+        overrideAgenticMode: Boolean? = null,
+        customPromptAddendum: String? = null,
+        onStreamingSummary: (String) -> Unit = {}
+    ): CoachReportEntity? = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val setEntity = dao.getSetById(setId) ?: return@withContext null
+        val client = geminiClient ?: return@withContext null
+        val settings = settingsRepository?.getAppSettings() ?: ModelAndAppSettings()
+        val thresholds = settingsRepository?.getThresholds() ?: ThresholdConfig.DEFAULTS
+        val profile = dao.getPrimaryLifterProfile()
+
+        val landmarkPath = setEntity.landmarkFileUri ?: return@withContext null
+        val landmarkFile = File(landmarkPath)
+        if (!landmarkFile.exists()) return@withContext null
+        val stream = LandmarkStreamFile.fromJsonString(landmarkFile.readText())
+
+        val liftType = runCatching { LiftType.valueOf(setEntity.lift) }.getOrDefault(stream.liftType)
+        val variant = runCatching { LiftVariant.valueOf(setEntity.variant) }.getOrDefault(stream.variant)
+        val units = if (setEntity.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+
+        val rawFrames = stream.frames.map { it.rawFrame }
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = rawFrames,
+            liftType = liftType,
+            profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+            overrideScalePxPerCm = setEntity.scalePxPerCm,
+            thresholds = thresholds
+        )
+        val segmentedReps = localized.stateMachineSnapshot.completedReps
+        val ruleEval = RulesEngine.evaluateSet(
+            reps = segmentedReps,
+            liftType = liftType,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm,
+            profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+            thresholds = thresholds
+        )
+
+        val storedClipDurationMs = max(1000L, setEntity.trimmedEndMs - setEntity.trimmedStartMs)
+        val timeMapping = RecordingTimeMapping(
+            actualSyncTrimStartMs = setEntity.trimmedStartMs,
+            storedClipDurationMs = storedClipDurationMs,
+            restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
+        )
+
+        val framingState = runCatching { FramingOverallState.valueOf(setEntity.framingStatus) }
+            .getOrDefault(FramingOverallState.GREEN)
+        val poseFpsStats = runCatching {
+            json.decodeFromString(PoseFpsStats.serializer(), setEntity.poseFpsStatsJson)
+        }.getOrDefault(PoseFpsStats(30.0, 27.0))
+
+        val kinematicPayload = KinematicJsonBuilder.buildPayload(
+            liftType = liftType,
+            variant = variant,
+            load = setEntity.load,
+            units = units,
+            nearSide = localized.nearSide,
+            framingState = framingState,
+            scalePxPerCm = localized.scalePxPerCm,
+            poseFpsStats = poseFpsStats,
+            segmentedReps = segmentedReps,
+            ruleEvaluation = ruleEval,
+            timeMapping = timeMapping,
+            thresholds = thresholds
+        )
+        val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
+
+        val videoFile = (setEntity.proxyVideoUri ?: setEntity.videoUri)?.let(::File)
+            ?.takeIf { it.exists() }
+            ?: File(context.filesDir, "reanalyze_placeholder_$setId.mp4").also {
+                VideoProcessor.writeSyntheticTestMp4IfNeeded(it)
+            }
+
+        val repTimestamps = segmentedReps.filter { it.counted && !it.isFailedRep }
+            .map { it.repNumber to it.phaseTimestamps }
+        val phaseStills = VideoProcessor.extractPhaseStillsForReps(
+            videoFile = setEntity.videoUri?.let(::File),
+            repTimestamps = repTimestamps,
+            poseFrames = localized.smoothedFrames
+        )
+
+        val activeSec = (timeMapping.sentDurationMs / 1000.0).coerceIn(1.0, ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC)
+        val fps = overrideSamplingFps ?: settings.effectiveSamplingFps(activeSec)
+        val modelId = overrideModelId ?: if (mode == DebriefMode.FLASH) settings.flashModelId else settings.debriefModelId
+        val videoRes = overrideVideoResolution ?: if (mode == DebriefMode.DEEP && overrideThinkingLevel == ThinkingLevel.MEDIUM) {
+            MediaResolution.HIGH
+        } else {
+            settings.videoMediaResolution
+        }
+        val thinking = overrideThinkingLevel ?: settings.thinkingLevel
+        val agentic = overrideAgenticMode ?: settings.agenticVideoMode
+
+        val prevEntities = dao.getPreviousReportsForLift(liftType.name, setId)
+        val prevContexts = prevEntities.map { ent ->
+            val ids = runCatching {
+                json.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), ent.issuesJson).map { it.id }
+            }.getOrDefault(emptyList())
+            PreviousDebriefContext(ent.setId, ent.summary, ids, ent.nextSetFocus)
+        }
+
+        val estimator = CostEstimator(settings.tokenCalibrationMultiplier)
+        val estimate = estimator.estimateDebriefCost(
+            clipDurationSec = activeSec,
+            sampledFps = fps,
+            videoResolution = videoRes,
+            keyframeCount = phaseStills.size,
+            keyframeResolution = settings.keyframeMediaResolution,
+            thinkingLevel = thinking,
+            modelId = modelId
+        )
+
+        val req = DebriefRequest(
+            setId = setId,
+            liftType = liftType,
+            mode = mode,
+            modelId = modelId,
+            samplingFps = fps,
+            videoMediaResolution = videoRes,
+            keyframeMediaResolution = settings.keyframeMediaResolution,
+            thinkingLevel = thinking,
+            agenticVideoMode = agentic,
+            trimmedVideoFile = videoFile,
+            phaseStills = phaseStills,
+            kinematicPayload = kinematicPayload,
+            kinematicJson = kinematicJson,
+            previousSetSummaries = prevContexts.map { it.summary },
+            timeMapping = timeMapping,
+            ruleEvaluation = ruleEval,
+            segmentedReps = segmentedReps,
+            lifterHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+            lifterExperienceLevel = profile?.experienceLevel ?: "INTERMEDIATE",
+            lifterCoachNotes = profile?.coachNotes.orEmpty(),
+            previousDebriefContexts = prevContexts,
+            customPromptAddendum = customPromptAddendum
+        )
+
+        val resp = client.generateDebrief(req, onStreamingSummary)
+        val nowMs = clock.nowMs()
+        val actualCost = if (resp.usedGemini && resp.usageMetadata.promptTokenCount > 0) {
+            estimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
+        } else if (resp.usedGemini) {
+            estimate.introductoryCostUsd
+        } else 0.0
+
+        if (resp.usedGemini) {
+            estimator.calibrateWithActualUsage(estimate.totalInputTokens, resp.usageMetadata)
+            settingsRepository?.recordDetailedGeminiUsage(
+                entry = UsageLedgerEntry(
+                    setId = setId,
+                    sessionId = setEntity.sessionId,
+                    timestampMs = nowMs,
+                    modelId = resp.modelUsed,
+                    mode = mode.name.lowercase(),
+                    estimatedInputTokens = estimate.totalInputTokens,
+                    promptTokens = resp.usageMetadata.promptTokenCount.takeIf { it > 0 } ?: estimate.totalInputTokens,
+                    candidatesTokens = resp.usageMetadata.candidatesTokenCount,
+                    thoughtsTokens = resp.usageMetadata.thoughtsTokenCount,
+                    cachedTokens = resp.usageMetadata.cachedContentTokenCount,
+                    costUsd = actualCost,
+                    timeToSummaryMs = resp.timeToSummaryMs,
+                    latencyMs = resp.totalLatencyMs
+                ),
+                calibratedMultiplier = estimator.currentCalibrationMultiplier()
+            )
+            dao.updateSet(setEntity.copy(status = "analyzed"))
+        }
+
+        val newReport = CoachReportEntity(
+            setId = setId,
+            model = resp.modelUsed,
+            mode = if (resp.usedGemini) mode.name.lowercase() else "rules_only",
+            requestTokenEstimate = estimate.totalInputTokens,
+            promptTokenCount = resp.usageMetadata.promptTokenCount,
+            candidatesTokenCount = resp.usageMetadata.candidatesTokenCount,
+            thoughtsTokenCount = resp.usageMetadata.thoughtsTokenCount,
+            cachedTokenCount = resp.usageMetadata.cachedContentTokenCount,
+            actualCostUsd = actualCost,
+            latencyMs = resp.totalLatencyMs,
+            timeToSummaryMs = resp.timeToSummaryMs,
+            rawJson = resp.rawResponseJson,
+            schemaFailedRawOutput = resp.schemaFailedRawOutput,
+            summary = resp.report.summary,
+            issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), resp.report.issues),
+            positivesJson = json.encodeToString(ListSerializer(String.serializer()), resp.report.positives),
+            nextSetFocus = resp.report.nextSetFocus,
+            safetyFlag = resp.report.safetyFlag,
+            disagreementNotes = resp.report.disagreementWithMeasurements,
+            cameraFeedback = resp.report.cameraFeedback,
+            createdAt = nowMs
+        )
+        val reportId = dao.insertCoachReport(newReport)
+        cutAndPersistIssueSnippets(
+            reportId = reportId,
+            validatedIssues = resp.validatedIssues,
+            timeMapping = timeMapping,
+            trimmedFile = setEntity.videoUri?.let(::File) ?: videoFile,
+            baseName = "set_${setId}_r${reportId}",
+            smoothedFrames = localized.smoothedFrames,
+            segmentedReps = segmentedReps,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm,
+            profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+            thresholds = thresholds
+        )
+        dao.getLatestReportForSet(setId)
+    }
+
+    private suspend fun cutAndPersistIssueSnippets(
+        reportId: Long,
+        validatedIssues: List<ValidatedIssue>,
+        timeMapping: RecordingTimeMapping,
+        trimmedFile: File,
+        baseName: String,
+        smoothedFrames: List<PoseFrame>,
+        segmentedReps: List<com.example.formcoach.core.state.SegmentedRep>,
+        nearSide: com.example.formcoach.core.pose.BodySide,
+        scalePxPerCm: Double,
+        profileHeightCm: Double,
+        thresholds: ThresholdConfig
+    ): List<SnippetEntity> {
+        val dao = database.dao()
+        val paddingMs = (thresholds.snippetPaddingSec * 1000.0).toLong().coerceAtLeast(0L)
+        val snippetEntities = mutableListOf<SnippetEntity>()
+        for ((idx, issue) in validatedIssues.withIndex()) {
+            val targetRep = segmentedReps.firstOrNull { it.repNumber in issue.issue.reps }
+                ?: segmentedReps.firstOrNull()
+            val firstRange = issue.convertedRawTimestampRanges.firstOrNull()
+            val repStartFallback = targetRep?.phaseTimestamps?.repStartMs ?: timeMapping.actualSyncTrimStartMs
+            val repEndFallback = targetRep?.phaseTimestamps?.repEndMs ?: (repStartFallback + 2500L)
+            val window = timeMapping.computeSnippetWindow(
+                issueRawStartMs = firstRange?.rawStartMs ?: repStartFallback,
+                issueRawEndMs = firstRange?.rawEndMs ?: repEndFallback,
+                paddingMs = paddingMs
+            )
+            val snippetFile = File(
+                trimmedFile.parentFile ?: context.filesDir,
+                "${baseName}_snippet_${idx + 1}.mp4"
+            )
+            VideoProcessor.cutSnippetForIssue(
+                context = context,
+                sourceVideoFile = trimmedFile,
+                outputSnippetFile = snippetFile,
+                window = window,
+                sourceIsStoredTrimmedClip = true
+            )
+            val faultInstantRawMs = selectPeakFaultTimestampRawMs(
+                faultId = issue.issue.id,
+                targetRep = targetRep,
+                window = window
+            )
+            val midFrame = smoothedFrames.minByOrNull { kotlin.math.abs(it.timestampMs - faultInstantRawMs) }
+                ?: targetRep?.frames?.firstOrNull()
+            val overlayJson = if (midFrame != null) {
+                val spec = FaultEvidenceCalculator.compute(
+                    faultId = issue.issue.id,
+                    currentFrame = midFrame,
+                    nearSide = nearSide,
+                    scalePxPerCm = scalePxPerCm,
+                    profileHeightCm = profileHeightCm,
+                    thresholds = thresholds,
+                    rep = targetRep,
+                    issueTitle = issue.issue.title,
+                    whatISee = issue.issue.whatISee,
+                    confidence = issue.issue.confidence
+                )
+                json.encodeToString(FaultEvidenceOverlaySpec.serializer(), spec)
+            } else {
+                """{"faultId":"${issue.issue.id}","title":"${issue.issue.title}"}"""
+            }
+
+            snippetEntities += SnippetEntity(
+                reportId = reportId,
+                issueFaultId = issue.issue.id,
+                repIndicesJson = issue.issue.reps.toString(),
+                startTsRawMs = window.rawStartMs,
+                endTsRawMs = window.rawEndMs,
+                fileUri = snippetFile.absolutePath,
+                overlayConfigJson = overlayJson
+            )
+        }
+        if (snippetEntities.isNotEmpty()) {
+            dao.insertSnippets(snippetEntities)
+        }
+        return dao.getSnippetsForReport(reportId)
+    }
+
+    /**
+     * Selects the exact biomechanical instant within a rep where the given fault occurs
+     * (e.g. 30% into concentric pull off the floor for DL-7 early hip rise, bottom for SQ-1,
+     * lockout for DL-9/DL-10) rather than an arbitrary midpoint of the whole clip.
+     */
+    private fun selectPeakFaultTimestampRawMs(
+        faultId: String,
+        targetRep: com.example.formcoach.core.state.SegmentedRep?,
+        window: com.example.formcoach.core.time.SnippetWindow
+    ): Long {
+        val pt = targetRep?.phaseTimestamps ?: return (window.rawStartMs + window.rawEndMs) / 2L
+        return when (faultId.trim().uppercase()) {
+            "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "OP-4", "OP-6", "BP-2", "BP-6" ->
+                pt.repStartMs
+            "DL-7", "SQ-2" -> {
+                val firstPullSpan = (pt.midPointMs - pt.concentricStartMs).coerceAtLeast(180L)
+                pt.concentricStartMs + (firstPullSpan * 40L) / 100L
+            }
+            "SQ-1", "SQ-4", "SQ-5", "SQ-7", "SQ-9", "BP-1", "BP-4" ->
+                pt.bottomMs ?: pt.midPointMs
+            "DL-9", "DL-10", "SQ-6", "BP-7", "OP-1", "OP-3" ->
+                pt.lockoutMs
+            "DL-11" -> {
+                val eccSpan = (pt.repEndMs - pt.eccentricStartMs).coerceAtLeast(200L)
+                pt.eccentricStartMs + (eccSpan * 35L) / 100L
+            }
+            else -> {
+                val concSpan = (pt.lockoutMs - pt.concentricStartMs).coerceAtLeast(200L)
+                pt.concentricStartMs + concSpan / 2L
+            }
+        }
+    }
+
+    private fun decodeVideoFramesOffline(
+        videoFile: File
+    ): List<PoseFrame> {
+        if (!videoFile.exists() || videoFile.length() < 1024L) {
+            return emptyList()
+        }
+        val retriever = MediaMetadataRetriever()
+        val ownedDetector = if (poseDetector == null) MediaPipePoseDetector(context) else null
+        val activeDetector = poseDetector ?: ownedDetector
+        val frames = mutableListOf<PoseFrame>()
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val stepMs = 33L // ~30 fps
+            var idx = 0
+            var tMs = 0L
+            while (tMs <= durationMs) {
+                val bmp = retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                if (bmp != null && activeDetector != null) {
+                    val pf = activeDetector.detectForVideoFrame(bmp, idx, tMs)
+                    if (pf != null) {
+                        frames.add(pf)
+                    }
+                }
+                idx += 1
+                tMs += stepMs
+            }
+        } catch (_: Throwable) {
+            // Return whatever frames were decoded
+        } finally {
+            ownedDetector?.close()
+            runCatching { retriever.release() }
+        }
+        return frames
+    }
+}

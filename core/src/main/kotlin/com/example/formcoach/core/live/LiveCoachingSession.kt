@@ -1,0 +1,661 @@
+package com.example.formcoach.core.live
+
+import com.example.formcoach.core.config.CueTimingMode
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.SquatDepthMode
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.cues.CueArbiter
+import com.example.formcoach.core.cues.CueLibrary
+import com.example.formcoach.core.cues.CueLogEntry
+import com.example.formcoach.core.dev.LandmarkStreamFile
+import com.example.formcoach.core.dev.RecordedLandmarkFrame
+import com.example.formcoach.core.overlay.CorrectedPoseGhostCalculator
+import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.FramingStatus
+import com.example.formcoach.core.pose.Geometry
+import com.example.formcoach.core.pose.NearSideSelector
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.pose.SideLandmarkIndices
+import com.example.formcoach.core.rules.DetectedFault
+import com.example.formcoach.core.rules.PersonalBaseline
+import com.example.formcoach.core.rules.RepRuleEvaluation
+import com.example.formcoach.core.rules.RulesEngine
+import com.example.formcoach.core.rules.SetRuleEvaluation
+import com.example.formcoach.core.state.LiftStateMachine
+import com.example.formcoach.core.state.RepPhase
+import com.example.formcoach.core.state.SegmentedRep
+import com.example.formcoach.core.state.SetState
+import com.example.formcoach.core.state.StateMachineSnapshot
+import kotlin.math.roundToLong
+import kotlinx.serialization.Serializable
+
+/**
+ * PRD Sections 4.1 (L1 Live Loop), 5.2 (FRM-1..9), 6 (SEG-1..7), 7 (DL-1..13, SQ, BP, OP),
+ * 8 (CUE-1..11), and 10 (OVL-1, OVL-8):
+ *
+ * Frame-by-frame pure-Kotlin live coaching engine consumed identically by `CameraXFrameSource`
+ * and `FileFrameSource` (TEST-1).
+ */
+@Serializable
+data class LiveSpokenUtterance(
+    val text: String,
+    val eventOrFaultId: String,
+    val frameTimestampMs: Long
+)
+
+@Serializable
+data class LiveRepSummaryCard(
+    val repNumber: Int,
+    val counted: Boolean,
+    val isFailedRep: Boolean,
+    val romCm: Double,
+    val meanConcentricVelocityMpS: Double,
+    val peakConcentricVelocityMpS: Double,
+    val eccentricDurationSec: Double,
+    val concentricDurationSec: Double,
+    val faultIds: List<String>,
+    val cueText: String?
+)
+
+@Serializable
+data class LiveFrameOutcome(
+    val rawFrame: PoseFrame,
+    val smoothedFrame: PoseFrame,
+    val framingStatus: FramingStatus,
+    val nearSide: BodySide,
+    val scalePxPerCm: Double,
+    val stateSnapshot: StateMachineSnapshot,
+    val manualCountdownRemainingSec: Double?,
+    val shouldStartRecording: Boolean,
+    val shouldStopRecording: Boolean,
+    val utterancesToSpeak: List<LiveSpokenUtterance>,
+    val lastDisplayedCueText: String?,
+    val lowConfidenceActive: Boolean,
+    val sideViewChecksDisabled: Boolean,
+    val setupGhostSpec: CorrectedPoseGhostSpec?,
+    val latestRepCards: List<LiveRepSummaryCard>,
+    val poseFps: Double
+)
+
+@Serializable
+data class LiveCompletedSetSummary(
+    val liftType: LiftType,
+    val variant: LiftVariant,
+    val nearSide: BodySide,
+    val scalePxPerCm: Double,
+    val profileHeightCm: Double,
+    val framingDegradedNote: String?,
+    val sideViewChecksDisabled: Boolean,
+    val recordedFrames: List<RecordedLandmarkFrame>,
+    val stateSnapshot: StateMachineSnapshot,
+    val ruleEvaluation: SetRuleEvaluation,
+    val cueLogs: List<CueLogEntry>,
+    val repCards: List<LiveRepSummaryCard>
+) {
+    fun toLandmarkStreamFile(recordingFps: Int = 30): LandmarkStreamFile = LandmarkStreamFile(
+        liftType = liftType,
+        variant = variant,
+        nearSide = nearSide,
+        scalePxPerCm = scalePxPerCm,
+        profileHeightCm = profileHeightCm,
+        recordingFps = recordingFps,
+        frames = recordedFrames
+    )
+}
+
+class LiveCoachingSession(
+    val liftType: LiftType,
+    val variant: LiftVariant = defaultVariant(liftType),
+    val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
+    val positiveReinforcementEnabled: Boolean = true,
+    val countRepsAloud: Boolean = false,
+    val profileHeightCm: Double = 175.0,
+    initialScalePxPerCm: Double? = null,
+    val baseline: PersonalBaseline? = null,
+    val squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
+    val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+    requireGreenFramingForAutoArm: Boolean = true
+) {
+    private val smoother = PoseFrameSmoother(thresholds)
+    private val cueArbiter = CueArbiter(
+        cueTimingMode = cueTimingMode,
+        positiveReinforcementEnabled = positiveReinforcementEnabled,
+        thresholds = thresholds
+    )
+
+    private var nearSide: BodySide = BodySide.LEFT
+    private var scalePxPerCm: Double = initialScalePxPerCm ?: 3.5
+    private val hasExplicitScaleOverride: Boolean = initialScalePxPerCm != null
+
+    private val stateMachine = LiftStateMachine(
+        liftType = liftType,
+        nearSide = nearSide,
+        scalePxPerCm = scalePxPerCm,
+        profileHeightCm = profileHeightCm,
+        calibratedRomCm = baseline?.romCm,
+        thresholds = thresholds,
+        requireGreenFramingToArm = requireGreenFramingForAutoArm
+    )
+
+    private val recordedFrames = mutableListOf<RecordedLandmarkFrame>()
+    private val recentSmoothedWindow = ArrayDeque<PoseFrame>()
+    private val liveSetupWindow = ArrayDeque<PoseFrame>()
+    private val currentEccentricFrames = mutableListOf<PoseFrame>()
+    private var eccentricCueEvaluatedForCurrentRep: Boolean = false
+
+    private var framingGreenSinceMs: Long? = null
+    private var framingReadyAnnounced: Boolean = false
+
+    private var manualCountdownTargetArmMs: Long? = null
+    private var recordingStartedEmitted: Boolean = false
+    private var recordingStoppedEmitted: Boolean = false
+
+    var sideViewChecksDisabled: Boolean = false
+        private set
+    var framingDegradedNote: String? = null
+        private set
+
+    private var processedCompletedRepCount: Int = 0
+    private var pendingRepForBetweenRepCue: Pair<SegmentedRep, RepRuleEvaluation>? = null
+    private val repEvaluations = mutableListOf<RepRuleEvaluation>()
+    private val repCards = mutableListOf<LiveRepSummaryCard>()
+    private val extraCueLogs = mutableListOf<CueLogEntry>()
+
+    private var lastDisplayedCueText: String? = null
+    private var lastSetupEvalTimestampMs: Long = -10_000L
+
+    /**
+     * SEG-1: Manual "Start" button with configurable countdown (default 10 s; pass 0.0 for immediate arm).
+     */
+    fun triggerManualStart(currentTimestampMs: Long, countdownSec: Double = thresholds.manualStartCountdownSec) {
+        if (countdownSec <= 0.0) {
+            manualCountdownTargetArmMs = null
+            armFromManualTrigger(currentTimestampMs)
+        } else {
+            manualCountdownTargetArmMs = currentTimestampMs + (countdownSec * 1000.0).roundToLong()
+        }
+    }
+
+    /**
+     * SEG-4: Manual "End set" button.
+     */
+    fun triggerManualEndSet(currentTimestampMs: Long): LiveCompletedSetSummary {
+        flushSuppressedPendingPauseCueIfAny(currentTimestampMs, "set_ended_before_pause")
+        stateMachine.manualEndSet()
+        emitMissedRepEndNoteIfAny(currentTimestampMs)
+        return buildCompletedSetSummary()
+    }
+
+    fun processFrame(rawFrame: PoseFrame, currentPoseFps: Double = 30.0): LiveFrameOutcome {
+        val smoothed = smoother.smooth(rawFrame)
+        recentSmoothedWindow.addLast(smoothed)
+        val windowCutoffMs = smoothed.timestampMs - (thresholds.nearSideWindowSec * 1000.0).roundToLong()
+        while (recentSmoothedWindow.size > 2 && recentSmoothedWindow.first().timestampMs < windowCutoffMs) {
+            recentSmoothedWindow.removeFirst()
+        }
+
+        val prevState = stateMachine.currentState
+        // Update nearSide & standing scale while in IDLE / FRAMING from upright standing frames only (POSE-4, POSE-8)
+        if (prevState == SetState.IDLE || prevState == SetState.FRAMING) {
+            val validRecent = recentSmoothedWindow.filter { it.numPosesDetected >= 1 }
+            if (validRecent.isNotEmpty()) {
+                nearSide = NearSideSelector.selectNearSide(validRecent)
+                if (!hasExplicitScaleOverride) {
+                    val uprightFrames = validRecent.filter { f ->
+                        val hipDeg = Geometry.hipAngle(f, nearSide, thresholds)?.degrees ?: 0.0
+                        val kneeDeg = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees ?: 0.0
+                        hipDeg >= 150.0 && kneeDeg >= 150.0
+                    }
+                    if (uprightFrames.size >= 3) {
+                        val estScale = Geometry.standingScalePxPerCm(uprightFrames, profileHeightCm, thresholds)
+                        if (estScale != null && estScale > 0.2) {
+                            scalePxPerCm = estScale
+                        }
+                    }
+                }
+                stateMachine.updateCalibrationWhileFraming(nearSide, scalePxPerCm)
+            }
+        }
+
+        val framing = FramingEvaluator.evaluate(smoothed, liftType, nearSide, thresholds)
+        recordedFrames += RecordedLandmarkFrame(rawFrame, smoothed, framing)
+
+        val utterances = mutableListOf<LiveSpokenUtterance>()
+        var lowConfidence = false
+        var activeGhost: CorrectedPoseGhostSpec? = null
+
+        // Check manual countdown completion
+        var countdownRemainingSec: Double? = null
+        val targetArmMs = manualCountdownTargetArmMs
+        if (targetArmMs != null) {
+            if (smoothed.timestampMs >= targetArmMs) {
+                manualCountdownTargetArmMs = null
+                armFromManualTrigger(smoothed.timestampMs, framing)
+            } else {
+                countdownRemainingSec = (targetArmMs - smoothed.timestampMs) / 1000.0
+            }
+        }
+
+        // FRM-8: Announce "Ready." once framing has been continuously GREEN for frmReadyGreenHoldSec (1.0 s)
+        if (stateMachine.currentState == SetState.IDLE || stateMachine.currentState == SetState.FRAMING) {
+            if (framing.overallState == FramingOverallState.GREEN) {
+                val greenStart = framingGreenSinceMs ?: smoothed.timestampMs.also { framingGreenSinceMs = it }
+                val requiredHoldMs = (thresholds.frmReadyGreenHoldSec * 1000.0).roundToLong()
+                if (!framingReadyAnnounced && (smoothed.timestampMs - greenStart) >= requiredHoldMs) {
+                    framingReadyAnnounced = true
+                    val speak = cueTimingMode != CueTimingMode.MODE_C
+                    extraCueLogs += CueLogEntry(
+                        timestampMs = smoothed.timestampMs,
+                        faultIdOrEvent = "FRAMING_READY",
+                        text = CueLibrary.FRAMING_READY_CUE,
+                        triggerValues = "green_hold_ms=${smoothed.timestampMs - greenStart}",
+                        delivered = speak,
+                        suppressedReason = if (speak) null else "mode_c_silent"
+                    )
+                    if (speak) {
+                        utterances += LiveSpokenUtterance(
+                            text = CueLibrary.FRAMING_READY_CUE,
+                            eventOrFaultId = "FRAMING_READY",
+                            frameTimestampMs = smoothed.timestampMs
+                        )
+                    }
+                    lastDisplayedCueText = CueLibrary.FRAMING_READY_CUE
+                }
+            } else {
+                framingGreenSinceMs = null
+            }
+        }
+
+        val snap = stateMachine.processFrame(smoothed)
+
+        // FRM-9: Capture framing state on transition into ARMED / SETUP
+        if ((prevState == SetState.IDLE || prevState == SetState.FRAMING) &&
+            (snap.state == SetState.ARMED || snap.state == SetState.SETUP)
+        ) {
+            applyFramingGateAtSetStart(framing)
+        }
+
+        // CAM-4: Start recording when entering ARMED or SETUP
+        var shouldStartRec = false
+        if (!recordingStartedEmitted &&
+            (snap.state == SetState.ARMED || snap.state == SetState.SETUP || snap.state == SetState.REP)
+        ) {
+            recordingStartedEmitted = true
+            shouldStartRec = true
+        }
+
+        // CUE-4: If lifter began a new rep before pausing >= 0.6 s, suppress the pending between-rep speech
+        if (snap.state == SetState.REP && pendingRepForBetweenRepCue != null) {
+            flushSuppressedPendingPauseCueIfAny(smoothed.timestampMs, "next_rep_started_before_pause")
+        }
+
+        // Track newly completed reps
+        if (snap.completedReps.size > processedCompletedRepCount) {
+            for (idx in processedCompletedRepCount until snap.completedReps.size) {
+                val completedRep = snap.completedReps[idx]
+                handleNewlyCompletedRep(completedRep, utterances)
+            }
+            processedCompletedRepCount = snap.completedReps.size
+        }
+
+        // Deliver pending between-rep cue once pause is detected (SEG-5, CUE-4)
+        val pending = pendingRepForBetweenRepCue
+        if (pending != null && snap.state == SetState.PAUSE && snap.isPausedBetweenReps) {
+            pendingRepForBetweenRepCue = null
+            val (rep, repEval) = pending
+            if (sideViewChecksDisabled) {
+                extraCueLogs += CueLogEntry(
+                    timestampMs = smoothed.timestampMs,
+                    faultIdOrEvent = repEval.faults.firstOrNull()?.faultId ?: "REP_${rep.repNumber}",
+                    text = "",
+                    triggerValues = "rep=${rep.repNumber}",
+                    delivered = false,
+                    suppressedReason = "side_view_framing_degraded"
+                )
+            } else {
+                val landmarksValid = repEval.notEvaluated.isEmpty()
+                val decision = cueArbiter.onRepCompleted(
+                    timestampMs = smoothed.timestampMs,
+                    repEval = repEval,
+                    inDetectedPause = true,
+                    framingGreen = framing.fullBodyVisible && framing.sideViewDetected,
+                    poseFps = currentPoseFps,
+                    landmarksValid = landmarksValid
+                )
+                if (decision.lowConfidenceFlag) {
+                    lowConfidence = true
+                }
+                if (decision.repCardCueText != null) {
+                    updateRepCardCueText(rep.repNumber, decision.repCardCueText)
+                    lastDisplayedCueText = decision.repCardCueText
+                }
+                if (decision.shouldSpeak && decision.textToSpeak != null) {
+                    utterances += LiveSpokenUtterance(
+                        text = decision.textToSpeak,
+                        eventOrFaultId = decision.logEntry?.faultIdOrEvent ?: "BETWEEN_REP",
+                        frameTimestampMs = smoothed.timestampMs
+                    )
+                }
+            }
+        }
+
+        // Live Setup checks (DL-1..5, OP-4/6, BP-2/6) & OVL-8 Corrected-Pose Ghost
+        if (snap.state == SetState.SETUP) {
+            liveSetupWindow.addLast(smoothed)
+            while (liveSetupWindow.size > 15) {
+                liveSetupWindow.removeFirst()
+            }
+            if (liveSetupWindow.size >= 5 && (smoothed.timestampMs - lastSetupEvalTimestampMs) >= 150L) {
+                lastSetupEvalTimestampMs = smoothed.timestampMs
+                if (!sideViewChecksDisabled) {
+                    val (setupFaults, setupNotEval) = RulesEngine.evaluateSetupWindow(
+                        setupFrames = liveSetupWindow.toList(),
+                        liftType = liftType,
+                        nearSide = nearSide,
+                        scalePxPerCm = scalePxPerCm,
+                        profileHeightCm = profileHeightCm,
+                        baseline = baseline,
+                        thresholds = thresholds
+                    )
+                    val primarySetupFault = setupFaults
+                        .sortedWith(
+                            compareByDescending<DetectedFault> { it.severity }
+                                .thenBy { CueLibrary.entryFor(it.faultId)?.priorityRank ?: 999 }
+                        )
+                        .firstOrNull()
+                    if (primarySetupFault != null) {
+                        activeGhost = CorrectedPoseGhostCalculator.compute(
+                            faultId = primarySetupFault.faultId,
+                            frame = smoothed,
+                            nearSide = nearSide,
+                            scalePxPerCm = scalePxPerCm,
+                            profileHeightCm = profileHeightCm,
+                            baseline = baseline,
+                            thresholds = thresholds
+                        )
+                    }
+                    val setupDecision = cueArbiter.onSetupEvaluated(
+                        timestampMs = smoothed.timestampMs,
+                        setupFaults = setupFaults,
+                        framingGreen = framing.fullBodyVisible && framing.sideViewDetected,
+                        poseFps = currentPoseFps,
+                        landmarksValid = setupNotEval.isEmpty()
+                    )
+                    if (setupDecision.lowConfidenceFlag) {
+                        lowConfidence = true
+                    }
+                    if (setupDecision.repCardCueText != null) {
+                        lastDisplayedCueText = setupDecision.repCardCueText
+                    }
+                    if (setupDecision.shouldSpeak && setupDecision.textToSpeak != null) {
+                        utterances += LiveSpokenUtterance(
+                            text = setupDecision.textToSpeak,
+                            eventOrFaultId = setupDecision.logEntry?.faultIdOrEvent ?: "SETUP",
+                            frameTimestampMs = smoothed.timestampMs
+                        )
+                    }
+                }
+            }
+        } else {
+            liveSetupWindow.clear()
+        }
+
+        // Mode B Eccentric live checks (CUE-1: ONLY during ECCENTRIC; NEVER during CONCENTRIC)
+        if (snap.state == SetState.REP && snap.subPhase == RepPhase.ECCENTRIC) {
+            currentEccentricFrames += smoothed
+            if (!eccentricCueEvaluatedForCurrentRep && currentEccentricFrames.size >= 8 && !sideViewChecksDisabled) {
+                val eccFaults = detectLiveEccentricFaults(currentEccentricFrames)
+                if (eccFaults.isNotEmpty()) {
+                    eccentricCueEvaluatedForCurrentRep = true
+                    val eccDecision = cueArbiter.onEccentricFaultDetected(
+                        timestampMs = smoothed.timestampMs,
+                        eccentricFaults = eccFaults,
+                        framingGreen = framing.fullBodyVisible && framing.sideViewDetected,
+                        poseFps = currentPoseFps,
+                        landmarksValid = true
+                    )
+                    if (eccDecision.lowConfidenceFlag) lowConfidence = true
+                    if (eccDecision.shouldSpeak && eccDecision.textToSpeak != null) {
+                        lastDisplayedCueText = eccDecision.textToSpeak
+                        utterances += LiveSpokenUtterance(
+                            text = eccDecision.textToSpeak,
+                            eventOrFaultId = eccDecision.logEntry?.faultIdOrEvent ?: "ECCENTRIC",
+                            frameTimestampMs = smoothed.timestampMs
+                        )
+                    }
+                }
+            }
+        } else if (snap.state != SetState.REP) {
+            currentEccentricFrames.clear()
+            eccentricCueEvaluatedForCurrentRep = false
+        }
+
+        if (currentPoseFps < thresholds.minPoseFpsForCue) {
+            lowConfidence = true
+        }
+
+        var shouldStopRec = false
+        if (!recordingStoppedEmitted && recordingStartedEmitted && snap.state == SetState.SET_END) {
+            recordingStoppedEmitted = true
+            shouldStopRec = true
+            flushSuppressedPendingPauseCueIfAny(smoothed.timestampMs, "set_ended_before_pause")
+            emitMissedRepEndNoteIfAny(smoothed.timestampMs)
+        }
+
+        return LiveFrameOutcome(
+            rawFrame = rawFrame,
+            smoothedFrame = smoothed,
+            framingStatus = framing,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            stateSnapshot = snap,
+            manualCountdownRemainingSec = countdownRemainingSec,
+            shouldStartRecording = shouldStartRec,
+            shouldStopRecording = shouldStopRec,
+            utterancesToSpeak = utterances,
+            lastDisplayedCueText = lastDisplayedCueText,
+            lowConfidenceActive = lowConfidence,
+            sideViewChecksDisabled = sideViewChecksDisabled,
+            setupGhostSpec = activeGhost,
+            latestRepCards = repCards.toList(),
+            poseFps = currentPoseFps
+        )
+    }
+
+    fun buildCompletedSetSummary(): LiveCompletedSetSummary {
+        val snap = stateMachine.snapshot()
+        val fullSetEval = RulesEngine.evaluateSet(
+            reps = snap.completedReps,
+            liftType = liftType,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            profileHeightCm = profileHeightCm,
+            baseline = baseline,
+            squatDepthMode = squatDepthMode,
+            thresholds = thresholds
+        )
+        val mergedLogs = (extraCueLogs + cueArbiter.getCueLog()).sortedBy { it.timestampMs }
+        return LiveCompletedSetSummary(
+            liftType = liftType,
+            variant = variant,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            profileHeightCm = profileHeightCm,
+            framingDegradedNote = framingDegradedNote,
+            sideViewChecksDisabled = sideViewChecksDisabled,
+            recordedFrames = recordedFrames.toList(),
+            stateSnapshot = snap,
+            ruleEvaluation = fullSetEval,
+            cueLogs = mergedLogs,
+            repCards = repCards.toList()
+        )
+    }
+
+    private fun armFromManualTrigger(timestampMs: Long, framing: FramingStatus? = null) {
+        val effectiveFraming = framing ?: recordedFrames.lastOrNull()?.framingStatus
+        if (effectiveFraming != null) {
+            applyFramingGateAtSetStart(effectiveFraming)
+        }
+        stateMachine.manualArm(timestampMs)
+    }
+
+    private fun applyFramingGateAtSetStart(framing: FramingStatus) {
+        if (!framing.sideViewDetected || !framing.fullBodyVisible) {
+            sideViewChecksDisabled = true
+            framingDegradedNote = if (!framing.sideViewDetected) {
+                "Camera angle deviated from true side view (~45°/oblique); side-view-dependent live cues were disabled for this set."
+            } else {
+                "Full body was not continuously within frame margin at set start; live cues were disabled."
+            }
+        }
+    }
+
+    private fun handleNewlyCompletedRep(
+        rep: SegmentedRep,
+        utterances: MutableList<LiveSpokenUtterance>
+    ) {
+        val repEval = RulesEngine.evaluateRep(
+            rep = rep,
+            liftType = liftType,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            profileHeightCm = profileHeightCm,
+            baseline = baseline,
+            squatDepthMode = squatDepthMode,
+            thresholds = thresholds
+        )
+        repEvaluations += repEval
+
+        val fallbackCardCue = if (rep.isFailedRep || !rep.counted) {
+            CueLibrary.MISSED_REP_END_SET_NOTE
+        } else {
+            repEval.faults
+                .sortedByDescending { it.severity }
+                .firstNotNullOfOrNull { CueLibrary.entryFor(it.faultId)?.betweenRepCue ?: CueLibrary.entryFor(it.faultId)?.liveCue }
+        }
+
+        repCards += LiveRepSummaryCard(
+            repNumber = rep.repNumber,
+            counted = rep.counted,
+            isFailedRep = rep.isFailedRep,
+            romCm = rep.romCm,
+            meanConcentricVelocityMpS = rep.meanConcentricVelocityMpS,
+            peakConcentricVelocityMpS = rep.peakConcentricVelocityMpS,
+            eccentricDurationSec = rep.eccentricDurationSec,
+            concentricDurationSec = rep.concentricDurationSec,
+            faultIds = repEval.faults.map { it.faultId },
+            cueText = fallbackCardCue
+        )
+
+        if (rep.isFailedRep || !rep.counted) {
+            // SEG-7 & CUE-11: Failed rep logs silently; never speaks mid-set
+            cueArbiter.onRepCompleted(
+                timestampMs = rep.phaseTimestamps.repEndMs,
+                repEval = repEval,
+                inDetectedPause = false,
+                framingGreen = true,
+                poseFps = 30.0,
+                landmarksValid = true
+            )
+            return
+        }
+
+        // SEG-6: Count reps aloud only if setting is enabled (default off) and not MODE_C
+        if (countRepsAloud && cueTimingMode != CueTimingMode.MODE_C) {
+            utterances += LiveSpokenUtterance(
+                text = rep.repNumber.toString(),
+                eventOrFaultId = "REP_COUNT",
+                frameTimestampMs = rep.phaseTimestamps.repEndMs
+            )
+        }
+
+        // Hold for CUE-4 between-rep pause detection (SEG-5: bar speed < 2 cm/s for >= 0.6 s)
+        pendingRepForBetweenRepCue = rep to repEval
+    }
+
+    private fun flushSuppressedPendingPauseCueIfAny(timestampMs: Long, reason: String) {
+        val pending = pendingRepForBetweenRepCue ?: return
+        pendingRepForBetweenRepCue = null
+        val (rep, repEval) = pending
+        val topFault = repEval.faults.maxByOrNull { it.severity }
+        val cueText = topFault?.let { CueLibrary.entryFor(it.faultId)?.betweenRepCue } ?: ""
+        extraCueLogs += CueLogEntry(
+            timestampMs = timestampMs,
+            faultIdOrEvent = topFault?.faultId ?: "REP_${rep.repNumber}",
+            text = cueText,
+            triggerValues = "rep=${rep.repNumber}",
+            delivered = false,
+            suppressedReason = reason
+        )
+    }
+
+    private fun emitMissedRepEndNoteIfAny(timestampMs: Long) {
+        val missedCount = stateMachine.snapshot().failedRepCount
+        if (missedCount > 0) {
+            lastDisplayedCueText = CueLibrary.MISSED_REP_END_SET_NOTE
+            extraCueLogs += CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = "MISSED_REP_SUMMARY",
+                text = CueLibrary.MISSED_REP_END_SET_NOTE,
+                triggerValues = "failed_reps=$missedCount",
+                delivered = false,
+                suppressedReason = "set_end_summary_only"
+            )
+        }
+    }
+
+    private fun updateRepCardCueText(repNumber: Int, cueText: String) {
+        val idx = repCards.indexOfFirst { it.repNumber == repNumber && it.counted }
+        if (idx >= 0) {
+            repCards[idx] = repCards[idx].copy(cueText = cueText)
+        }
+    }
+
+    private fun detectLiveEccentricFaults(eccFrames: List<PoseFrame>): List<DetectedFault> {
+        val faults = mutableListOf<DetectedFault>()
+        if (liftType == LiftType.BACK_SQUAT && eccFrames.size >= 4) {
+            val heelIdx = SideLandmarkIndices.heel(nearSide)
+            val toeIdx = SideLandmarkIndices.footIndex(nearSide)
+            val firstF = eccFrames.first()
+            val curF = eccFrames.last()
+            val h0 = firstF.imageLandmark(heelIdx)
+            val t0 = firstF.imageLandmark(toeIdx)
+            val h1 = curF.imageLandmark(heelIdx)
+            val t1 = curF.imageLandmark(toeIdx)
+            if (minOf(h0.visibility, t0.visibility, h1.visibility, t1.visibility) >= thresholds.minLandmarkVisibility) {
+                val baseDiffPx = (t0.y - h0.y) * firstF.frameHeightPx
+                val curDiffPx = (t1.y - h1.y) * curF.frameHeightPx
+                val heelRiseCm = (curDiffPx - baseDiffPx) / scalePxPerCm
+                if (heelRiseCm > thresholds.sq4MaxHeelRiseCm) {
+                    faults += DetectedFault(
+                        faultId = "SQ-4",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.ECCENTRIC,
+                        startFrameIndex = firstF.frameIndex,
+                        endFrameIndex = curF.frameIndex,
+                        startTimestampMs = firstF.timestampMs,
+                        endTimestampMs = curF.timestampMs,
+                        measuredValue = heelRiseCm,
+                        thresholdUsed = thresholds.sq4MaxHeelRiseCm
+                    )
+                }
+            }
+        }
+        return faults
+    }
+
+    companion object {
+        fun defaultVariant(liftType: LiftType): LiftVariant = when (liftType) {
+            LiftType.DEADLIFT -> LiftVariant.CONVENTIONAL
+            LiftType.BACK_SQUAT -> LiftVariant.HIGH_BAR
+            LiftType.BENCH_PRESS -> LiftVariant.FLAT_BENCH
+            LiftType.OVERHEAD_PRESS -> LiftVariant.STRICT_PRESS
+        }
+    }
+}

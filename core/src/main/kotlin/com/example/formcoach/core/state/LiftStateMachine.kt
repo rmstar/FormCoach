@@ -97,13 +97,27 @@ data class StateMachineSnapshot(
  */
 class LiftStateMachine(
     val liftType: LiftType,
-    val nearSide: BodySide = BodySide.LEFT,
-    val scalePxPerCm: Double = 3.5,
+    nearSide: BodySide = BodySide.LEFT,
+    scalePxPerCm: Double = 3.5,
     val profileHeightCm: Double = 175.0,
     calibratedRomCm: Double? = null,
     val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     val requireGreenFramingToArm: Boolean = false
 ) {
+    var nearSide: BodySide = nearSide
+        private set
+
+    var scalePxPerCm: Double = scalePxPerCm
+        private set
+
+    fun updateCalibrationWhileFraming(newNearSide: BodySide, newScalePxPerCm: Double) {
+        if (currentState == SetState.IDLE || currentState == SetState.FRAMING || currentState == SetState.ARMED) {
+            nearSide = newNearSide
+            if (newScalePxPerCm > 0.2) {
+                scalePxPerCm = newScalePxPerCm
+            }
+        }
+    }
     var currentState: SetState = SetState.FRAMING
         private set
 
@@ -151,6 +165,7 @@ class LiftStateMachine(
     private var dynamicBaselineRomCm: Double? = calibratedRomCm
     private var setStartTimestampMs: Long? = null
     private var consecutiveDropoutFrames: Int = 0
+    private var consecutiveWalkAwayFrames: Int = 0
     var multiPersonDetected: Boolean = false
         private set
 
@@ -254,7 +269,7 @@ class LiftStateMachine(
         barVelCmPerS: Double
     ) {
         val framing = FramingEvaluator.evaluate(frame, liftType, nearSide, thresholds)
-        val framingAllowed = if (requireGreenFramingToArm) {
+        val framingAllowed = if (requireGreenFramingToArm && currentState != SetState.ARMED) {
             framing.overallState == FramingOverallState.GREEN
         } else {
             // REC-2: Only frames that pass FRM-1 (full body visible) may contribute to SETUP detection
@@ -689,6 +704,24 @@ class LiftStateMachine(
     private fun checkAutoSetEndFromIdle(frame: PoseFrame, barVelCmPerS: Double) {
         val lastEnd = lastRepEndTimestampMs ?: return
         val idleSec = (frame.timestampMs - lastEnd) / 1000.0
+
+        // Smart walk-away detection: if the lifter has completed >=1 rep and steps out of full-body view
+        // (e.g., walking away from the bar or walking toward the phone) for ~2 seconds, finish the set cleanly.
+        if (completedReps.isNotEmpty()) {
+            val framing = FramingEvaluator.evaluate(frame, liftType, nearSide, thresholds)
+            if (!framing.fullBodyVisible && !isLiftStartPosture(frame)) {
+                consecutiveWalkAwayFrames += 1
+                if (consecutiveWalkAwayFrames >= 30 && idleSec >= 2.0) {
+                    finalizeTrailingPause(lastEnd)
+                    currentState = SetState.SET_END
+                    currentSubPhase = RepPhase.NONE
+                    return
+                }
+            } else {
+                consecutiveWalkAwayFrames = 0
+            }
+        }
+
         if (idleSec >= thresholds.autoEndIdleSec) {
             val notInSetup = !isLiftStartPosture(frame)
             val barStatic = abs(barVelCmPerS) <= thresholds.autoArmStaticVelocityCmPerS * 1.5

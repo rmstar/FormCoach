@@ -15,12 +15,14 @@ build/
 .cxx
 local.properties
 
-# OSS-2: Keep real recordings, videos, phase stills, and evaluation bundles out of the repository
+# OSS-2: Keep real recordings, videos, phase stills, evaluation bundles, and downloaded .task model binaries out of git
 *.mp4
 *.mov
 *.mkv
 *.webm
 *.avi
 *.m4v
+*.task
+app/src/main/assets/*.task
 *evaluation_bundle*
 !**/synthetic_fixtures/**

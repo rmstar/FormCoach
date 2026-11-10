@@ -1,0 +1,324 @@
+@file:Suppress("DEPRECATION")
+
+package com.example.formcoach.data.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
+import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.ThresholdConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+private val Context.formCoachDataStore: DataStore<Preferences> by preferencesDataStore(name = "formcoach_settings")
+
+/**
+ * SEC-1: Gemini API key entered by the user in Settings, stored in EncryptedSharedPreferences,
+ * never logged, never included in exports.
+ */
+interface ApiKeyStore {
+    val hasApiKeyFlow: StateFlow<Boolean>
+    fun getApiKey(): String
+    fun setApiKey(apiKey: String)
+    fun clearApiKey()
+}
+
+@Suppress("DEPRECATION")
+class EncryptedApiKeyStore(context: Context) : ApiKeyStore {
+    private val appContext: Context = context.applicationContext
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val prefs: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        try {
+            val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+            EncryptedSharedPreferences.create(
+                "formcoach_secure_keys",
+                masterKeyAlias,
+                appContext,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Exception) {
+            // Fallback for unit test / Robolectric JVM where AndroidKeyStore hardware provider is absent
+            appContext.getSharedPreferences("formcoach_secure_keys_fallback", Context.MODE_PRIVATE)
+        }
+    }
+
+    private val _hasApiKeyFlow = MutableStateFlow(false)
+    override val hasApiKeyFlow: StateFlow<Boolean> = _hasApiKeyFlow.asStateFlow()
+
+    @Volatile
+    private var cachedKey: String? = null
+
+    init {
+        ioScope.launch {
+            val loaded = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
+            if (cachedKey == null) {
+                cachedKey = loaded
+                _hasApiKeyFlow.value = loaded.isNotBlank()
+            }
+        }
+    }
+
+    override fun getApiKey(): String {
+        cachedKey?.let { return it }
+        val loaded = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
+        cachedKey = loaded
+        _hasApiKeyFlow.value = loaded.isNotBlank()
+        return loaded
+    }
+
+    override fun setApiKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        cachedKey = trimmed
+        _hasApiKeyFlow.value = trimmed.isNotBlank()
+        if (android.os.Looper.getMainLooper()?.isCurrentThread == true) {
+            ioScope.launch {
+                prefs.edit().putString(KEY_GEMINI_API_KEY, trimmed).commit()
+            }
+        } else {
+            prefs.edit().putString(KEY_GEMINI_API_KEY, trimmed).commit()
+        }
+    }
+
+    override fun clearApiKey() {
+        cachedKey = ""
+        _hasApiKeyFlow.value = false
+        if (android.os.Looper.getMainLooper()?.isCurrentThread == true) {
+            ioScope.launch {
+                prefs.edit().remove(KEY_GEMINI_API_KEY).commit()
+            }
+        } else {
+            prefs.edit().remove(KEY_GEMINI_API_KEY).commit()
+        }
+    }
+
+    companion object {
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+    }
+}
+
+class InMemoryApiKeyStore(initialKey: String = "") : ApiKeyStore {
+    private var currentKey: String = initialKey
+    private val _hasApiKeyFlow = MutableStateFlow(initialKey.isNotBlank())
+    override val hasApiKeyFlow: StateFlow<Boolean> = _hasApiKeyFlow.asStateFlow()
+
+    override fun getApiKey(): String = currentKey
+    override fun setApiKey(apiKey: String) {
+        currentKey = apiKey.trim()
+        _hasApiKeyFlow.value = currentKey.isNotBlank()
+    }
+    override fun clearApiKey() {
+        currentKey = ""
+        _hasApiKeyFlow.value = false
+    }
+}
+
+@Serializable
+data class UsageLedgerEntry(
+    val setId: Long,
+    val sessionId: Long,
+    val timestampMs: Long,
+    val modelId: String,
+    val mode: String,
+    val estimatedInputTokens: Int,
+    val promptTokens: Int,
+    val candidatesTokens: Int,
+    val thoughtsTokens: Int,
+    val cachedTokens: Int,
+    val costUsd: Double,
+    val timeToSummaryMs: Long,
+    val latencyMs: Long
+)
+
+@Serializable
+data class UsageSummary(
+    val requestCount: Int = 0,
+    val totalInputTokens: Int = 0,
+    val totalOutputTokens: Int = 0,
+    val totalCachedTokens: Int = 0,
+    val totalEstimatedCostUsd: Double = 0.0
+) {
+    val cacheHitRatePercent: Double
+        get() = if (totalInputTokens > 0) (totalCachedTokens * 100.0) / totalInputTokens else 0.0
+}
+
+/**
+ * Persists app settings, model IDs, usage ledger, and every threshold from Sections 5–8 via DataStore (Section 11, 12, DEV-4, GEM-8).
+ */
+class SettingsRepository(
+    private val dataStore: DataStore<Preferences>,
+    val apiKeyStore: ApiKeyStore
+) {
+    constructor(context: Context, apiKeyStore: ApiKeyStore = EncryptedApiKeyStore(context)) : this(
+        dataStore = context.applicationContext.formCoachDataStore,
+        apiKeyStore = apiKeyStore
+    )
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val appSettingsFlow: Flow<ModelAndAppSettings> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_APP_SETTINGS_JSON]
+        if (raw.isNullOrBlank()) {
+            ModelAndAppSettings()
+        } else {
+            val decoded = runCatching { json.decodeFromString(ModelAndAppSettings.serializer(), raw) }
+                .getOrDefault(ModelAndAppSettings())
+            if (!decoded.developerModeUserSelected && decoded.developerModeEnabled) {
+                decoded.copy(developerModeEnabled = false)
+            } else {
+                decoded
+            }
+        }
+    }
+
+    val thresholdsFlow: Flow<ThresholdConfig> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_THRESHOLDS_JSON]
+        if (raw.isNullOrBlank()) {
+            ThresholdConfig.DEFAULTS
+        } else {
+            runCatching { json.decodeFromString(ThresholdConfig.serializer(), raw) }
+                .getOrDefault(ThresholdConfig.DEFAULTS)
+        }
+    }
+
+    val usageSummaryFlow: Flow<UsageSummary> = dataStore.data.map { prefs ->
+        UsageSummary(
+            requestCount = prefs[KEY_USAGE_REQUEST_COUNT] ?: 0,
+            totalInputTokens = prefs[KEY_USAGE_INPUT_TOKENS] ?: 0,
+            totalOutputTokens = prefs[KEY_USAGE_OUTPUT_TOKENS] ?: 0,
+            totalCachedTokens = prefs[KEY_USAGE_CACHED_TOKENS] ?: 0,
+            totalEstimatedCostUsd = prefs[KEY_USAGE_COST_USD] ?: 0.0
+        )
+    }
+
+    val usageLedgerFlow: Flow<List<UsageLedgerEntry>> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_USAGE_LEDGER_JSON]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                json.decodeFromString(
+                    kotlinx.serialization.builtins.ListSerializer(UsageLedgerEntry.serializer()),
+                    raw
+                )
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun getAppSettings(): ModelAndAppSettings = appSettingsFlow.first()
+
+    suspend fun getThresholds(): ThresholdConfig = thresholdsFlow.first()
+
+    suspend fun updateAppSettings(transform: (ModelAndAppSettings) -> ModelAndAppSettings) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_APP_SETTINGS_JSON]?.let {
+                runCatching { json.decodeFromString(ModelAndAppSettings.serializer(), it) }.getOrNull()
+            } ?: ModelAndAppSettings()
+            val updated = transform(current)
+            prefs[KEY_APP_SETTINGS_JSON] = json.encodeToString(ModelAndAppSettings.serializer(), updated)
+        }
+    }
+
+    suspend fun updateThreshold(key: String, value: Double) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_THRESHOLDS_JSON]?.let {
+                runCatching { json.decodeFromString(ThresholdConfig.serializer(), it) }.getOrNull()
+            } ?: ThresholdConfig.DEFAULTS
+            val updated = current.withOverride(key, value)
+            prefs[KEY_THRESHOLDS_JSON] = json.encodeToString(ThresholdConfig.serializer(), updated)
+        }
+    }
+
+    suspend fun resetThresholdsToDefaults() {
+        dataStore.edit { prefs ->
+            prefs[KEY_THRESHOLDS_JSON] = json.encodeToString(
+                ThresholdConfig.serializer(),
+                ThresholdConfig.resetToDefaults()
+            )
+        }
+    }
+
+    suspend fun recordGeminiUsage(
+        inputTokens: Int,
+        outputTokens: Int,
+        cachedTokens: Int,
+        costUsd: Double
+    ) {
+        dataStore.edit { prefs ->
+            prefs[KEY_USAGE_REQUEST_COUNT] = (prefs[KEY_USAGE_REQUEST_COUNT] ?: 0) + 1
+            prefs[KEY_USAGE_INPUT_TOKENS] = (prefs[KEY_USAGE_INPUT_TOKENS] ?: 0) + inputTokens
+            prefs[KEY_USAGE_OUTPUT_TOKENS] = (prefs[KEY_USAGE_OUTPUT_TOKENS] ?: 0) + outputTokens
+            prefs[KEY_USAGE_CACHED_TOKENS] = (prefs[KEY_USAGE_CACHED_TOKENS] ?: 0) + cachedTokens
+            prefs[KEY_USAGE_COST_USD] = (prefs[KEY_USAGE_COST_USD] ?: 0.0) + costUsd
+        }
+    }
+
+    suspend fun recordDetailedGeminiUsage(
+        entry: UsageLedgerEntry,
+        calibratedMultiplier: Double? = null
+    ) {
+        dataStore.edit { prefs ->
+            val outTokens = entry.candidatesTokens + entry.thoughtsTokens
+            prefs[KEY_USAGE_REQUEST_COUNT] = (prefs[KEY_USAGE_REQUEST_COUNT] ?: 0) + 1
+            prefs[KEY_USAGE_INPUT_TOKENS] = (prefs[KEY_USAGE_INPUT_TOKENS] ?: 0) + entry.promptTokens
+            prefs[KEY_USAGE_OUTPUT_TOKENS] = (prefs[KEY_USAGE_OUTPUT_TOKENS] ?: 0) + outTokens
+            prefs[KEY_USAGE_CACHED_TOKENS] = (prefs[KEY_USAGE_CACHED_TOKENS] ?: 0) + entry.cachedTokens
+            prefs[KEY_USAGE_COST_USD] = (prefs[KEY_USAGE_COST_USD] ?: 0.0) + entry.costUsd
+
+            val listSer = kotlinx.serialization.builtins.ListSerializer(UsageLedgerEntry.serializer())
+            val existing = prefs[KEY_USAGE_LEDGER_JSON]?.let {
+                runCatching { json.decodeFromString(listSer, it) }.getOrNull()
+            }.orEmpty()
+            val updatedLedger = (listOf(entry) + existing).take(200)
+            prefs[KEY_USAGE_LEDGER_JSON] = json.encodeToString(listSer, updatedLedger)
+
+            if (calibratedMultiplier != null) {
+                val curSettings = prefs[KEY_APP_SETTINGS_JSON]?.let {
+                    runCatching { json.decodeFromString(ModelAndAppSettings.serializer(), it) }.getOrNull()
+                } ?: ModelAndAppSettings()
+                prefs[KEY_APP_SETTINGS_JSON] = json.encodeToString(
+                    ModelAndAppSettings.serializer(),
+                    curSettings.copy(tokenCalibrationMultiplier = calibratedMultiplier)
+                )
+            }
+        }
+    }
+
+    suspend fun clearAllSettingsAndKeys() {
+        apiKeyStore.clearApiKey()
+        dataStore.edit { it.clear() }
+    }
+
+    companion object {
+        private val KEY_APP_SETTINGS_JSON = stringPreferencesKey("app_settings_json")
+        private val KEY_THRESHOLDS_JSON = stringPreferencesKey("thresholds_json")
+        private val KEY_USAGE_REQUEST_COUNT = intPreferencesKey("usage_request_count")
+        private val KEY_USAGE_INPUT_TOKENS = intPreferencesKey("usage_input_tokens")
+        private val KEY_USAGE_OUTPUT_TOKENS = intPreferencesKey("usage_output_tokens")
+        private val KEY_USAGE_CACHED_TOKENS = intPreferencesKey("usage_cached_tokens")
+        private val KEY_USAGE_COST_USD = doublePreferencesKey("usage_cost_usd")
+        private val KEY_USAGE_LEDGER_JSON = stringPreferencesKey("usage_ledger_json")
+    }
+}

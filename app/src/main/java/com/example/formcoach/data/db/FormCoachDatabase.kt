@@ -1,0 +1,121 @@
+package com.example.formcoach.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+@Database(
+    entities = [
+        LifterProfileEntity::class,
+        BaselineEntity::class,
+        SessionEntity::class,
+        SetEntity::class,
+        RepEntity::class,
+        FaultEntity::class,
+        CueLogEntity::class,
+        CoachReportEntity::class,
+        SnippetEntity::class,
+        FeedbackEntity::class,
+        GroundTruthRepLabelEntity::class,
+        SetEvalRatingEntity::class
+    ],
+    version = 2,
+    exportSchema = false
+)
+abstract class FormCoachDatabase : RoomDatabase() {
+    abstract fun dao(): FormCoachDao
+
+    suspend fun clearAllUserTables() {
+        val d = dao()
+        d.deleteAllEvalRatings()
+        d.deleteAllGroundTruthLabels()
+        d.deleteAllFeedback()
+        d.deleteAllBaselines()
+        d.deleteAllSessions()
+        d.deleteAllProfiles()
+    }
+
+    companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sets ADD COLUMN proxy_video_uri TEXT")
+                db.execSQL("ALTER TABLE sets ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sets_status ON sets(status)")
+
+                db.execSQL("ALTER TABLE coach_reports ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE coach_reports ADD COLUMN candidates_tokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE coach_reports ADD COLUMN thoughts_tokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE coach_reports ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE coach_reports ADD COLUMN actual_cost_usd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE coach_reports ADD COLUMN schema_failed_raw_output TEXT")
+
+                db.execSQL("ALTER TABLE feedback ADD COLUMN report_id INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE feedback ADD COLUMN issue_index INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE feedback ADD COLUMN issue_fault_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_feedback_report_id_issue_index ON feedback(report_id, issue_index)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ground_truth_rep_labels` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `set_id` INTEGER NOT NULL,
+                        `rep_number` INTEGER NOT NULL,
+                        `fault_ids_json` TEXT NOT NULL,
+                        `max_severity` INTEGER NOT NULL,
+                        `primary_fault_clip_sec` REAL,
+                        `is_deliberate_fault` INTEGER NOT NULL,
+                        `free_text_note` TEXT NOT NULL,
+                        `labeled_blind` INTEGER NOT NULL,
+                        `updated_at` INTEGER NOT NULL,
+                        FOREIGN KEY(`set_id`) REFERENCES `sets`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ground_truth_rep_labels_set_id_rep_number` ON `ground_truth_rep_labels` (`set_id`, `rep_number`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `set_eval_ratings` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `set_id` INTEGER NOT NULL,
+                        `report_id` INTEGER NOT NULL,
+                        `variant_tag` TEXT NOT NULL,
+                        `issue_ratings_json` TEXT NOT NULL,
+                        `actionability_score` INTEGER NOT NULL,
+                        `created_at` INTEGER NOT NULL,
+                        FOREIGN KEY(`set_id`) REFERENCES `sets`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_set_eval_ratings_set_id` ON `set_eval_ratings` (`set_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_set_eval_ratings_report_id` ON `set_eval_ratings` (`report_id`)")
+            }
+        }
+
+        @Volatile
+        private var instance: FormCoachDatabase? = null
+
+        fun getInstance(context: Context): FormCoachDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    FormCoachDatabase::class.java,
+                    "formcoach.db"
+                ).addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { instance = it }
+            }
+        }
+
+        fun createInMemory(context: Context): FormCoachDatabase {
+            return Room.inMemoryDatabaseBuilder(
+                context.applicationContext,
+                FormCoachDatabase::class.java
+            ).allowMainThreadQueries().build()
+        }
+    }
+}
