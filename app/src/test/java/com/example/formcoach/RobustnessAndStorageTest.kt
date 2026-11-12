@@ -494,4 +494,110 @@ class RobustnessAndStorageTest {
         }
         helper.close()
     }
+
+    @Test
+    fun `reconcileAndRepairRealWorkoutHistory removes phantom synthetic OHP row and repairs 0-rep 5-rep deadlift set`() = runBlocking {
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "repair_settings.preferences_pb") }
+        )
+        val settingsRepo = SettingsRepository(dataStore, InMemoryApiKeyStore())
+        val controller = FormCoachController(
+            context = context,
+            database = database,
+            settingsRepository = settingsRepo,
+            geminiClient = FakeGeminiClient(),
+            preferLiveCameraByDefault = false,
+            clock = FakeClock(1_794_373_849_951L),
+            scope = controllerScope
+        )
+
+        // 1. Seed a phantom synthetic Overhead Press row (24-byte synthetic MP4)
+        val ohpSpec = com.example.formcoach.core.dev.SyntheticSetSpec(
+            liftType = com.example.formcoach.core.config.LiftType.OVERHEAD_PRESS,
+            repCount = 3
+        )
+        controller.executeSetAnalysisFromSpec(ohpSpec)
+
+        // 2. Seed a real 5-rep Deadlift landmark file whose initial DB row was saved with 0 reps & inverted trim bounds
+        val dlSpec = com.example.formcoach.core.dev.SyntheticSetSpec(
+            liftType = com.example.formcoach.core.config.LiftType.DEADLIFT,
+            repCount = 5
+        )
+        val rawFrames = com.example.formcoach.core.dev.SyntheticLiftGenerator.generateRawFrames(dlSpec)
+        val glitchedFrames = listOf(rawFrames.first().copy(frameIndex = 0, timestampMs = 56_938L)) + rawFrames
+        val setsDir = File(context.filesDir, "sets").apply { mkdirs() }
+        val realTrimmedVideo = File(setsDir, "live_set_1794373623599_trimmed.mp4").apply {
+            writeBytes(ByteArray(8_192) { 0x42 })
+        }
+        val realLandmarkFile = File(setsDir, "live_set_1794373623599_landmarks.json")
+        val stream = com.example.formcoach.core.dev.LandmarkStreamFile(
+            liftType = com.example.formcoach.core.config.LiftType.DEADLIFT,
+            variant = com.example.formcoach.core.config.LiftVariant.CONVENTIONAL,
+            nearSide = com.example.formcoach.core.pose.BodySide.RIGHT,
+            scalePxPerCm = 3.93,
+            profileHeightCm = 180.0,
+            recordingFps = 30,
+            frames = glitchedFrames.map { pf ->
+                com.example.formcoach.core.dev.RecordedLandmarkFrame(
+                    rawFrame = pf,
+                    smoothedFrame = pf,
+                    framingStatus = com.example.formcoach.core.pose.FramingEvaluator.evaluate(
+                        pf,
+                        com.example.formcoach.core.config.LiftType.DEADLIFT
+                    )
+                )
+            }
+        )
+        realLandmarkFile.writeText(com.example.formcoach.core.dev.LandmarkStreamFile.toJsonString(stream))
+
+        val sessionId = database.dao().insertSession(
+            com.example.formcoach.data.db.SessionEntity(lifterId = 1L, startedAt = 1_794_373_849_951L, endedAt = 1_794_373_849_951L)
+        )
+        val brokenSetId = database.dao().insertSet(
+            com.example.formcoach.data.db.SetEntity(
+                sessionId = sessionId,
+                lift = "DEADLIFT",
+                variant = "CONVENTIONAL",
+                load = 100.0,
+                units = "kg",
+                targetReps = 5,
+                cueMode = "MODE_A",
+                cameraFacing = "REAR",
+                nearSide = "RIGHT",
+                framingStatus = "AMBER",
+                scalePxPerCm = 3.93,
+                videoUri = realTrimmedVideo.absolutePath,
+                landmarkFileUri = realLandmarkFile.absolutePath,
+                videoDurationMs = 35_736L,
+                trimmedStartMs = 56_938L,
+                trimmedEndMs = 35_736L,
+                recordingFps = 30,
+                poseFpsStatsJson = """{"mean_fps":30.0,"min_fps":27.0}""",
+                status = "analyzed",
+                createdAt = 1_794_373_849_951L
+            )
+        )
+
+        // Run maintenance reconciliation
+        controller.reconcileAndRepairRealWorkoutHistory()
+
+        val remainingSets = database.dao().getAllSets()
+        assertEquals("Synthetic OHP set must be removed leaving only the real Deadlift set", 1, remainingSets.size)
+        val repairedSet = remainingSets.single()
+        assertEquals(brokenSetId, repairedSet.id)
+        assertEquals("DEADLIFT", repairedSet.lift)
+        assertEquals("Recording timestamp from filename must be restored", 1_794_373_623_599L, repairedSet.createdAt)
+        assertTrue(
+            "Inverted trim bounds must be fixed",
+            repairedSet.trimmedStartMs < repairedSet.trimmedEndMs
+        )
+        val repairedReps = database.dao().getRepsForSet(brokenSetId)
+        assertEquals("All 5 deadlift reps must be recovered", 5, repairedReps.count { it.counted })
+
+        controllerScope.cancel()
+        dsScope.cancel()
+    }
 }

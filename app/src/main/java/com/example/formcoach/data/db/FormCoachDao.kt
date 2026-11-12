@@ -55,6 +55,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM sets ORDER BY created_at DESC")
     suspend fun getAllSets(): List<SetEntity>
 
+    @Query("DELETE FROM sets WHERE id = :setId")
+    suspend fun deleteSetById(setId: Long)
+
     @Query("SELECT * FROM sets WHERE status = 'queued' ORDER BY created_at ASC")
     suspend fun getQueuedSets(): List<SetEntity>
 
@@ -66,6 +69,12 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
     suspend fun getRepsForSet(setId: Long): List<RepEntity>
+
+    @Query("DELETE FROM reps WHERE set_id = :setId")
+    suspend fun deleteRepsForSet(setId: Long)
+
+    @Query("SELECT * FROM reps ORDER BY set_id DESC, `index` ASC")
+    fun observeAllReps(): Flow<List<RepEntity>>
 
     @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
     fun observeRepsForSet(setId: Long): Flow<List<RepEntity>>

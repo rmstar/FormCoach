@@ -200,5 +200,9 @@ class FormCoachEmulatorEndToEndTest {
 
         composeRule.onNodeWithTag("nav_history").performClick()
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        val firstSetId = composeRule.activity.controller.allSetsState.value.first().id
+        composeRule.onNodeWithTag("history_timestamp_$firstSetId", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("history_reps_$firstSetId", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_history_watch_video_$firstSetId").assertIsDisplayed()
     }
 }

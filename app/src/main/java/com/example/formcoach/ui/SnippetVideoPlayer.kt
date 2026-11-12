@@ -78,6 +78,9 @@ fun SnippetVideoPlayer(
     debugOverlayEnabled: Boolean,
     thresholds: ThresholdConfig,
     snippetStartRawMs: Long = 0L,
+    clipStartOffsetMs: Long? = null,
+    clipEndOffsetMs: Long? = null,
+    playerTestTag: String = "snippet_video_player",
     onPlaybackPositionRawMs: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -99,11 +102,28 @@ fun SnippetVideoPlayer(
         } else {
             runCatching {
                 ExoPlayer.Builder(context).build().apply {
-                    setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
                     repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    prepare()
                 }
             }.getOrNull()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, videoFile?.absolutePath, clipStartOffsetMs, clipEndOffsetMs) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        val vf = videoFile ?: return@LaunchedEffect
+        runCatching {
+            val builder = MediaItem.Builder().setUri(Uri.fromFile(vf))
+            if (clipStartOffsetMs != null && clipEndOffsetMs != null && clipEndOffsetMs > clipStartOffsetMs) {
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clipStartOffsetMs.coerceAtLeast(0L))
+                        .setEndPositionMs(clipEndOffsetMs)
+                        .build()
+                )
+            }
+            player.setMediaItem(builder.build())
+            player.prepare()
+            if (isPlaying) player.play()
         }
     }
 
@@ -122,16 +142,17 @@ fun SnippetVideoPlayer(
     }
 
     // Keep skeleton & form-guide overlay locked to ExoPlayer's exact video timestamp during real playback
-    LaunchedEffect(exoPlayer, isPlaying, snippetStartRawMs) {
+    LaunchedEffect(exoPlayer, isPlaying, snippetStartRawMs, clipStartOffsetMs) {
         if (exoPlayer != null && isPlaying && onPlaybackPositionRawMs != null) {
             while (isPlaying) {
-                onPlaybackPositionRawMs(snippetStartRawMs + exoPlayer.currentPosition.coerceAtLeast(0L))
+                val baseMs = snippetStartRawMs + (clipStartOffsetMs ?: 0L)
+                onPlaybackPositionRawMs(baseMs + exoPlayer.currentPosition.coerceAtLeast(0L))
                 delay(33L)
             }
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth().testTag("snippet_video_player")) {
+    Column(modifier = modifier.fillMaxWidth().testTag(playerTestTag)) {
         if (availableOverlaySpecs.isNotEmpty()) {
             FlowRow(
                 modifier = Modifier

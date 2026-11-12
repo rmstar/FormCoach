@@ -2,11 +2,14 @@ package com.example.formcoach.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,11 +71,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -145,14 +151,84 @@ import com.example.formcoach.ui.overlay.PlaybackOverlayControls
 import com.example.formcoach.ui.overlay.SkeletonOverlay
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+
+fun formatWorkoutTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    val fmt = SimpleDateFormat("EEE, MMM d • h:mm a", Locale.US)
+    return fmt.format(Date(epochMs))
+}
+
+@Composable
+private fun VideoFrameThumbnail(
+    videoFile: File?,
+    sampleAtMs: Long = 1000L,
+    modifier: Modifier = Modifier
+) {
+    val isRobolectric = remember { android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
+    var bitmap by remember(videoFile?.absolutePath, sampleAtMs) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(videoFile?.absolutePath, sampleAtMs) {
+        if (!isRobolectric && videoFile != null && videoFile.exists() && videoFile.length() > 1024L) {
+            bitmap = withContext(Dispatchers.IO) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(videoFile.absolutePath)
+                    retriever.getScaledFrameAtTime(
+                        sampleAtMs.coerceAtLeast(0L) * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        240,
+                        240
+                    ) ?: retriever.getFrameAtTime(sampleAtMs.coerceAtLeast(0L) * 1000L)
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+        }
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF0F172A))
+            .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Set video preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Surface(
+            color = Color(0xAA000000),
+            shape = CircleShape
+        ) {
+            Text(
+                text = "▶",
+                color = Color(0xFF00E676),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
 
 enum class AppScreen {
     FIRST_LAUNCH,
@@ -196,6 +272,8 @@ fun FormCoachApp(
     val usageLedger by controller.usageLedgerState.collectAsState()
     val inspectorSnapshot by controller.inspectorSnapshotState.collectAsState()
     val allSets by controller.allSetsState.collectAsState()
+    val allReps by controller.allRepsState.collectAsState()
+    val allReports by controller.allReportsState.collectAsState()
     val lifterProfile by controller.lifterProfileState.collectAsState()
     val setupState by controller.setupState.collectAsState()
     val reviewState by controller.reviewDetailState.collectAsState()
@@ -205,6 +283,30 @@ fun FormCoachApp(
     val hasApiKey by controller.settingsRepository.apiKeyStore.hasApiKeyFlow.collectAsState()
     val thermalState by controller.thermalStateFlow.collectAsState()
     val lastCueLatency by controller.lastCueLatencyFlow.collectAsState()
+    var initialReviewTab by rememberSaveable { mutableIntStateOf(0) }
+
+    val visibleHistorySets = remember(allSets, appSettings.developerModeEnabled, controller.preferLiveCameraByDefault) {
+        if (!controller.preferLiveCameraByDefault || appSettings.developerModeEnabled) {
+            allSets
+        } else {
+            allSets.filterNot { s ->
+                val f = s.videoUri?.let(::File)
+                f != null && f.name.startsWith("set_") && (!f.exists() || f.length() <= 128L)
+            }
+        }
+    }
+    val repCountsBySetId = remember(allReps) {
+        allReps.groupBy { it.setId }.mapValues { (_, reps) -> reps.count { it.counted } }
+    }
+    val summariesBySetId = remember(allReports) {
+        val map = mutableMapOf<Long, String>()
+        for (rep in allReports) {
+            if (rep.setId !in map && rep.summary.isNotBlank()) {
+                map[rep.setId] = rep.summary
+            }
+        }
+        map
+    }
 
     var savedScreenName by rememberSaveable {
         mutableStateOf(
@@ -284,7 +386,7 @@ fun FormCoachApp(
                     )
 
                     AppScreen.HOME -> HomeScreen(
-                        recentSetsCount = allSets.size,
+                        recentSetsCount = visibleHistorySets.size,
                         lifterProfile = lifterProfile,
                         developerModeEnabled = appSettings.developerModeEnabled,
                         onStartLift = { lift ->
@@ -296,6 +398,7 @@ fun FormCoachApp(
                             scope.launch {
                                 val spec = FormCoachController.defaultFixtureSpecForLift(lift)
                                 controller.executeSetAnalysisFromSpec(spec)
+                                initialReviewTab = 0
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             }
                         },
@@ -342,26 +445,41 @@ fun FormCoachApp(
                             }
                         },
                         onFinishLiveSummary = { liveSummary, recordedVideoFile ->
-                            scope.launch {
-                                controller.executeSetAnalysisFromLiveSummary(
+                            initialReviewTab = 0
+                            if (controller.preferLiveCameraByDefault) {
+                                // Navigate immediately & analyze on controller SupervisorJob scope so sets are never orphaned
+                                controller.startBackgroundLiveSetAnalysis(
                                     liveSummary = liveSummary,
                                     rawVideoFile = recordedVideoFile
                                 )
                                 navigateTo(AppScreen.POST_SET_REVIEW)
+                            } else {
+                                scope.launch {
+                                    controller.executeSetAnalysisFromLiveSummary(
+                                        liveSummary = liveSummary,
+                                        rawVideoFile = recordedVideoFile
+                                    )
+                                    navigateTo(AppScreen.POST_SET_REVIEW)
+                                }
                             }
                         },
                         onFinishAndAnalyzeSet = { liveFrames, recordedVideoFile ->
+                            initialReviewTab = 0
                             scope.launch {
                                 if (liveFrames.isNotEmpty() && recordedVideoFile != null) {
                                     controller.executeSetAnalysisFromFrames(
                                         rawFrames = liveFrames,
                                         rawVideoFile = recordedVideoFile
                                     )
-                                } else {
+                                    navigateTo(AppScreen.POST_SET_REVIEW)
+                                } else if (!controller.preferLiveCameraByDefault) {
                                     val spec = FormCoachController.defaultFixtureSpecForLift(setupState.liftType)
                                     controller.executeSetAnalysisFromSpec(spec)
+                                    navigateTo(AppScreen.POST_SET_REVIEW)
+                                } else {
+                                    // Never fabricate fake synthetic sets when stopping an empty camera recording!
+                                    navigateTo(AppScreen.HOME)
                                 }
-                                navigateTo(AppScreen.POST_SET_REVIEW)
                             }
                         },
                         onCancel = { navigateTo(AppScreen.HOME) }
@@ -371,6 +489,7 @@ fun FormCoachApp(
                         reviewState = reviewState,
                         appSettings = appSettings,
                         thresholds = thresholds,
+                        initialTab = initialReviewTab,
                         onFeedback = { reportId, thumbs ->
                             controller.submitFeedback(reportId, thumbs)
                         },
@@ -396,12 +515,25 @@ fun FormCoachApp(
                     )
 
                     AppScreen.HISTORY -> HistoryScreen(
-                        sets = allSets,
+                        sets = visibleHistorySets,
+                        repCountsBySetId = repCountsBySetId,
+                        summariesBySetId = summariesBySetId,
                         onSelectSet = { setId ->
                             scope.launch {
+                                initialReviewTab = 0
                                 controller.loadSetReview(setId)
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             }
+                        },
+                        onWatchSetVideo = { setId ->
+                            scope.launch {
+                                initialReviewTab = 2
+                                controller.loadSetReview(setId)
+                                navigateTo(AppScreen.POST_SET_REVIEW)
+                            }
+                        },
+                        onDeleteSet = { setId ->
+                            controller.deleteSet(setId)
                         }
                     )
 
@@ -1267,12 +1399,16 @@ fun FramingAndActiveSetScreen(
     fun startRecordingNow() {
         recordingElapsedSec = 0
         displayedCueText = null
+        liveCollectedFrames.clear()
+        val camSrc = activeCameraSourceRef
+        // Reset timestamp origin & frame barrier BEFORE enabling frame collection so t_rec starts cleanly at 0ms
+        camSrc?.prepareForRecordingStart()
         isRecordingSessionActive = true
         speakSystemCueIfAudible(CueLibrary.RECORDING_START_CUE)
-        val camSrc = activeCameraSourceRef
         if (useLiveCameraSource && camSrc != null && !camSrc.isRecordingFlow.value) {
             val outDir = File(context.filesDir, "sets").apply { mkdirs() }
-            val outFile = File(outDir, "live_set_${System.currentTimeMillis()}.mp4")
+            val liftSlug = latestSetupState.liftType.name.lowercase()
+            val outFile = File(outDir, "live_set_${System.currentTimeMillis()}_${liftSlug}.mp4")
             liveOutputFile = outFile
             activeScope.launch {
                 camSrc.startRecording(outFile)
@@ -1284,16 +1420,31 @@ fun FramingAndActiveSetScreen(
         voiceCountdownRemaining = 0
         val wasRecording = isRecordingSessionActive
         isRecordingSessionActive = false
-        activeCameraSourceRef?.stopRecording()
         if (wasRecording) {
             speakSystemCueIfAudible(CueLibrary.RECORDING_STOP_CUE)
         }
+        val camRef = activeCameraSourceRef
+        val outFile = liveOutputFile
         val endTs = latestOutcome?.smoothedFrame?.timestampMs ?: 0L
         val summary = liveSession.triggerManualEndSet(endTs)
-        if (onFinishLiveSummary != null && (summary.recordedFrames.isNotEmpty() || useLiveCameraSource)) {
-            onFinishLiveSummary(summary, liveOutputFile)
+        val collectedCopy = liveCollectedFrames.toList()
+        if (useLiveCameraSource && camRef != null) {
+            activeScope.launch {
+                // Wait for CameraX VideoRecordEvent.Finalize so the MP4 moov atom is flushed before analysis
+                camRef.stopRecordingAndAwaitFinalize(2_500L)
+                if (onFinishLiveSummary != null && (summary.recordedFrames.isNotEmpty() || (outFile != null && outFile.exists() && outFile.length() > 1024L))) {
+                    onFinishLiveSummary(summary, outFile)
+                } else {
+                    onFinishAndAnalyzeSet(collectedCopy, outFile)
+                }
+            }
         } else {
-            onFinishAndAnalyzeSet(liveCollectedFrames.toList(), liveOutputFile)
+            camRef?.stopRecording()
+            if (onFinishLiveSummary != null && summary.recordedFrames.isNotEmpty()) {
+                onFinishLiveSummary(summary, outFile)
+            } else {
+                onFinishAndAnalyzeSet(collectedCopy, outFile)
+            }
         }
     }
 
@@ -2033,6 +2184,7 @@ fun PostSetReviewScreen(
     reviewState: SetReviewDetailState,
     appSettings: ModelAndAppSettings,
     thresholds: ThresholdConfig,
+    initialTab: Int = 0,
     onFeedback: (Long, String) -> Unit,
     onIssueFeedback: (Long, Int, String, String) -> Unit = { _, _, _, _ -> },
     onAnalyzeNow: (Long) -> Unit = {},
@@ -2046,7 +2198,7 @@ fun PostSetReviewScreen(
     onBackToHome: () -> Unit,
     onGoToHistory: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable(reviewState.setEntity?.id, initialTab) { mutableIntStateOf(initialTab) }
     var showWhyDialog by rememberSaveable { mutableStateOf(false) }
     var submittedReportThumbs by rememberSaveable { mutableStateOf<String?>(null) }
     var showRawSchemaOutput by rememberSaveable { mutableStateOf(false) }
@@ -2174,7 +2326,13 @@ fun PostSetReviewScreen(
     }
     val clipDurationSec = remember(reviewState.setEntity) {
         val se = reviewState.setEntity
-        if (se != null) ((se.trimmedEndMs - se.trimmedStartMs).coerceAtLeast(1000L)) / 1000.0 else 15.0
+        if (se != null) {
+            val trimmedSpan = se.trimmedEndMs - se.trimmedStartMs
+            val effectiveMs = if (trimmedSpan > 500L) trimmedSpan else se.videoDurationMs.coerceAtLeast(1000L)
+            effectiveMs / 1000.0
+        } else {
+            15.0
+        }
     }
 
     val friendlyLiftName = remember(reviewState.setEntity?.lift) {
@@ -2220,13 +2378,22 @@ fun PostSetReviewScreen(
             )
         }
 
-        // Clean, weight-free Set Metrics Header (reps & speed measured automatically from video)
-        reviewState.setEntity?.let {
+        // Clean, weight-free Set Metrics Header + Workout Timestamp
+        reviewState.setEntity?.let { se ->
             val repSummary = "${countedReps.size} ${if (countedReps.size == 1) "rep" else "reps"}"
             val variantPrefix = if (friendlyVariantName.isNotBlank()) "$friendlyVariantName • " else ""
             val speedLossSuffix = if (countedReps.size >= 2 && velocityLossPct >= 3.0) {
                 String.format(Locale.US, " • %.0f%% speed drop", velocityLossPct)
             } else ""
+            val tsFormatted = formatWorkoutTimestamp(se.createdAt)
+            if (tsFormatted.isNotBlank()) {
+                Text(
+                    text = tsFormatted,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp).testTag("review_timestamp_header")
+                )
+            }
             Text(
                 text = String.format(
                     Locale.US,
@@ -2381,6 +2548,98 @@ fun PostSetReviewScreen(
                             lineHeight = 22.sp,
                             modifier = Modifier.testTag("review_summary_text")
                         )
+                    }
+                }
+
+                // Direct Set Video & Rep Snippet Correlator right on Summary tab (works even on 0-issue sets!)
+                if (setEnt != null && (setEnt.videoUri != null || playbackFrames.isNotEmpty())) {
+                    val setVideoFile = setEnt.videoUri?.let(::File)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C)),
+                        modifier = Modifier.fillMaxWidth().testTag("card_set_video_clips")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                VideoFrameThumbnail(
+                                    videoFile = setVideoFile,
+                                    sampleAtMs = 1000L,
+                                    modifier = Modifier
+                                        .size(width = 76.dp, height = 56.dp)
+                                        .clickable {
+                                            activeSnippetStartRawMs = null
+                                            activeSnippetEndRawMs = null
+                                            currentFrameIdx = 0
+                                            playbackSpeed = 1.0f
+                                            isPlaying = !isRobolectricTest
+                                            selectedTab = 2
+                                        }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Set Video & Rep Snippets",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = "Watch the full set or jump straight to any rep in slow motion",
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        activeSnippetStartRawMs = null
+                                        activeSnippetEndRawMs = null
+                                        currentFrameIdx = 0
+                                        playbackSpeed = 1.0f
+                                        isPlaying = !isRobolectricTest
+                                        selectedTab = 2
+                                    },
+                                    modifier = Modifier.testTag("btn_watch_full_set_video")
+                                ) {
+                                    Text("▶ Full Set", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (countedReps.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    for (rep in countedReps) {
+                                        val pts = runCatching {
+                                            json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
+                                        }.getOrNull()
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                if (pts != null) {
+                                                    activeSnippetStartRawMs = (pts.repStartMs - 400L).coerceAtLeast(0L)
+                                                    activeSnippetEndRawMs = pts.repEndMs + 400L
+                                                } else {
+                                                    activeSnippetStartRawMs = null
+                                                    activeSnippetEndRawMs = null
+                                                }
+                                                currentFrameIdx = 0
+                                                playbackSpeed = 0.5f
+                                                loopEnabled = true
+                                                isPlaying = !isRobolectricTest
+                                                selectedTab = 2
+                                            },
+                                            label = { Text("▶ Rep ${rep.repIndex}", fontSize = 12.sp) },
+                                            modifier = Modifier.testTag("btn_watch_rep_clip_${rep.repIndex}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2919,6 +3178,25 @@ fun PostSetReviewScreen(
                                         fontSize = 12.sp
                                     )
                                 }
+                                val repPts = runCatching {
+                                    json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
+                                }.getOrNull()
+                                if (repPts != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            activeSnippetStartRawMs = (repPts.repStartMs - 400L).coerceAtLeast(0L)
+                                            activeSnippetEndRawMs = repPts.repEndMs + 400L
+                                            currentFrameIdx = 0
+                                            playbackSpeed = 0.5f
+                                            loopEnabled = true
+                                            isPlaying = !isRobolectricTest
+                                            selectedTab = 2
+                                        },
+                                        modifier = Modifier.padding(top = 4.dp).testTag("btn_rep_tab_watch_${rep.repIndex}")
+                                    ) {
+                                        Text("▶ Watch Rep ${rep.repIndex} Video (0.5×)", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
                             }
                         }
                     }
@@ -2935,16 +3213,36 @@ fun PostSetReviewScreen(
 
                 val curFrame = displayedPlaybackFrames.getOrNull(currentFrameIdx)
                 val activeSpec = overlaySpecs.getOrNull(selectedOverlayIdx)
-                val activeSnippetEntity = if (activeSnippetStartRawMs != null) {
-                    reviewState.snippets.getOrNull(selectedOverlayIdx)
+                val matchingIssueSnippet = if (activeSnippetStartRawMs != null) {
+                    reviewState.snippets.firstOrNull {
+                        kotlin.math.abs(it.startTsRawMs - activeSnippetStartRawMs!!) <= 200L
+                    }
                 } else {
-                    reviewState.snippets.getOrNull(selectedOverlayIdx)
+                    null
                 }
-                val activeSnippetFile = activeSnippetEntity?.fileUri?.let(::File)?.takeIf { it.exists() }
-                    ?: reviewState.setEntity?.videoUri?.let(::File)
-                val snippetOffsetRawMs = activeSnippetEntity?.startTsRawMs
-                    ?: reviewState.setEntity?.trimmedStartMs
-                    ?: 0L
+                val preCutSnippetFile = matchingIssueSnippet?.fileUri?.let(::File)?.takeIf { it.exists() && it.length() > 1024L }
+                val fullSetVideoFile = reviewState.setEntity?.videoUri?.let(::File)
+                val activeSnippetFile = preCutSnippetFile ?: fullSetVideoFile
+                val baseTrimStartRawMs = (reviewState.setEntity?.trimmedStartMs ?: 0L).let { start ->
+                    val end = reviewState.setEntity?.trimmedEndMs ?: 0L
+                    if (end >= start) start else 0L
+                }
+                val snippetOffsetRawMs = if (preCutSnippetFile != null) {
+                    matchingIssueSnippet.startTsRawMs
+                } else {
+                    baseTrimStartRawMs
+                }
+                val clipStartOffsetInSetVideoMs = if (preCutSnippetFile == null && activeSnippetStartRawMs != null) {
+                    (activeSnippetStartRawMs!! - baseTrimStartRawMs).coerceAtLeast(0L)
+                } else {
+                    null
+                }
+                val clipEndOffsetInSetVideoMs = if (preCutSnippetFile == null && activeSnippetEndRawMs != null) {
+                    val startOff = clipStartOffsetInSetVideoMs ?: 0L
+                    (activeSnippetEndRawMs!! - baseTrimStartRawMs).coerceAtLeast(startOff + 800L)
+                } else {
+                    null
+                }
                 val refFrame = remember(displayedPlaybackFrames, activeSpec) {
                     if (displayedPlaybackFrames.isEmpty()) null else {
                         val frac = activeSpec?.visualHighlight?.referencePhaseFraction ?: 0.25
@@ -2959,7 +3257,7 @@ fun PostSetReviewScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Showing highlighted clip in slow motion",
+                            text = "Showing highlighted rep clip (${String.format(Locale.US, "%.2g×", playbackSpeed)})",
                             color = Color(0xFF00E676),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -3004,6 +3302,8 @@ fun PostSetReviewScreen(
                     debugOverlayEnabled = appSettings.debugOverlayEnabled,
                     thresholds = thresholds,
                     snippetStartRawMs = snippetOffsetRawMs,
+                    clipStartOffsetMs = clipStartOffsetInSetVideoMs,
+                    clipEndOffsetMs = clipEndOffsetInSetVideoMs,
                     onPlaybackPositionRawMs = { rawMs ->
                         if (displayedPlaybackFrames.isNotEmpty()) {
                             val bestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
@@ -3112,7 +3412,11 @@ fun PostSetReviewScreen(
 @Composable
 fun HistoryScreen(
     sets: List<SetEntity>,
-    onSelectSet: (Long) -> Unit
+    repCountsBySetId: Map<Long, Int> = emptyMap(),
+    summariesBySetId: Map<Long, String> = emptyMap(),
+    onSelectSet: (Long) -> Unit,
+    onWatchSetVideo: (Long) -> Unit = onSelectSet,
+    onDeleteSet: (Long) -> Unit = {}
 ) {
     var selectedLiftFilter by rememberSaveable { mutableStateOf("ALL") }
 
@@ -3157,10 +3461,16 @@ fun HistoryScreen(
             Text("No recorded sets yet. Tap Record below to film your first set.", color = Color(0xFFB0BEC5))
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(filteredSets) { set ->
+                items(filteredSets, key = { it.id }) { set ->
                     val liftLabel = runCatching { LiftType.valueOf(set.lift).displayName }.getOrDefault(set.lift)
                     val variantLabel = runCatching { LiftVariant.valueOf(set.variant).displayName }.getOrDefault("")
-                    val durationSec = ((set.trimmedEndMs - set.trimmedStartMs).coerceAtLeast(1000L)) / 1000L
+                    val trimmedSpan = set.trimmedEndMs - set.trimmedStartMs
+                    val durationSec = ((if (trimmedSpan > 500L) trimmedSpan else set.videoDurationMs.coerceAtLeast(1000L))) / 1000L
+                    val repCount = repCountsBySetId[set.id] ?: 0
+                    val repLabel = "$repCount ${if (repCount == 1) "rep" else "reps"}"
+                    val timestampLabel = formatWorkoutTimestamp(set.createdAt)
+                    val summaryPreview = summariesBySetId[set.id]
+                    val videoFile = set.videoUri?.let(::File)
                     val statusDisplay = when (set.status) {
                         "queued" -> "Waiting for Wi-Fi"
                         "analyzed" -> "AI Reviewed"
@@ -3173,7 +3483,7 @@ fun HistoryScreen(
                             .clickable { onSelectSet(set.id) }
                             .testTag("history_set_item_${set.id}")
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3183,7 +3493,8 @@ fun HistoryScreen(
                                     text = if (variantLabel.isNotBlank()) "$liftLabel • $variantLabel" else liftLabel,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
-                                    fontSize = 17.sp
+                                    fontSize = 17.sp,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 )
                                 Text(
                                     text = statusDisplay,
@@ -3192,17 +3503,78 @@ fun HistoryScreen(
                                     fontSize = 12.sp
                                 )
                             }
-                            Text(
-                                text = "${durationSec}s active set",
-                                color = Color(0xFFB0BEC5),
-                                fontSize = 13.sp
-                            )
+
+                            if (timestampLabel.isNotBlank()) {
+                                Text(
+                                    text = timestampLabel,
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("history_timestamp_${set.id}")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (videoFile != null) {
+                                    VideoFrameThumbnail(
+                                        videoFile = videoFile,
+                                        sampleAtMs = 1000L,
+                                        modifier = Modifier
+                                            .size(width = 68.dp, height = 50.dp)
+                                            .clickable { onWatchSetVideo(set.id) }
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = "$repLabel • ${durationSec}s set",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.testTag("history_reps_${set.id}")
+                                    )
+                                    if (!summaryPreview.isNullOrBlank()) {
+                                        Text(
+                                            text = summaryPreview,
+                                            color = Color(0xFFB0BEC5),
+                                            fontSize = 12.sp,
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
+                            }
+
                             if (set.notes.isNotBlank()) {
                                 Text(
                                     text = "Note: ${set.notes}",
                                     color = Color(0xFF80CBC4),
                                     fontSize = 12.sp
                                 )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onWatchSetVideo(set.id) },
+                                    modifier = Modifier.testTag("btn_history_watch_video_${set.id}")
+                                ) {
+                                    Text("▶ Watch Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                TextButton(
+                                    onClick = { onDeleteSet(set.id) },
+                                    modifier = Modifier.testTag("btn_history_delete_${set.id}")
+                                ) {
+                                    Text("Delete", color = Color(0xFFFF5252), fontSize = 12.sp)
+                                }
                             }
                         }
                     }

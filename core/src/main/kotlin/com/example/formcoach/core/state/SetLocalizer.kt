@@ -71,8 +71,10 @@ object SetLocalizer {
             )
         }
 
+        val sanitizedRawFrames = sanitizeMonotonicRecordingFrames(rawFrames)
+
         val smoother = PoseFrameSmoother(thresholds)
-        val smoothedFrames = rawFrames.map { smoother.smooth(it) }
+        val smoothedFrames = sanitizedRawFrames.map { smoother.smooth(it) }
 
         val validFrames = smoothedFrames.filter { it.numPosesDetected >= 1 }
         val nearSide = NearSideSelector.selectNearSide(validFrames.ifEmpty { smoothedFrames })
@@ -95,21 +97,21 @@ object SetLocalizer {
         val snap = stateMachine.snapshot()
 
         val firstRecordingMs = smoothedFrames.first().timestampMs
-        val lastRecordingMs = smoothedFrames.last().timestampMs
+        val lastRecordingMs = max(firstRecordingMs, smoothedFrames.last().timestampMs)
 
-        val setStartRawMs = snap.firstStaticSetupTimestampMs
+        val setStartRawMs = (snap.firstStaticSetupTimestampMs
             ?: snap.completedReps.firstOrNull()?.phaseTimestamps?.repStartMs
-            ?: firstRecordingMs
+            ?: firstRecordingMs).coerceIn(firstRecordingMs, lastRecordingMs)
 
-        val setEndRawMs = snap.lastRepEndTimestampMs
+        val setEndRawMs = (snap.lastRepEndTimestampMs
             ?: snap.completedReps.lastOrNull()?.phaseTimestamps?.repEndMs
-            ?: lastRecordingMs
+            ?: lastRecordingMs).coerceIn(setStartRawMs, lastRecordingMs)
 
         val leadInMs = (thresholds.leadInSecondsFor(liftType) * 1000.0).roundToLong()
         val leadOutMs = (thresholds.leadOutSec * 1000.0).roundToLong()
 
         val requestedTrimStartRawMs = max(firstRecordingMs, setStartRawMs - leadInMs)
-        val requestedTrimEndRawMs = min(lastRecordingMs, setEndRawMs + leadOutMs)
+        val requestedTrimEndRawMs = max(requestedTrimStartRawMs, min(lastRecordingMs, setEndRawMs + leadOutMs))
 
         val classifications = smoothedFrames.map { f ->
             when {
@@ -130,5 +132,35 @@ object SetLocalizer {
             smoothedFrames = smoothedFrames,
             stateMachineSnapshot = snap
         )
+    }
+
+    /**
+     * Strips any leading pre-reset camera frames emitted before the recording presentation clock
+     * origin reset (e.g. `[56938ms, 0ms, 33ms, ...]`) and enforces non-decreasing timestamps.
+     */
+    fun sanitizeMonotonicRecordingFrames(rawFrames: List<PoseFrame>): List<PoseFrame> {
+        if (rawFrames.size < 2) return rawFrames
+        var lastResetIdx = 0
+        val earlySearchLimit = min(rawFrames.lastIndex, 30)
+        for (i in 1..earlySearchLimit) {
+            if (rawFrames[i].timestampMs + 500L < rawFrames[i - 1].timestampMs) {
+                lastResetIdx = i
+            }
+        }
+        val sliced = if (lastResetIdx > 0 && rawFrames.size - lastResetIdx >= 2) {
+            rawFrames.subList(lastResetIdx, rawFrames.size)
+        } else {
+            rawFrames
+        }
+        var monotonicFloor = sliced.first().timestampMs.coerceAtLeast(0L)
+        return sliced.mapIndexed { idx, pf ->
+            val cleanTs = max(monotonicFloor, pf.timestampMs)
+            monotonicFloor = cleanTs
+            if (cleanTs == pf.timestampMs && pf.frameIndex == idx) {
+                pf
+            } else {
+                pf.copy(frameIndex = idx, timestampMs = cleanTs)
+            }
+        }
     }
 }

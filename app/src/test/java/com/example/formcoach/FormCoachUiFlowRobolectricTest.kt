@@ -75,6 +75,8 @@ class FormCoachUiFlowRobolectricTest {
         tempDir = File(context.cacheDir, "ui_flow_${System.nanoTime()}").apply { mkdirs() }
         database = Room.inMemoryDatabaseBuilder(context, FormCoachDatabase::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor { it.run() }
+            .setTransactionExecutor { it.run() }
             .build()
         dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -101,9 +103,9 @@ class FormCoachUiFlowRobolectricTest {
 
     @After
     fun tearDown() {
-        database.close()
         controllerScope.cancel()
         dsScope.cancel()
+        database.close()
         tempDir.deleteRecursively()
     }
 
@@ -185,6 +187,11 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("txt_report_telemetry_footer").assertDoesNotExist()
         composeRule.onNodeWithText("Delete Video from Phone").performScrollTo().assertIsDisplayed()
 
+        // Verify timestamp header & Set Video + Rep Snippets correlator card on Summary tab
+        composeRule.onNodeWithTag("review_timestamp_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_set_video_clips").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_watch_rep_clip_1").performScrollTo().assertIsDisplayed()
+
         // Verify inline Start-of-Rep vs Fault-Moment visual comparison card & horizontal feedback buttons
         composeRule.onNodeWithTag("issue_visual_comparison_dl-7").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_issue_up_1").performScrollTo().performClick()
@@ -206,6 +213,7 @@ class FormCoachUiFlowRobolectricTest {
         // Reps & Bar Path tabs
         composeRule.onNodeWithTag("tab_reps").performClick()
         composeRule.onNodeWithTag("rep_row_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_rep_tab_watch_1").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_why_cue_log").performClick()
         composeRule.onNodeWithTag("btn_close_why_dialog").performClick()
 
@@ -245,6 +253,10 @@ class FormCoachUiFlowRobolectricTest {
 
         composeRule.onNodeWithTag("nav_history").performClick()
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        val firstSetId = controller.allSetsState.value.first().id
+        composeRule.onNodeWithTag("history_timestamp_$firstSetId", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("history_reps_$firstSetId", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_history_watch_video_$firstSetId").assertIsDisplayed()
     }
 
     @Test

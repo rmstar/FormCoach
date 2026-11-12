@@ -200,4 +200,53 @@ class LiftStateMachineAndLocalizationTest {
         assertEquals("Expected auto SET_END when lifter steps away/toward phone after reps", SetState.SET_END, snap.state)
         assertEquals(2, snap.repCount)
     }
+
+    @Test
+    fun `5-rep gym deadlift with tight 96pct framing, plate-occluded ankles, touch-and-go taps, and pre-reset timestamp glitch counts all 5 reps`() {
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.DEADLIFT,
+            repCount = 5,
+            interRepPauseSec = 2.4
+        )
+        val baseFrames = SyntheticLiftGenerator.generateRawFrames(spec)
+
+        // Simulate real gym conditions observed on Pixel 9:
+        // 1) Lifter fills ~96% of frame height across a fixed tripod camera (nose y ~ 0.02 at top, ankle y ~ 0.98)
+        // 2) Ankles occluded behind 45 lb plate (visibility = 0.20 -> kneeAngle unavailable)
+        // 3) Touch-and-go slightly higher floor tap on reps 2..5
+        val globalMinY = baseFrames.minOf { pf -> pf.imageLandmarks.minOf { it.y } }
+        val globalMaxY = baseFrames.maxOf { pf -> pf.imageLandmarks.maxOf { it.y } }
+        val globalSpan = (globalMaxY - globalMinY).coerceAtLeast(0.2)
+        val gymFrames = baseFrames.mapIndexed { idx, pf ->
+            val touchLiftOffset = if (pf.timestampMs > 3_800L) -0.008 else 0.0
+            val adjusted2d = pf.imageLandmarks.mapIndexed { lmIdx, lm ->
+                val stretchedY = (0.02 + ((lm.y - globalMinY) / globalSpan) * 0.96 + touchLiftOffset).coerceIn(0.01, 0.99)
+                // Landmark indices 27 & 28 are LEFT_ANKLE & RIGHT_ANKLE
+                val vis = if (lmIdx == 27 || lmIdx == 28) 0.20 else lm.visibility
+                lm.copy(y = stretchedY, visibility = vis)
+            }
+            val adjusted3d = pf.worldLandmarks.mapIndexed { lmIdx, lm ->
+                val vis = if (lmIdx == 27 || lmIdx == 28) 0.20 else lm.visibility
+                lm.copy(visibility = vis)
+            }
+            pf.copy(frameIndex = idx + 1, imageLandmarks = adjusted2d, worldLandmarks = adjusted3d)
+        }
+
+        // Prepend a stale pre-recording camera frame at 56,938 ms (reproducing the exact CameraX origin reset bug)
+        val glitchPrefix = gymFrames.first().copy(frameIndex = 0, timestampMs = 56_938L)
+        val framesWithGlitch = listOf(glitchPrefix) + gymFrames
+
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = framesWithGlitch,
+            liftType = LiftType.DEADLIFT,
+            profileHeightCm = 180.0
+        )
+
+        assertEquals("Expected all 5 deadlift reps counted under tight gym framing", 5, localized.stateMachineSnapshot.repCount)
+        assertEquals(0, localized.stateMachineSnapshot.failedRepCount)
+        assertTrue(
+            "Trim start (${localized.requestedTrimStartRawMs}) must never exceed trim end (${localized.requestedTrimEndRawMs})",
+            localized.requestedTrimStartRawMs <= localized.requestedTrimEndRawMs
+        )
+    }
 }

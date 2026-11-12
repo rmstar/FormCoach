@@ -145,6 +145,12 @@ class FormCoachController(
     val allSetsState: StateFlow<List<SetEntity>> = database.dao().observeAllSets()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    val allRepsState: StateFlow<List<RepEntity>> = database.dao().observeAllReps()
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val allReportsState: StateFlow<List<CoachReportEntity>> = database.dao().observeAllCoachReports()
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
     val lifterProfileState: StateFlow<LifterProfileEntity?> = database.dao().observePrimaryLifterProfile()
         .stateIn(scope, SharingStarted.Eagerly, null)
 
@@ -176,6 +182,12 @@ class FormCoachController(
                         drainQueuedSetsIfEligible()
                     }
                 }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(600L)
+            if (preferLiveCameraByDefault) {
+                reconcileAndRepairRealWorkoutHistory()
             }
         }
     }
@@ -615,6 +627,146 @@ class FormCoachController(
             database.dao().clearSetVideoKeepMetrics(currentSet.id)
             val refreshed = database.dao().getSetById(currentSet.id)
             _reviewDetailState.value = _reviewDetailState.value.copy(setEntity = refreshed)
+        }
+    }
+
+    fun deleteSet(setId: Long) {
+        scope.launch(Dispatchers.IO) {
+            val existing = database.dao().getSetById(setId)
+            existing?.videoUri?.let { File(it).delete() }
+            existing?.proxyVideoUri?.let { File(it).delete() }
+            existing?.landmarkFileUri?.let { File(it).delete() }
+            val latestReport = database.dao().getLatestReportForSet(setId)
+            if (latestReport != null) {
+                database.dao().getSnippetsForReport(latestReport.id).forEach { snip ->
+                    snip.fileUri?.let { File(it).delete() }
+                }
+            }
+            database.dao().deleteSetById(setId)
+            if (_reviewDetailState.value.setEntity?.id == setId) {
+                _reviewDetailState.value = SetReviewDetailState()
+            }
+        }
+    }
+
+    /**
+     * Runs live-recorded set analysis on the controller's SupervisorJob scope (so navigating away
+     * never aborts saving the set to Workout History).
+     */
+    fun startBackgroundLiveSetAnalysis(
+        liveSummary: LiveCompletedSetSummary,
+        rawVideoFile: File?
+    ) {
+        _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
+        scope.launch {
+            runCatching {
+                executeSetAnalysisFromLiveSummary(
+                    liveSummary = liveSummary,
+                    rawVideoFile = rawVideoFile
+                )
+            }.onFailure {
+                _reviewDetailState.value = _reviewDetailState.value.copy(isAnalyzing = false)
+            }
+        }
+    }
+
+    /**
+     * Automatically cleans up synthetic 24-byte demo/fixture rows that leaked into a consumer
+     * device database, re-segments any live set affected by pre-fix timestamp/framing bugs,
+     * and imports any orphaned `live_set_*.mp4` recordings in `files/sets/`.
+     */
+    suspend fun reconcileAndRepairRealWorkoutHistory() {
+        val dao = database.dao()
+        val settings = settingsRepository.getAppSettings()
+        val existingSets = dao.getAllSets()
+
+        // 1. Remove synthetic placeholder sets (24-byte dummy MP4s) when not in Developer Mode
+        if (!settings.developerModeEnabled) {
+            for (s in existingSets) {
+                val vidFile = s.videoUri?.let(::File)
+                val isSyntheticPlaceholder = vidFile != null &&
+                    vidFile.name.startsWith("set_") &&
+                    (!vidFile.exists() || vidFile.length() <= 128L)
+                if (isSyntheticPlaceholder) {
+                    s.landmarkFileUri?.let { File(it).delete() }
+                    vidFile?.delete()
+                    dao.getLatestReportForSet(s.id)?.let { rep ->
+                        dao.getSnippetsForReport(rep.id).forEach { sn -> sn.fileUri?.let { File(it).delete() } }
+                    }
+                    dao.deleteSetById(s.id)
+                }
+            }
+        }
+
+        // 2. Repair any real live set whose trim bounds were inverted or counted 0 reps despite having landmarks
+        val remainingSets = dao.getAllSets()
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = geminiClient,
+            settingsRepository = settingsRepository,
+            networkStatusProvider = networkStatusProvider,
+            clock = clock
+        )
+        for (s in remainingSets) {
+            val reps = dao.getRepsForSet(s.id)
+            val lmFile = s.landmarkFileUri?.let(::File)
+            val needsRepair = lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
+                (s.trimmedStartMs > s.trimmedEndMs || reps.none { it.counted })
+            if (needsRepair) {
+                runCatching { pass.repairSetSegmentationFromLandmarks(s.id) }
+            }
+        }
+
+        // 3. Recover any orphaned real `live_set_*.mp4` files in `files/sets/` not yet recorded in Room
+        val setsDir = File(context.filesDir, "sets")
+        if (setsDir.exists()) {
+            val updatedSets = dao.getAllSets()
+            val trackedPrefixes = updatedSets.mapNotNull { s ->
+                s.videoUri?.let(::File)?.nameWithoutExtension?.removeSuffix("_trimmed")
+            }.toSet()
+            val orphanVideos = setsDir.listFiles { f ->
+                f.isFile &&
+                    f.name.startsWith("live_set_") &&
+                    f.extension.equals("mp4", ignoreCase = true) &&
+                    !f.nameWithoutExtension.endsWith("_trimmed") &&
+                    !f.nameWithoutExtension.contains("_snippet_") &&
+                    f.length() > 32_768L &&
+                    f.nameWithoutExtension !in trackedPrefixes
+            }?.sortedBy { it.name }.orEmpty()
+
+            val fallbackLift = updatedSets.firstOrNull()?.lift?.let {
+                runCatching { LiftType.valueOf(it) }.getOrNull()
+            } ?: LiftType.DEADLIFT
+
+            for (orphan in orphanVideos) {
+                val lowerName = orphan.nameWithoutExtension.lowercase()
+                val inferredLift = when {
+                    lowerName.contains("squat") -> LiftType.BACK_SQUAT
+                    lowerName.contains("bench") -> LiftType.BENCH_PRESS
+                    lowerName.contains("overhead") || lowerName.contains("press") -> LiftType.OVERHEAD_PRESS
+                    lowerName.contains("deadlift") -> LiftType.DEADLIFT
+                    else -> fallbackLift
+                }
+                val profileHeight = dao.getPrimaryLifterProfile()?.heightCm ?: 175.0
+                val recordedEpochMs = SetProcessingRequest.extractEpochMsFromFileName(orphan)
+                runCatching {
+                    pass.processRecordedSet(
+                        request = SetProcessingRequest(
+                            liftType = inferredLift,
+                            liftVariant = SetProcessingRequest.defaultVariantFor(inferredLift),
+                            lifterHeightCm = profileHeight,
+                            rawVideoFile = orphan,
+                            thresholds = settingsRepository.getThresholds(),
+                            appSettings = settings,
+                            debriefMode = DebriefMode.DEEP,
+                            runGeminiDebrief = true,
+                            preferOfflineVideoPosePass = true,
+                            overrideCreatedAtMs = recordedEpochMs
+                        )
+                    )
+                }
+            }
         }
     }
 

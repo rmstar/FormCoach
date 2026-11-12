@@ -32,6 +32,7 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * TEST-1, CAM-1..8, POSE-1, POSE-10:
@@ -57,6 +59,9 @@ interface FrameSource {
     fun frameStream(): Flow<PoseFrame>
     suspend fun startRecording(outputFile: File): RecordingHandle
     fun stopRecording()
+    suspend fun stopRecordingAndAwaitFinalize(timeoutMs: Long = 3_000L) {
+        stopRecording()
+    }
     fun applyThermalDegradation(action: ThermalDegradationAction)
     fun close()
 }
@@ -223,15 +228,33 @@ class CameraXFrameSource(
     @Volatile
     private var recordingOriginPresentationNs: Long? = null
 
+    @Volatile
+    private var minRecordingFrameIndex: Int = 0
+
+    @Volatile
+    private var activeFinalizeDeferred: CompletableDeferred<Unit>? = null
+
     private val recentFrameArrivalMs = ArrayDeque<Long>()
 
     init {
         if (poseDetector.runningMode == RunningMode.LIVE_STREAM) {
             poseDetector.setOnLiveResultListener { poseFrame ->
                 recordDeliveredPoseFrame(clock.nowMs())
-                _frameSharedFlow.tryEmit(poseFrame)
+                // Drop any in-flight LIVE_STREAM frames submitted before the current recording started
+                if (!_isRecordingFlow.value || poseFrame.frameIndex >= minRecordingFrameIndex) {
+                    _frameSharedFlow.tryEmit(poseFrame)
+                }
             }
         }
+    }
+
+    /**
+     * Synchronously resets the presentation timestamp origin and marks a barrier frame index so
+     * no pre-recording framing frames with stale timestamps can leak into the recorded set.
+     */
+    fun prepareForRecordingStart() {
+        minRecordingFrameIndex = frameCounter
+        recordingOriginPresentationNs = null
     }
 
     private fun recordDeliveredPoseFrame(nowMs: Long) {
@@ -361,10 +384,12 @@ class CameraXFrameSource(
     @SuppressLint("MissingPermission")
     override suspend fun startRecording(outputFile: File): RecordingHandle {
         outputFile.parentFile?.mkdirs()
-        recordingOriginPresentationNs = null
+        prepareForRecordingStart()
         val startTs = clock.nowMs()
         val vc = videoCapture
         if (vc != null && !_tripleBindingFallbackTakenFlow.value && !recordingBlockedByCriticalThermal) {
+            val finalizeSignal = CompletableDeferred<Unit>()
+            activeFinalizeDeferred = finalizeSignal
             val hardCapMs = (hardCapSetDurationSec * 1000.0).toLong().coerceAtLeast(1000L)
             val outputOptions = FileOutputOptions.Builder(outputFile)
                 .setDurationLimitMillis(hardCapMs) // CAM-4: 10-minute safety cap
@@ -380,11 +405,15 @@ class CameraXFrameSource(
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     when (event) {
                         is VideoRecordEvent.Start -> _isRecordingFlow.value = true
-                        is VideoRecordEvent.Finalize -> _isRecordingFlow.value = false
+                        is VideoRecordEvent.Finalize -> {
+                            _isRecordingFlow.value = false
+                            finalizeSignal.complete(Unit)
+                        }
                     }
                 }
             _isRecordingFlow.value = true
         } else {
+            activeFinalizeDeferred = null
             _isRecordingFlow.value = true
         }
         return RecordingHandle(
@@ -402,6 +431,16 @@ class CameraXFrameSource(
         runCatching { activeRecording?.stop() }
         activeRecording = null
         _isRecordingFlow.value = false
+    }
+
+    override suspend fun stopRecordingAndAwaitFinalize(timeoutMs: Long) {
+        val pendingFinalize = activeFinalizeDeferred
+        stopRecording()
+        if (pendingFinalize != null) {
+            withTimeoutOrNull(timeoutMs) {
+                pendingFinalize.await()
+            }
+        }
     }
 
     /**
