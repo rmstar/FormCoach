@@ -78,16 +78,18 @@ object FramingEvaluator {
             (ls.y - rs.y) * frame.frameHeightPx
         )
         val shoulderXDiffPx = abs(ls.x - rs.x) * frame.frameWidthPx
-        val isSide = (shoulderDistPx / torsoLenPx) <= thresholds.frmSideViewMaxShoulderTorsoRatio &&
-            (shoulderXDiffPx / torsoLenPx) <= thresholds.frmSideViewMaxShoulderXDiffRatio
+        val isSide = (shoulderDistPx / torsoLenPx) <= maxOf(thresholds.frmSideViewMaxShoulderTorsoRatio, 0.36) &&
+            (shoulderXDiffPx / torsoLenPx) <= maxOf(thresholds.frmSideViewMaxShoulderXDiffRatio, 0.30)
         if (isSide) return CameraViewAngle.SIDE
 
         val bilateralLowerVisible = listOf(ls, rs, lh, rh, lk, rk, la, ra)
             .all { it.visibility >= thresholds.frmMinVisibility }
         val ankleXDiffRatio = abs(la.x - ra.x) * frame.frameWidthPx / torsoLenPx
+        val ankleYDiffRatio = abs(la.y - ra.y) * frame.frameHeightPx / torsoLenPx
         val isFrontOrRear = bilateralLowerVisible &&
             (shoulderXDiffPx / torsoLenPx) >= thresholds.frmFrontViewMinShoulderTorsoRatio &&
-            ankleXDiffRatio >= 0.30
+            ankleXDiffRatio >= 0.30 &&
+            ankleYDiffRatio <= 0.15
         return if (isFrontOrRear) CameraViewAngle.FRONT_REAR else CameraViewAngle.OBLIQUE
     }
 

@@ -662,37 +662,41 @@ object RulesEngine {
         val bottomWindow = rep.frames.filter { abs(it.timestampMs - bottomTs) <= 180L }
             .ifEmpty { rep.frames }
 
-        // SQ-1: Depth short at bottom (respects Box Squat height when variant.isBoxSquat)
-        val depthsBelowKnee = bottomWindow.mapNotNull {
-            Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds)
-        }
-        val requiredDepthCm = when {
-            variant.isBoxSquat && estimatedBoxDepthBelowKneeCm != null ->
-                estimatedBoxDepthBelowKneeCm - thresholds.sqBoxMissedTouchMarginCm
-            variant.isBoxSquat ->
-                -6.0 // Single-rep box squat tolerates parallel / slightly above-parallel boxes
-            squatDepthMode == SquatDepthMode.COMPETITION ->
-                thresholds.sq1DepthBelowKneeCm
-            else ->
-                0.0
-        }
-        if (depthsBelowKnee.isEmpty()) {
-            notEval += NotEvaluatedReason("SQ-1", "occlusion")
+        // SQ-1: Depth short at bottom (sagittal / straight-on only; foreshortened on 45° oblique pitch)
+        if (cameraViewAngle == CameraViewAngle.OBLIQUE) {
+            notEval += NotEvaluatedReason("SQ-1", "oblique_view")
         } else {
-            val bestDepthCm = depthsBelowKnee.max()
-            if (bestDepthCm < requiredDepthCm) {
-                faults += DetectedFault(
-                    faultId = "SQ-1",
-                    severity = 2,
-                    confidence = 0.90,
-                    phase = RepPhase.BOTTOM,
-                    startFrameIndex = bottomWindow.first().frameIndex,
-                    endFrameIndex = bottomWindow.last().frameIndex,
-                    startTimestampMs = bottomWindow.first().timestampMs,
-                    endTimestampMs = bottomWindow.last().timestampMs,
-                    measuredValue = bestDepthCm,
-                    thresholdUsed = requiredDepthCm
-                )
+            val depthsBelowKnee = bottomWindow.mapNotNull {
+                Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds)
+            }
+            val requiredDepthCm = when {
+                variant.isBoxSquat && estimatedBoxDepthBelowKneeCm != null ->
+                    estimatedBoxDepthBelowKneeCm - thresholds.sqBoxMissedTouchMarginCm
+                variant.isBoxSquat ->
+                    -6.0 // Single-rep box squat tolerates parallel / slightly above-parallel boxes
+                squatDepthMode == SquatDepthMode.COMPETITION ->
+                    thresholds.sq1DepthBelowKneeCm
+                else ->
+                    0.0
+            }
+            if (depthsBelowKnee.isEmpty()) {
+                notEval += NotEvaluatedReason("SQ-1", "occlusion")
+            } else {
+                val bestDepthCm = depthsBelowKnee.max()
+                if (bestDepthCm < requiredDepthCm) {
+                    faults += DetectedFault(
+                        faultId = "SQ-1",
+                        severity = 2,
+                        confidence = 0.90,
+                        phase = RepPhase.BOTTOM,
+                        startFrameIndex = bottomWindow.first().frameIndex,
+                        endFrameIndex = bottomWindow.last().frameIndex,
+                        startTimestampMs = bottomWindow.first().timestampMs,
+                        endTimestampMs = bottomWindow.last().timestampMs,
+                        measuredValue = bestDepthCm,
+                        thresholdUsed = requiredDepthCm
+                    )
+                }
             }
         }
 
@@ -712,12 +716,21 @@ object RulesEngine {
             )
         }
 
-        // SQ-6: Soft lockout / not standing fully (< 165 deg)
+        // SQ-6: Soft lockout / not standing fully (< 165 deg; cross-checks 2D sagittal leg/hip extension when 3D world Z foreshortens)
         val topWindow = rep.frames.takeLast(5).ifEmpty { rep.frames }
         val topMinAngles = topWindow.mapNotNull { f ->
-            val h = Geometry.hipAngle(f, nearSide, thresholds)?.degrees
-            val k = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees
-            if (h != null && k != null) minOf(h, k) else null
+            val h3 = Geometry.hipAngle(f, nearSide, thresholds)?.degrees
+            val k3 = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees
+            val farSide = nearSide.opposite()
+            val s2 = Geometry.effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
+            val h2 = Geometry.effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
+            val k2 = Geometry.effectiveJoint2D(f, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds)?.pointPx
+            val a2 = Geometry.effectiveJoint2D(f, SideLandmarkIndices.ankle(nearSide), SideLandmarkIndices.ankle(farSide), thresholds)?.pointPx
+            val h2Deg = if (cameraViewAngle == CameraViewAngle.SIDE && s2 != null && h2 != null && k2 != null) angle2DPx(s2, h2, k2) else null
+            val k2Deg = if (cameraViewAngle == CameraViewAngle.SIDE && h2 != null && k2 != null && a2 != null) angle2DPx(h2, k2, a2) else null
+            val hEff = if (h3 != null && h2Deg != null && h3 >= 145.0) maxOf(h3, h2Deg) else (h3 ?: h2Deg)
+            val kEff = if (k3 != null && k2Deg != null && k3 >= 145.0) maxOf(k3, k2Deg) else (k3 ?: k2Deg)
+            if (hEff != null && kEff != null) minOf(hEff, kEff) else null
         }
         if (topMinAngles.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-6", "occlusion")
@@ -836,10 +849,11 @@ object RulesEngine {
             notEval += NotEvaluatedReason("SQ-2", "occlusion")
         }
 
-        // SQ-3: Load center drifts forward of midfoot (> 5 cm forward; uses shoulder yoke on SSB/BOX_SSB!)
-        val barOffsets = rep.frames.mapNotNull {
+        // SQ-3: Load center drifts forward of midfoot (> 5 cm forward; 3-frame median for POSE-13 plate-edge outlier immunity)
+        val rawBarOffsets = rep.frames.mapNotNull {
             Geometry.squatLoadToMidfootOffsetCm(it, nearSide, variant, scalePxPerCm, profileHeightCm, thresholds)
         }
+        val barOffsets = rollingMedian3(rawBarOffsets)
         if (barOffsets.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-3", "occlusion")
         } else {
@@ -860,27 +874,28 @@ object RulesEngine {
             }
         }
 
-        // SQ-4: Heels rising (near heel y rises relative to foot-index y > 2 cm)
-        val startHeelToeDiffPx = rep.frames.firstOrNull()?.let { f ->
+        // SQ-4: Heels rising (near heel y rises relative to foot-index y > 2 cm; high-visibility median at bottom)
+        val footVisMin = maxOf(thresholds.minLandmarkVisibility, 0.72)
+        val startHeelToeDiffPx = rep.frames.take(6).mapNotNull { f ->
             val heel = f.imageLandmark(SideLandmarkIndices.heel(nearSide))
             val toe = f.imageLandmark(SideLandmarkIndices.footIndex(nearSide))
-            if (heel.visibility >= thresholds.minLandmarkVisibility && toe.visibility >= thresholds.minLandmarkVisibility) {
+            if (heel.visibility >= footVisMin && toe.visibility >= footVisMin) {
                 toe.toPixelY(f.frameHeightPx) - heel.toPixelY(f.frameHeightPx)
             } else null
-        }
+        }.sorted().let { if (it.isEmpty()) null else it[it.size / 2] }
         val heelRisesCm = bottomWindow.mapNotNull { f ->
             val heel = f.imageLandmark(SideLandmarkIndices.heel(nearSide))
             val toe = f.imageLandmark(SideLandmarkIndices.footIndex(nearSide))
-            if (heel.visibility >= thresholds.minLandmarkVisibility && toe.visibility >= thresholds.minLandmarkVisibility && startHeelToeDiffPx != null) {
+            if (heel.visibility >= footVisMin && toe.visibility >= footVisMin && startHeelToeDiffPx != null) {
                 val currentDiffPx = toe.toPixelY(f.frameHeightPx) - heel.toPixelY(f.frameHeightPx)
                 (currentDiffPx - startHeelToeDiffPx) / scalePxPerCm
             } else null
-        }
+        }.sorted()
         if (heelRisesCm.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-4", "occlusion")
         } else {
-            val maxRiseCm = heelRisesCm.max()
-            if (maxRiseCm > thresholds.sq4MaxHeelRiseCm) {
+            val medianRiseCm = heelRisesCm[heelRisesCm.size / 2]
+            if (medianRiseCm > thresholds.sq4MaxHeelRiseCm) {
                 faults += DetectedFault(
                     faultId = "SQ-4",
                     severity = 2,
@@ -890,24 +905,25 @@ object RulesEngine {
                     endFrameIndex = bottomWindow.last().frameIndex,
                     startTimestampMs = bottomWindow.first().timestampMs,
                     endTimestampMs = bottomWindow.last().timestampMs,
-                    measuredValue = maxRiseCm,
+                    measuredValue = medianRiseCm,
                     thresholdUsed = thresholds.sq4MaxHeelRiseCm
                 )
             }
         }
 
-        // SQ-7: Load-path straightness (informational, flagged if > 6 cm from start vertical line; yoke-tracked on SSB)
-        val startLoadX = rep.frames.firstNotNullOfOrNull {
+        // SQ-7: Load-path straightness (informational, flagged if > 6 cm from start vertical line; 3-frame median)
+        val startLoadX = rep.frames.take(5).mapNotNull {
             Geometry.squatLoadProxy(it, nearSide, variant, scalePxPerCm, thresholds)?.pointPx?.x
-        }
+        }.sorted().let { if (it.isEmpty()) null else it[it.size / 2] }
         if (startLoadX == null) {
             notEval += NotEvaluatedReason("SQ-7", "occlusion")
         } else {
-            val maxDeviationCm = rep.frames.mapNotNull { f ->
+            val rawDevs = rep.frames.mapNotNull { f ->
                 Geometry.squatLoadProxy(f, nearSide, variant, scalePxPerCm, thresholds)?.let {
                     abs(it.pointPx.x - startLoadX) / scalePxPerCm
                 }
-            }.maxOrNull() ?: 0.0
+            }
+            val maxDeviationCm = rollingMedian3(rawDevs).maxOrNull() ?: 0.0
             if (maxDeviationCm > thresholds.sq7BarPathDeviationFlagCm) {
                 faults += DetectedFault(
                     faultId = "SQ-7",
@@ -1634,6 +1650,29 @@ object RulesEngine {
 
     private fun medianOf3(a: Double, b: Double, c: Double): Double =
         maxOf(minOf(a, b), minOf(maxOf(a, b), c))
+
+    private fun rollingMedian3(values: List<Double>): List<Double> {
+        if (values.size < 3) return values
+        return List(values.size - 2) { i ->
+            medianOf3(values[i], values[i + 1], values[i + 2])
+        }
+    }
+
+    private fun angle2DPx(
+        a: com.example.formcoach.core.pose.Point2D,
+        b: com.example.formcoach.core.pose.Point2D,
+        c: com.example.formcoach.core.pose.Point2D
+    ): Double? {
+        val bax = a.x - b.x
+        val bay = a.y - b.y
+        val bcx = c.x - b.x
+        val bcy = c.y - b.y
+        val na = kotlin.math.hypot(bax, bay)
+        val nc = kotlin.math.hypot(bcx, bcy)
+        if (na < 1e-4 || nc < 1e-4) return null
+        val cosVal = ((bax * bcx + bay * bcy) / (na * nc)).coerceIn(-1.0, 1.0)
+        return Math.toDegrees(kotlin.math.acos(cosVal))
+    }
 
     private fun median(values: List<Double>): Double {
         val sorted = values.sorted()

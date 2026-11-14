@@ -17,6 +17,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Serializable
@@ -213,7 +214,19 @@ object KinematicJsonBuilder {
             pauseAfterSec = round2(rep.pauseAfterSec)
         )
 
-        val (barPath, maxDevCm) = downsampleBarPath20Hz(rep.frames, variant, nearSide, scalePxPerCm, timeMapping, thresholds)
+        val activeStartMs = when (liftType) {
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -> ts.eccentricStartMs
+            LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS -> ts.concentricStartMs
+        }
+        val activeEndMs = when (liftType) {
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -> maxOf(activeStartMs, ts.lockoutMs)
+            LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS -> maxOf(activeStartMs, ts.repEndMs)
+        }
+        val activeBarFrames = rep.frames.filter {
+            it.numPosesDetected > 0 && it.timestampMs in activeStartMs..activeEndMs
+        }.ifEmpty { rep.frames.filter { it.numPosesDetected > 0 }.ifEmpty { rep.frames } }
+
+        val (barPath, maxDevCm) = downsampleBarPath20Hz(activeBarFrames, liftType, variant, nearSide, scalePxPerCm, timeMapping, thresholds)
 
         val startFrame = rep.frames.firstOrNull()
         val midFrame = findClosestFrame(rep.frames, ts.midPointMs)
@@ -280,8 +293,15 @@ object KinematicJsonBuilder {
         )
     }
 
+    private data class RawBarSampleCm(
+        val timestampMs: Long,
+        val absXCm: Double,
+        val absYCm: Double
+    )
+
     private fun downsampleBarPath20Hz(
         frames: List<PoseFrame>,
+        liftType: LiftType,
         variant: LiftVariant,
         nearSide: BodySide,
         scalePxPerCm: Double,
@@ -289,26 +309,52 @@ object KinematicJsonBuilder {
         thresholds: ThresholdConfig
     ): Pair<List<BarPathSampleCm>, Double> {
         if (frames.isEmpty() || scalePxPerCm <= 0.0) return emptyList<BarPathSampleCm>() to 0.0
-        fun loadPoint(f: PoseFrame) = if (variant.isSsb) {
+        fun loadPoint(f: PoseFrame) = if (liftType == LiftType.BACK_SQUAT) {
             Geometry.squatLoadProxy(f, nearSide, variant, scalePxPerCm, thresholds)?.pointPx
         } else {
             Geometry.barProxy(f, nearSide, thresholds)?.pointPx
         }
-        val startBar = frames.firstNotNullOfOrNull { loadPoint(it) }
-            ?: return emptyList<BarPathSampleCm>() to 0.0
         val toeSign = Geometry.toeDirectionSign(frames.first(), nearSide, thresholds)
 
+        val accepted = mutableListOf<RawBarSampleCm>()
+        for (f in frames) {
+            val bp = loadPoint(f) ?: continue
+            val cand = RawBarSampleCm(
+                timestampMs = f.timestampMs,
+                absXCm = bp.x / scalePxPerCm,
+                absYCm = bp.y / scalePxPerCm
+            )
+            val prev = accepted.lastOrNull()
+            if (prev == null) {
+                accepted += cand
+            } else {
+                val dtSec = ((cand.timestampMs - prev.timestampMs) / 1000.0).coerceAtLeast(0.016)
+                val speed2DCmPerS = hypot(cand.absXCm - prev.absXCm, cand.absYCm - prev.absYCm) / dtSec
+                val horizSpeedCmPerS = abs(cand.absXCm - prev.absXCm) / dtSec
+                if (speed2DCmPerS <= 280.0 && horizSpeedCmPerS <= 150.0) {
+                    accepted += cand
+                }
+            }
+        }
+        if (accepted.isEmpty()) return emptyList<BarPathSampleCm>() to 0.0
+
+        val smoothed = accepted.indices.map { idx ->
+            val winX = (-2..2).map { off -> accepted[(idx + off).coerceIn(0, accepted.lastIndex)].absXCm }.sorted()
+            val winY = (-1..1).map { off -> accepted[(idx + off).coerceIn(0, accepted.lastIndex)].absYCm }.sorted()
+            RawBarSampleCm(accepted[idx].timestampMs, winX[winX.size / 2], winY[winY.size / 2])
+        }
+
+        val startBar = smoothed.first()
         val samples = mutableListOf<BarPathSampleCm>()
         var lastSampleSentMs = Long.MIN_VALUE
         var maxHorizDevCm = 0.0
 
-        for (f in frames) {
-            val bp = loadPoint(f) ?: continue
-            val dxCm = ((bp.x - startBar.x) * toeSign) / scalePxPerCm
-            val dyCm = (startBar.y - bp.y) / scalePxPerCm
+        for (pt in smoothed) {
+            val dxCm = (pt.absXCm - startBar.absXCm) * toeSign
+            val dyCm = startBar.absYCm - pt.absYCm
             maxHorizDevCm = maxOf(maxHorizDevCm, abs(dxCm))
 
-            val sentMs = timeMapping.rawToSentMs(f.timestampMs)
+            val sentMs = timeMapping.rawToSentMs(pt.timestampMs)
             // ~20 Hz = 50 ms step
             if (lastSampleSentMs == Long.MIN_VALUE || (sentMs - lastSampleSentMs) >= 45L) {
                 lastSampleSentMs = sentMs

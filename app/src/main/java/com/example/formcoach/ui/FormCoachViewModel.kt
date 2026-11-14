@@ -103,7 +103,7 @@ data class SetSetupUiState(
     val liftType: LiftType = LiftType.DEADLIFT,
     val liftVariant: LiftVariant = LiftVariant.CONVENTIONAL,
     val variantLockedByUser: Boolean = false,
-    val loadText: String = "100",
+    val loadText: String = "",
     val loadUnits: LoadUnits = LoadUnits.KG,
     val targetRepsText: String = "5",
     val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
@@ -1190,8 +1190,21 @@ class FormCoachController(
                 latestReport.issuesJson.contains("Technique fault ", ignoreCase = true)
             val hasDuplicateRepIndices = reps.count { it.counted } != reps.filter { it.counted }.map { it.repIndex }.distinct().size
             val needsSixteenToFourteenTrimSync = s.videoUri?.endsWith("_trimmed.mp4") == true && reps.count { it.counted } in listOf(9, 13, 16)
+            val countedRoms = reps.filter { it.counted }.map { it.romCm }
+            val hasLegacySquatWristArtifact = s.lift == LiftType.BACK_SQUAT.name && reps.any { it.counted } && (
+                reps.any { it.maxBarDeviationCm > 12.0 || it.romCm < 50.0 } ||
+                    (countedRoms.size >= 2 && (countedRoms.maxOrNull()!! - countedRoms.minOrNull()!!) > 15.0)
+                )
+            val hasImpossibleVelocityOrDefaultLoad = reps.any { it.meanVelocityMpS > 2.4 || it.peakVelocityMpS > 3.5 } ||
+                (s.load == 100.0 && s.videoUri?.contains("live_set_") == true) ||
+                hasLegacySquatWristArtifact
             val needsRepair = lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
-                (s.trimmedStartMs > s.trimmedEndMs || reps.none { it.counted } || hasDuplicateRepIndices || needsSixteenToFourteenTrimSync || hasLegacyFakeOrJargonReport)
+                (s.trimmedStartMs > s.trimmedEndMs ||
+                    reps.none { it.counted } ||
+                    hasDuplicateRepIndices ||
+                    needsSixteenToFourteenTrimSync ||
+                    hasImpossibleVelocityOrDefaultLoad ||
+                    hasLegacyFakeOrJargonReport)
             if (needsRepair) {
                 runCatching { pass.repairSetSegmentationFromLandmarks(s.id) }
             }

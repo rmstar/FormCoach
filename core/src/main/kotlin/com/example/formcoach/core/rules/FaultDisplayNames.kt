@@ -21,64 +21,80 @@ object FaultDisplayNames {
 
     private val TITLES: Map<String, String> = mapOf(
         // Deadlift
-        "DL-1" to "Bar Started Too Far From Your Shins",
-        "DL-2" to "Shoulders Started Ahead of the Bar",
-        "DL-3" to "Shoulders Started Behind the Bar",
-        "DL-4" to "Hips Started High at Setup",
-        "DL-5" to "Hips Started Too Low (Squatting the Pull)",
-        "DL-6" to "Elbows Bent as the Bar Left the Floor",
-        "DL-7" to "Hips Shot Up Early",
-        "DL-8" to "Bar Drifted Away From Your Legs",
-        "DL-9" to "Stopped Slightly Short of Full Lockout",
-        "DL-10" to "Leaned Back Past Vertical at Lockout",
-        "DL-11" to "Knees Bent Forward Early on Descent",
-        "DL-12" to "Lower Back Rounded Under Load",
-        "DL-13" to "Bar Speed Slowed on Later Reps",
+        "DL-1" to "Bar started too far from your shins",
+        "DL-2" to "Shoulders started ahead of the bar",
+        "DL-3" to "Shoulders started behind the bar",
+        "DL-4" to "Hips started high at setup",
+        "DL-5" to "Hips started too low (squatting the pull)",
+        "DL-6" to "Elbows bent as the bar left the floor",
+        "DL-7" to "Hips shot up early",
+        "DL-8" to "Bar drifted away from your legs",
+        "DL-9" to "Stopped slightly short of full lockout",
+        "DL-10" to "Leaned back past vertical at lockout",
+        "DL-11" to "Knees bent forward early on descent",
+        "DL-12" to "Lower back rounded under load",
+        "DL-13" to "Bar speed slowed on later reps",
 
         // Back Squat
-        "SQ-1" to "Squat Stopped Above Target Depth",
-        "SQ-2" to "Hips Rose Faster Than Your Chest",
-        "SQ-3" to "Bar Drifted Forward Toward Your Toes",
-        "SQ-4" to "Heels Lifted Off the Floor",
-        "SQ-5" to "Lowered Too Quickly Into the Bottom",
-        "SQ-6" to "Stopped Short of Standing Tall",
-        "SQ-7" to "Forward-and-Back Bar Path Swing",
-        "SQ-8" to "Knees Caved Inward on Ascent",
-        "SQ-9" to "Hips Tucked Under at the Bottom",
-        "SQ-10" to "Squat Speed Slowed Across the Set",
-        "SQ-11" to "Hips Shifted to One Side",
-        "SQ-12" to "Upper Back Folded Forward Under the Bar",
+        "SQ-1" to "Squat stopped above target depth",
+        "SQ-2" to "Hips rose faster than your chest",
+        "SQ-3" to "Bar drifted forward toward your toes",
+        "SQ-4" to "Heels lifted off the floor",
+        "SQ-5" to "Lowered too quickly into the bottom",
+        "SQ-6" to "Stopped short of standing tall",
+        "SQ-7" to "Forward-and-back bar path swing",
+        "SQ-8" to "Knees caved inward on ascent",
+        "SQ-9" to "Hips tucked under at the bottom",
+        "SQ-10" to "Squat speed slowed across the set",
+        "SQ-11" to "Hips shifted to one side",
+        "SQ-12" to "Upper back folded forward under the bar",
 
         // Bench Press
-        "BP-1" to "Bar Touched Too High Toward Neck",
-        "BP-2" to "Forearms Angled Instead of Stacked",
-        "BP-3" to "Pressed Straight Up Instead of Back Toward Rack",
-        "BP-4" to "Hips Lifted Off the Bench",
-        "BP-5" to "Bounced the Bar Off Your Chest",
-        "BP-6" to "Wrists Bent Back Under the Bar",
-        "BP-7" to "Elbows Stopped Short of Full Lockout",
-        "BP-8" to "Uneven Press or Elbow Flare",
-        "BP-9" to "Feet Shifted During the Press",
-        "BP-10" to "Bench Speed Slowed Across the Set",
-        "BP-ECC" to "Lowered Too Quickly to Your Chest",
+        "BP-1" to "Bar touched too high toward neck",
+        "BP-2" to "Forearms angled instead of stacked",
+        "BP-3" to "Pressed straight up instead of back toward rack",
+        "BP-4" to "Hips lifted off the bench",
+        "BP-5" to "Bounced the bar off your chest",
+        "BP-6" to "Wrists bent back under the bar",
+        "BP-7" to "Elbows stopped short of full lockout",
+        "BP-8" to "Uneven press or elbow flare",
+        "BP-9" to "Feet shifted during the press",
+        "BP-10" to "Bench speed slowed across the set",
+        "BP-ECC" to "Lowered too quickly to your chest",
 
         // Overhead Press
-        "OP-1" to "Leaned Back Excessively During Press",
-        "OP-2" to "Bar Looped Out Around Your Face",
-        "OP-3" to "Bar Finished Forward of Your Shoulders",
-        "OP-4" to "Elbows Dropped Behind the Bar at Setup",
-        "OP-5" to "Used Leg Drive Instead of Strict Press",
-        "OP-6" to "Bar Started Too Far in Front of Shoulders",
-        "OP-7" to "Pressing Speed Slowed Across the Set",
-        "OP-8" to "Uneven Press or Tilted Lockout",
-        "OP-ECC" to "Lowered Too Quickly to Your Shoulders",
+        "OP-1" to "Leaned back excessively during press",
+        "OP-2" to "Bar looped out around your face",
+        "OP-3" to "Bar finished forward of your shoulders",
+        "OP-4" to "Elbows dropped behind the bar at setup",
+        "OP-5" to "Used leg drive instead of strict press",
+        "OP-6" to "Bar started too far in front of shoulders",
+        "OP-7" to "Pressing speed slowed across the set",
+        "OP-8" to "Uneven press or tilted lockout",
+        "OP-ECC" to "Lowered too quickly to your shoulders",
 
         // Live coaching events
-        "FRAMING_READY" to "Camera Framed",
-        "SET_READY" to "Setup Ready",
-        "POSITIVE_BETTER" to "Improved Rep",
-        "POSITIVE_GOOD" to "Clean Rep"
+        "FRAMING_READY" to "Camera framed",
+        "SET_READY" to "Setup ready",
+        "POSITIVE_BETTER" to "Improved rep",
+        "POSITIVE_GOOD" to "Clean rep"
     )
+
+    fun toSentenceCase(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val prefixMatch = Regex("""^(#\d+\s+)""").find(trimmed)
+        val prefix = prefixMatch?.value.orEmpty()
+        val body = trimmed.removePrefix(prefix)
+        if (body.isEmpty()) return trimmed
+        val lowered = body.lowercase()
+        val firstAlphaIdx = lowered.indexOfFirst { it.isLetter() }
+        if (firstAlphaIdx < 0) return prefix + lowered
+        return prefix +
+            lowered.substring(0, firstAlphaIdx) +
+            lowered[firstAlphaIdx].uppercaseChar() +
+            lowered.substring(firstAlphaIdx + 1)
+    }
 
     private val CODE_TOKEN_REGEX = Regex("""\b(?:DL|SQ|BP|OP)-\d+\b""", RegexOption.IGNORE_CASE)
     private val PAREN_CODE_REGEX = Regex(
@@ -102,37 +118,37 @@ object FaultDisplayNames {
         val normId = faultIdOrTitle.trim().uppercase()
         if (normId == "DL-1") {
             return if (measuredValue != null && measuredValue < 0.0) {
-                "Bar Started Too Close to Your Ankles"
+                "Bar started too close to your ankles"
             } else {
-                "Bar Started Too Far From Your Shins"
+                "Bar started too far from your shins"
             }
         }
         if (normId == "SQ-11" && measuredValue != null && measuredValue != 0.0) {
             return if (measuredValue > 0.0) {
-                "Hips Shifted Toward Your Left Side"
+                "Hips shifted toward your left side"
             } else {
-                "Hips Shifted Toward Your Right Side"
+                "Hips shifted toward your right side"
             }
         }
         if (normId == "OP-3" && measuredValue != null && measuredValue >= 60.0) {
-            return "Elbows Stopped Short of Full Lockout"
+            return "Elbows stopped short of full lockout"
         }
         if (normId == "OP-8" && measuredValue != null && measuredValue != 0.0) {
             return if (measuredValue > 0.0) {
-                "Right Arm Lagged Behind Your Left"
+                "Right arm lagged behind your left"
             } else {
-                "Left Arm Lagged Behind Your Right"
+                "Left arm lagged behind your right"
             }
         }
         if (normId == "BP-8" && measuredValue != null && measuredValue != 0.0) {
             return if (measuredValue > 0.0) {
-                "Right Arm Lagged Behind Your Left"
+                "Right arm lagged behind your left"
             } else {
-                "Left Arm Lagged Behind Your Right"
+                "Left arm lagged behind your right"
             }
         }
         val mapped = TITLES[normId]
-        val cleanFallback = fallbackTitle?.let(::sanitizeUserText)?.takeIf { it.isNotBlank() }
+        val cleanFallback = fallbackTitle?.let(::sanitizeUserText)?.takeIf { it.isNotBlank() }?.let(::toSentenceCase)
         // For catalog faults, prefer our clear plain-English title over terse cues or raw model codes
         if (mapped != null) {
             val isGenericOrAmbiguousFallback = cleanFallback == null ||
@@ -143,7 +159,7 @@ object FaultDisplayNames {
                 return mapped
             }
         }
-        return cleanFallback ?: mapped ?: sanitizeUserText(faultIdOrTitle).ifBlank { "Form Adjustment" }
+        return cleanFallback ?: mapped ?: toSentenceCase(sanitizeUserText(faultIdOrTitle)).ifBlank { "Form adjustment" }
     }
 
     fun titleFor(faultIdOrTitle: String, fallbackTitle: String? = null): String {
@@ -153,21 +169,21 @@ object FaultDisplayNames {
     fun shortLabelForFaultId(faultId: String, measuredValue: Double? = null): String {
         val normId = faultId.trim().uppercase()
         if (normId == "DL-1" && measuredValue != null && measuredValue < 0.0) {
-            return "Bar Started Too Close to Your Ankles"
+            return "Bar started too close to your ankles"
         }
         if (normId == "SQ-11" && measuredValue != null && measuredValue != 0.0) {
-            return if (measuredValue > 0.0) "Hips Shifted Toward Your Left Side" else "Hips Shifted Toward Your Right Side"
+            return if (measuredValue > 0.0) "Hips shifted toward your left side" else "Hips shifted toward your right side"
         }
         if (normId == "OP-3" && measuredValue != null && measuredValue >= 60.0) {
-            return "Elbows Stopped Short of Full Lockout"
+            return "Elbows stopped short of full lockout"
         }
         if (normId == "OP-8" && measuredValue != null && measuredValue != 0.0) {
-            return if (measuredValue > 0.0) "Right Arm Lagged Behind Your Left" else "Left Arm Lagged Behind Your Right"
+            return if (measuredValue > 0.0) "Right arm lagged behind your left" else "Left arm lagged behind your right"
         }
         if (normId == "BP-8" && measuredValue != null && measuredValue != 0.0) {
-            return if (measuredValue > 0.0) "Right Arm Lagged Behind Your Left" else "Left Arm Lagged Behind Your Right"
+            return if (measuredValue > 0.0) "Right arm lagged behind your left" else "Left arm lagged behind your right"
         }
-        return TITLES[normId] ?: sanitizeUserText(faultId).ifBlank { "Form Check" }
+        return TITLES[normId] ?: toSentenceCase(sanitizeUserText(faultId)).ifBlank { "Form check" }
     }
 
     fun directionalCueFor(faultId: String, measuredValue: Double?, fallbackCue: String?): String {

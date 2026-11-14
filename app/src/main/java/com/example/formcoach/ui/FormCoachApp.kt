@@ -2727,11 +2727,18 @@ fun PostSetReviewScreen(
         runCatching { LiftVariant.valueOf(reviewState.setEntity?.variant ?: "").displayName }
             .getOrDefault("")
     }
-    val friendlyStatusLabel = remember(reviewState.setEntity?.status, reviewState.isAnalyzing) {
+    val friendlyStatusLabel = remember(
+        reviewState.setEntity?.status,
+        reviewState.report?.mode,
+        reviewState.isAnalyzing,
+        countedReps.size
+    ) {
         when {
             reviewState.isAnalyzing -> "Analyzing…"
-            reviewState.setEntity?.status == "queued" -> "Waiting for Wi-Fi"
-            else -> "Ready"
+            reviewState.setEntity?.status == "queued" -> "Waiting for Wi-Fi (AI Queued)"
+            countedReps.isEmpty() -> "0 Reps Detected"
+            reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only" -> "AI Video + Pose"
+            else -> "On-Device Pose Only"
         }
     }
 
@@ -2775,9 +2782,13 @@ fun PostSetReviewScreen(
             }
             Text(
                 text = friendlyStatusLabel,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (reviewState.setEntity?.status == "queued") Color(0xFFFFB300) else Color(0xFF00E676),
+                color = when {
+                    reviewState.setEntity?.status == "queued" || countedReps.isEmpty() -> Color(0xFFFFB300)
+                    reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only" -> Color(0xFF00E676)
+                    else -> Color(0xFF38BDF8)
+                },
                 modifier = Modifier.testTag("review_set_status")
             )
         }
@@ -3758,7 +3769,7 @@ fun PostSetReviewScreen(
                                 Text(
                                     text = String.format(
                                         Locale.US,
-                                        "Range: %.0f cm • Avg speed: %.2f m/s • Drift: %.1f cm",
+                                        "Vertical travel: %.0f cm • Upward speed: %.2f m/s • Horiz. drift: %.1f cm",
                                         rep.romCm,
                                         rep.meanVelocityMpS,
                                         rep.maxBarDeviationCm
@@ -4295,6 +4306,7 @@ fun HistoryScreen(
             ) {
                 LongitudinalTrendsHybridSection(
                     report = trendReport,
+                    totalMatchingSetsCount = filteredSets.size,
                     onOpenSetReview = onSelectSet
                 )
             }
@@ -4315,11 +4327,20 @@ fun HistoryScreen(
                     val timestampLabel = formatWorkoutTimestamp(set.createdAt)
                     val summaryPreview = summariesBySetId[set.id]?.let(FaultDisplayNames::sanitizeUserText)
                     val videoFile = set.videoUri?.let(::File)
-                    val statusDisplay = when (set.status) {
-                        "queued" -> "Waiting for Wi-Fi"
-                        "analyzed" -> "AI Reviewed"
-                        else -> "Reviewed"
+                    val statusDisplay = when {
+                        set.status == "queued" -> "Waiting for Wi-Fi (AI Queued)"
+                        repCount == 0 -> "0 Reps Detected (No AI Run)"
+                        set.status == "analyzed" -> "AI Video + Pose"
+                        else -> "On-Device Pose Only"
                     }
+                    val statusBadgeColor = when {
+                        set.status == "queued" || repCount == 0 -> Color(0xFFFFB300)
+                        set.status == "analyzed" -> Color(0xFF00E676)
+                        else -> Color(0xFF38BDF8)
+                    }
+                    val loadInfo = set.load?.let { ld ->
+                        String.format(Locale.US, " • %.0f %s", ld, set.units)
+                    } ?: ""
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
                         modifier = Modifier
@@ -4340,12 +4361,18 @@ fun HistoryScreen(
                                     fontSize = 17.sp,
                                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 )
-                                Text(
-                                    text = statusDisplay,
-                                    color = if (set.status == "queued") Color(0xFFFFB300) else Color(0xFF00E676),
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
-                                )
+                                Surface(
+                                    color = statusBadgeColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = statusDisplay,
+                                        color = statusBadgeColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
 
                             if (timestampLabel.isNotBlank()) {
@@ -4377,7 +4404,7 @@ fun HistoryScreen(
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
-                                        text = "$repLabel • ${durationSec}s set",
+                                        text = "$repLabel$loadInfo • ${durationSec}s set",
                                         color = Color.White,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp,

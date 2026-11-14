@@ -14,10 +14,12 @@ import com.example.formcoach.core.overlay.FaultEvidenceCalculator
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrameSmoother
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.LiftStateMachine
+import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SquatVariantClassifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -225,13 +227,14 @@ class SquatVariantAndRulesTest {
         assertNotNull(rep3Shift)
         assertTrue(rep3Shift!!.measuredValue > 3.5)
         assertEquals(
-            "Hips Shifted Toward Your Left Side",
+            "Hips shifted toward your left side",
             FaultDisplayNames.directionalTitleFor("SQ-11", rep3Shift.measuredValue)
         )
         assertEquals(
-            "Hips Shifted Toward Your Right Side",
+            "Hips shifted toward your right side",
             FaultDisplayNames.directionalTitleFor("SQ-11", -5.2)
         )
+        assertEquals("Hips rose faster than your chest", FaultDisplayNames.titleFor("SQ-2"))
 
         // Front-view FaultEvidenceCalculator generates measured geometric overlays for SQ-8 and SQ-11
         val bFrame = smFront.snapshot().completedReps[1].frames.let { it[it.size / 2] }
@@ -298,5 +301,100 @@ class SquatVariantAndRulesTest {
         touchAndGoHighFrames.forEach { liveNoPause.processFrame(it) }
         val summary = liveNoPause.buildCompletedSetSummary()
         assertTrue("Rep 1 card must surface SQ-1 cue", summary.repCards.first().faultIds.contains("SQ-1"))
+    }
+
+    @Test
+    fun `plate-occluded wrists and 45-degree rear-oblique squat count all reps without velocity spikes`() {
+        // 1. 5-rep side-view squat with 45 lb bumper plate occluding wrists + single-frame shoulder jump
+        val fiveRepSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 5,
+            setupHoldSec = 0.35,
+            interRepPauseSec = 0.35
+        )
+        val plateOccludedFrames = SyntheticLiftGenerator.generateRawFrames(fiveRepSpec).mapIndexed { i, f ->
+            val lms = f.imageLandmarks.mapIndexed { lmIdx, lm ->
+                when (lmIdx) {
+                    LandmarkIndex.LEFT_WRIST.index, LandmarkIndex.RIGHT_WRIST.index ->
+                        lm.copy(visibility = 0.05) // Wrists blocked behind 45 lb plate
+                    LandmarkIndex.LEFT_SHOULDER.index ->
+                        if (i in listOf(42, 43)) lm.copy(y = 0.58) else lm // Plate edge snap
+                    else -> lm
+                }
+            }
+            f.copy(imageLandmarks = lms)
+        }
+        val locPlate = SetLocalizer.localizeAndSegment(
+            rawFrames = plateOccludedFrames,
+            liftType = LiftType.BACK_SQUAT,
+            overrideScalePxPerCm = fiveRepSpec.scalePxPerCm
+        )
+        assertEquals(5, locPlate.stateMachineSnapshot.repCount)
+        assertTrue(
+            "All counted reps must have physically plausible concentric velocity (< 2.0 m/s)",
+            locPlate.stateMachineSnapshot.completedReps.all { it.meanConcentricVelocityMpS in 0.15..1.90 && it.peakConcentricVelocityMpS <= 2.50 }
+        )
+
+        // 2. 3-rep 45-degree rear-oblique squat (wide-grip wrists flickering in & out + staggered ankle Y)
+        val rearObliqueSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3
+        )
+        val rearObliqueFrames = SyntheticLiftGenerator.generateRawFrames(rearObliqueSpec).mapIndexed { idx, f ->
+            val lms = f.imageLandmarks.mapIndexed { lmIdx, lm ->
+                when (lmIdx) {
+                    LandmarkIndex.LEFT_WRIST.index ->
+                        lm.copy(x = 0.34, visibility = if (idx % 17 in 5..8) 0.85 else 0.10)
+                    LandmarkIndex.RIGHT_WRIST.index ->
+                        lm.copy(x = 0.66, visibility = if (idx % 19 in 10..14) 0.88 else 0.10)
+                    LandmarkIndex.RIGHT_ANKLE.index ->
+                        lm.copy(y = (lm.y + 0.06).coerceAtMost(0.95)) // 45-deg perspective foot stagger
+                    else -> lm
+                }
+            }
+            f.copy(imageLandmarks = lms)
+        }
+        assertEquals(CameraViewAngle.OBLIQUE, FramingEvaluator.classifyViewAngle(rearObliqueFrames.first()))
+        val locOblique = SetLocalizer.localizeAndSegment(
+            rawFrames = rearObliqueFrames,
+            liftType = LiftType.BACK_SQUAT,
+            overrideScalePxPerCm = rearObliqueSpec.scalePxPerCm
+        )
+        assertEquals(3, locOblique.stateMachineSnapshot.repCount)
+        val roms = locOblique.stateMachineSnapshot.completedReps.map { it.romCm }
+        assertTrue(
+            "Oblique squat ROM must remain consistent across reps without wrist-anchor jumps: $roms",
+            (roms.maxOrNull()!! - roms.minOrNull()!!) <= 5.0
+        )
+        val obliqueEval = RulesEngine.evaluateSet(
+            reps = locOblique.stateMachineSnapshot.completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = locOblique.nearSide,
+            scalePxPerCm = locOblique.scalePxPerCm,
+            cameraViewAngle = CameraViewAngle.OBLIQUE
+        )
+        assertTrue(obliqueEval.repEvaluations.all { r -> r.notEvaluated.any { it.faultId == "SQ-1" && it.reason == "oblique_view" } })
+        val kinPayload = com.example.formcoach.core.gemini.KinematicJsonBuilder.buildPayload(
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.HIGH_BAR,
+            load = null,
+            units = com.example.formcoach.core.config.LoadUnits.KG,
+            nearSide = locOblique.nearSide,
+            framingState = com.example.formcoach.core.pose.FramingOverallState.AMBER,
+            scalePxPerCm = locOblique.scalePxPerCm,
+            poseFpsStats = com.example.formcoach.core.gemini.PoseFpsStats(30.0, 27.0),
+            segmentedReps = locOblique.stateMachineSnapshot.completedReps,
+            ruleEvaluation = obliqueEval,
+            timeMapping = com.example.formcoach.core.time.RecordingTimeMapping(
+                actualSyncTrimStartMs = 0L,
+                storedClipDurationMs = 20_000L,
+                restCompressionTable = com.example.formcoach.core.time.RestCompressionTable.identity(20_000L)
+            )
+        )
+        assertTrue(
+            "Flickering wide-grip wrists must never create horizontal bar-path loops or inflated drift",
+            kinPayload.reps.all { it.maxHorizontalBarDeviationCm <= 6.0 }
+        )
     }
 }

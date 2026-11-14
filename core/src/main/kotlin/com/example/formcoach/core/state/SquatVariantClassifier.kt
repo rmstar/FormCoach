@@ -113,6 +113,7 @@ object SquatVariantClassifier {
             clusterMedianDwellSec != null &&
             clusterMedianDwellSec >= thresholds.sqBoxMinBottomDwellSec &&
             (boxCluster.size == 1 || clusterDepthStdDevCm <= thresholds.sqBoxMaxDepthStdDevCm) &&
+            (clusterMedianShinDeg == null || clusterMedianShinDeg <= 22.0) &&
             // Distinguish box sit from ultra-deep knees-past-toes ATG pause squat (> 12 cm below knee with > 30 deg shin)
             !(clusterMedianDepthCm != null && clusterMedianDepthCm > 12.0 && (clusterMedianShinDeg ?: 0.0) > 30.0)
 

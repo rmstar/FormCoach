@@ -192,7 +192,7 @@ class FaultEvidenceCalculatorTest {
             assertTrue(human.length >= 6)
         }
         assertEquals(
-            "Hips Shot Up Early",
+            "Hips shot up early",
             FaultDisplayNames.titleFor("DL-7", "#1 Hips Shot Up Early (DL-7)").removePrefix("#1 ")
         )
         assertEquals(

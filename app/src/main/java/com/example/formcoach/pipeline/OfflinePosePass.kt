@@ -83,7 +83,7 @@ data class SetProcessingRequest(
     val liftType: LiftType,
     val liftVariant: LiftVariant = defaultVariantFor(liftType),
     val variantLockedByUser: Boolean = false,
-    val loadKgOrLb: Double? = 100.0,
+    val loadKgOrLb: Double? = null,
     val loadUnits: LoadUnits = LoadUnits.KG,
     val targetReps: Int? = 5,
     val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
@@ -1327,6 +1327,46 @@ class OfflinePosePass(
             runCatching { landmarkFile.writeText(LandmarkStreamFile.toJsonString(sanitizedStream)) }
         }
 
+        val repairSquatCls = if (liftType == LiftType.BACK_SQUAT) {
+            SquatVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                scalePxPerCm = localized.scalePxPerCm,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val repairOhpCls = if (liftType == LiftType.OVERHEAD_PRESS) {
+            OverheadPressVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val repairBenchCls = if (liftType == LiftType.BENCH_PRESS) {
+            BenchVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val effectiveVariant = repairSquatCls?.detectedVariant
+            ?: repairOhpCls?.detectedVariant
+            ?: repairBenchCls?.detectedVariant
+            ?: variant
+        val cameraViewAngle = repairSquatCls?.cameraViewAngle
+            ?: repairOhpCls?.cameraViewAngle
+            ?: repairBenchCls?.cameraViewAngle
+            ?: SquatVariantClassifier.dominantViewAngle(
+                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                thresholds = thresholds
+            )
+
         val ruleEval = RulesEngine.evaluateSet(
             reps = segmentedReps,
             liftType = liftType,
@@ -1335,17 +1375,24 @@ class OfflinePosePass(
             profileHeightCm = heightCm,
             squatDepthMode = settings.squatDepthMode,
             thresholds = thresholds,
-            variant = variant
+            variant = effectiveVariant,
+            cameraViewAngle = cameraViewAngle,
+            estimatedBoxDepthBelowKneeCm = repairSquatCls?.estimatedBoxDepthBelowKneeCm
         )
         val poseFpsStats = runCatching {
             json.decodeFromString(PoseFpsStats.serializer(), setEntity.poseFpsStatsJson)
         }.getOrDefault(PoseFpsStats(30.0, 27.0))
         val framingState = runCatching { FramingOverallState.valueOf(setEntity.framingStatus) }
             .getOrDefault(FramingOverallState.AMBER)
+        val cleanedLoad = if (setEntity.load == 100.0 && setEntity.videoUri?.contains("live_set_") == true) {
+            null
+        } else {
+            setEntity.load
+        }
         val kinematicPayload = KinematicJsonBuilder.buildPayload(
             liftType = liftType,
-            variant = variant,
-            load = setEntity.load,
+            variant = effectiveVariant,
+            load = cleanedLoad,
             units = units,
             nearSide = localized.nearSide,
             framingState = framingState,
@@ -1414,61 +1461,68 @@ class OfflinePosePass(
 
         val inferredRecordedAt = setEntity.videoUri?.let { SetProcessingRequest.extractEpochMsFromFileName(File(it)) }
             ?: setEntity.createdAt
+        val existingReport = dao.getLatestReportForSet(setId)
+        val hasRealAiReport = existingReport != null && existingReport.mode != "rules_only"
         dao.updateSet(
             setEntity.copy(
+                variant = effectiveVariant.name,
+                load = cleanedLoad,
                 nearSide = localized.nearSide.name,
                 scalePxPerCm = localized.scalePxPerCm,
                 videoDurationMs = max(setEntity.videoDurationMs, safeTrimEnd),
                 trimmedStartMs = safeTrimStart,
                 trimmedEndMs = safeTrimEnd,
+                status = if (hasRealAiReport) "analyzed" else "rules_only",
                 createdAt = inferredRecordedAt
             )
         )
 
-        val fallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
-            liftType = liftType,
-            ruleEvaluation = ruleEval,
-            segmentedReps = segmentedReps,
-            timeMapping = timeMapping
-        )
-        val rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
-        val validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues
-        val reportId = dao.insertCoachReport(
-            CoachReportEntity(
-                setId = setId,
-                model = "rules-only",
-                mode = "rules_only",
-                requestTokenEstimate = 0,
-                latencyMs = 0L,
-                rawJson = rawReportJson,
-                summary = fallback.summary,
-                issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), fallback.issues),
-                positivesJson = json.encodeToString(ListSerializer(String.serializer()), fallback.positives),
-                nextSetFocus = fallback.nextSetFocus,
-                safetyFlag = fallback.safetyFlag,
-                disagreementNotes = fallback.disagreementWithMeasurements,
-                cameraFeedback = fallback.cameraFeedback,
-                createdAt = clock.nowMs()
-            )
-        )
-        val trimmedFile = setEntity.videoUri?.let(::File)
-        if (trimmedFile != null && trimmedFile.exists()) {
-            cutAndPersistIssueSnippets(
-                reportId = reportId,
-                validatedIssues = validatedIssues,
-                timeMapping = timeMapping,
-                trimmedFile = trimmedFile,
-                baseName = "set_${setId}_repair_${reportId}",
-                smoothedFrames = localized.smoothedFrames,
+        if (!hasRealAiReport) {
+            val fallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+                liftType = liftType,
+                ruleEvaluation = ruleEval,
                 segmentedReps = segmentedReps,
-                nearSide = localized.nearSide,
-                scalePxPerCm = localized.scalePxPerCm,
-                profileHeightCm = heightCm,
-                thresholds = thresholds
+                timeMapping = timeMapping
             )
-        }
-        if (segmentedReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
-            runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP) }
+            val rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
+            val validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues
+            val reportId = dao.insertCoachReport(
+                CoachReportEntity(
+                    setId = setId,
+                    model = "rules-only",
+                    mode = "rules_only",
+                    requestTokenEstimate = 0,
+                    latencyMs = 0L,
+                    rawJson = rawReportJson,
+                    summary = fallback.summary,
+                    issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), fallback.issues),
+                    positivesJson = json.encodeToString(ListSerializer(String.serializer()), fallback.positives),
+                    nextSetFocus = fallback.nextSetFocus,
+                    safetyFlag = fallback.safetyFlag,
+                    disagreementNotes = fallback.disagreementWithMeasurements,
+                    cameraFeedback = fallback.cameraFeedback,
+                    createdAt = clock.nowMs()
+                )
+            )
+            val trimmedFile = setEntity.videoUri?.let(::File)
+            if (trimmedFile != null && trimmedFile.exists()) {
+                cutAndPersistIssueSnippets(
+                    reportId = reportId,
+                    validatedIssues = validatedIssues,
+                    timeMapping = timeMapping,
+                    trimmedFile = trimmedFile,
+                    baseName = "set_${setId}_repair_${reportId}",
+                    smoothedFrames = localized.smoothedFrames,
+                    segmentedReps = segmentedReps,
+                    nearSide = localized.nearSide,
+                    scalePxPerCm = localized.scalePxPerCm,
+                    profileHeightCm = heightCm,
+                    thresholds = thresholds
+                )
+            }
+            if (segmentedReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
+                runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP) }
+            }
         }
         true
     }

@@ -639,7 +639,7 @@ object Geometry {
             }
         }
 
-        return List(frames.size) { i ->
+        val rawVelocities = List(frames.size) { i ->
             val prevIdx = maxOf(0, i - 1)
             val nextIdx = minOf(frames.lastIndex, i + 1)
             val yPrev = yPositionsCm[prevIdx]
@@ -650,6 +650,81 @@ object Geometry {
                 cmPerSec / 100.0
             } else {
                 0.0
+            }
+        }
+        return rejectLandmarkVelocitySpikes(rawVelocities)
+    }
+
+    /**
+     * Occlusion-stabilized vertical bar velocity (m/s) for Back Squat concentric phases.
+     * In a Back Squat the barbell rests directly on the upper traps/shoulders, while 45 lb bumper
+     * plates or oblique rear angles frequently occlude the wrists (and occasionally snap the shoulder
+     * landmark downward onto the plate edge). Tracks upper-back/shoulder rise when anatomically valid
+     * above the hip and consistent with hip ascent, falling back seamlessly to hip ascent on occluded frames.
+     */
+    fun squatConcentricVelocitiesMpS(
+        frames: List<PoseFrame>,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): List<Double> {
+        if (frames.isEmpty() || scalePxPerCm <= 0.0) return emptyList()
+        if (frames.size == 1) return listOf(0.0)
+
+        val farSide = nearSide.opposite()
+        val hipHeightsCm = frames.map { f ->
+            effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
+                ?.let { (f.frameHeightPx - it.pointPx.y) / scalePxPerCm }
+        }
+        val shoulderHeightsCm = frames.mapIndexed { idx, f ->
+            val sh = effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
+            val hipH = hipHeightsCm[idx]
+            val shH = sh?.let { (f.frameHeightPx - it.pointPx.y) / scalePxPerCm }
+            // Reject plate-occluded shoulder detections collapsed onto or below the hip (< 12 cm vertical torso span)
+            if (shH != null && (hipH == null || (shH - hipH) >= 12.0)) shH else null
+        }
+
+        val raw = List(frames.size) { i ->
+            val prevIdx = maxOf(0, i - 1)
+            val nextIdx = minOf(frames.lastIndex, i + 1)
+            val dtSec = (frames[nextIdx].timestampMs - frames[prevIdx].timestampMs) / 1000.0
+            if (dtSec <= 1e-4) {
+                0.0
+            } else {
+                val hPrev = hipHeightsCm[prevIdx]
+                val hNext = hipHeightsCm[nextIdx]
+                val vHip = if (hPrev != null && hNext != null) ((hNext - hPrev) / dtSec) / 100.0 else null
+                val sPrev = shoulderHeightsCm[prevIdx]
+                val sNext = shoulderHeightsCm[nextIdx]
+                val vSh = if (sPrev != null && sNext != null) ((sNext - sPrev) / dtSec) / 100.0 else null
+                when {
+                    vSh != null && abs(vSh) <= 2.3 && (vHip == null || abs(vSh - vHip) <= 0.90) -> vSh
+                    vHip != null && abs(vHip) <= 2.3 -> vHip
+                    else -> 0.0
+                }
+            }
+        }
+        return rejectLandmarkVelocitySpikes(raw)
+    }
+
+    /**
+     * POSE-13: Suppresses physically impossible single-frame landmark teleportation spikes
+     * (> 2.6 m/s on barbell lifts caused by plate/rack occlusion snap-back).
+     */
+    private fun rejectLandmarkVelocitySpikes(velocities: List<Double>, maxPlausibleMpS: Double = 2.6): List<Double> {
+        if (velocities.isEmpty()) return velocities
+        return List(velocities.size) { i ->
+            val v = velocities[i]
+            if (abs(v) <= maxPlausibleMpS) {
+                v
+            } else {
+                val neighbors = listOfNotNull(
+                    velocities.getOrNull(i - 2),
+                    velocities.getOrNull(i - 1),
+                    velocities.getOrNull(i + 1),
+                    velocities.getOrNull(i + 2)
+                ).filter { abs(it) <= maxPlausibleMpS }.sorted()
+                if (neighbors.isNotEmpty()) neighbors[neighbors.size / 2] else 0.0
             }
         }
     }
@@ -671,10 +746,12 @@ object Geometry {
     }
 
     /**
-     * Appendix A & SQ-1: Squat depth at bottom frame.
+     * Appendix A, Section 17 #5 & SQ-1: Squat depth at bottom frame.
      * Returns signed depth in cm where POSITIVE = hip below knee (e.g. +3.0 cm means hip is 3 cm below knee)
      * and NEGATIVE = hip above knee (depth short).
-     * Uses world-landmark y of H vs K when valid, falling back to image landmarks scaled by [scalePxPerCm].
+     * Prioritizes calibrated 2D image-plane y (`(hip.y - knee.y) / scalePxPerCm`, matching SkeletonOverlay's
+     * depth line and avoiding monocular 3D world-landmark standing bias per Section 17 #5), falling back to
+     * 3D world landmarks only when 2D landmarks or scale are unavailable.
      */
     fun squatHipBelowKneeCm(
         bottomFrame: PoseFrame,
@@ -683,27 +760,37 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): Double? {
         val farSide = nearSide.opposite()
+        val d2dCm = if (scalePxPerCm > 0.0) {
+            val h2 = effectiveJoint2D(bottomFrame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
+            val k2 = effectiveJoint2D(bottomFrame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds)
+            if (h2 != null && k2 != null) (h2.pointPx.y - k2.pointPx.y) / scalePxPerCm else null
+        } else {
+            null
+        }
         val h3 = effectiveJoint3D(bottomFrame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
         val k3 = effectiveJoint3D(bottomFrame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds)
         val a3 = effectiveJoint3D(bottomFrame, SideLandmarkIndices.ankle(nearSide), SideLandmarkIndices.ankle(farSide), thresholds)
         val s3 = effectiveJoint3D(bottomFrame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
-        if (h3 != null && k3 != null) {
+        val d3dCm = if (h3 != null && k3 != null) {
             val downSign = if (a3 != null && s3 != null && a3.y < s3.y) -1.0 else 1.0
-            return (h3.y - k3.y) * downSign * 100.0
+            (h3.y - k3.y) * downSign * 100.0
+        } else {
+            null
         }
-        if (scalePxPerCm <= 0.0) return null
-        val h2 = effectiveJoint2D(bottomFrame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds) ?: return null
-        val k2 = effectiveJoint2D(bottomFrame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds) ?: return null
-        return (h2.pointPx.y - k2.pointPx.y) / scalePxPerCm
+        return when {
+            d2dCm != null && d3dCm != null -> if (abs(d3dCm - d2dCm) <= 2.5) max(d2dCm, d3dCm) else d2dCm
+            d2dCm != null -> d2dCm
+            else -> d3dCm
+        }
     }
 
     /**
      * Squat load-center proxy:
-     * - For straight-bar squats (`HIGH_BAR`, `LOW_BAR`, `BOX_BARBELL`), hands grip the bar next to the shoulders
-     *   so [barProxy] (wrists) sits directly on the bar shaft.
-     * - For Safety Squat Bar (`SSB`, `BOX_SSB`), handles project 15–25 cm forward in front of the chest while
-     *   the padded camber rests on the upper traps/shoulders. Anchoring the load proxy to the shoulder yoke
-     *   (`+ sqSsbYokeForwardOffsetCm`) prevents forward handle grips from falsely triggering `SQ-3` / `SQ-7`.
+     * In every Back Squat variation (`HIGH_BAR`, `LOW_BAR`, `BOX_BARBELL`, `SSB`, `BOX_SSB`), the barbell rests
+     * directly on the upper traps / shoulder shelf while the hands grip wide out on the sleeves (and are often
+     * occluded behind 45 lb plates or wide apart in 45° oblique / front / rear views). Anchoring consistently
+     * to the upper-back shoulder shelf eliminates mid-rep wrist-to-shoulder switching loops in bar-path, ROM,
+     * and horizontal drift while still applying `+ sqSsbYokeForwardOffsetCm` on Safety Squat Bar sets.
      */
     fun squatLoadProxy(
         frame: PoseFrame,
@@ -712,24 +799,57 @@ object Geometry {
         scalePxPerCm: Double,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): PointMeasurement2D? {
-        if (!variant.isSsb) {
-            return barProxy(frame, nearSide, thresholds)
-        }
-        val shoulder = effectiveJoint2D(
+        if (frame.numPosesDetected == 0) return null
+        val farSide = nearSide.opposite()
+        val hip = effectiveJoint2D(
             frame,
-            SideLandmarkIndices.shoulder(nearSide),
-            SideLandmarkIndices.shoulder(nearSide.opposite()),
+            SideLandmarkIndices.hip(nearSide),
+            SideLandmarkIndices.hip(farSide),
             thresholds
-        ) ?: return barProxy(frame, nearSide, thresholds)
+        )
+        val lSh = frame.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+        val rSh = frame.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+
+        val shoulderAnchor: PointMeasurement2D? = if (
+            maxOf(lSh.visibility, rSh.visibility) >= thresholds.minLandmarkVisibility &&
+            minOf(lSh.visibility, rSh.visibility) >= 0.25
+        ) {
+            val lx = lSh.x * frame.frameWidthPx
+            val ly = lSh.y * frame.frameHeightPx
+            val rx = rSh.x * frame.frameWidthPx
+            val ry = rSh.y * frame.frameHeightPx
+            val mx = (lx + rx) * 0.5
+            val my = (ly + ry) * 0.5
+            PointMeasurement2D(
+                pointPx = Point2D(mx, my),
+                normalizedPoint = Point2D((lSh.x + rSh.x) * 0.5, (lSh.y + rSh.y) * 0.5),
+                confidence = minOf(lSh.visibility, rSh.visibility)
+            )
+        } else {
+            effectiveJoint2D(
+                frame,
+                SideLandmarkIndices.shoulder(nearSide),
+                SideLandmarkIndices.shoulder(nearSide.opposite()),
+                thresholds
+            )
+        }
+
+        val validShoulder = shoulderAnchor?.takeIf { sh ->
+            hip == null || scalePxPerCm <= 0.0 || (hip.pointPx.y - sh.pointPx.y) >= 10.0 * scalePxPerCm
+        } ?: return null
+
+        if (!variant.isSsb) {
+            return validShoulder
+        }
 
         val toeSign = toeDirectionSign(frame, nearSide, thresholds)
         val camberOffsetPx = if (scalePxPerCm > 0.0) thresholds.sqSsbYokeForwardOffsetCm * scalePxPerCm else 0.0
-        val pxX = (shoulder.pointPx.x + toeSign * camberOffsetPx).coerceIn(0.0, frame.frameWidthPx.toDouble())
-        val pxY = shoulder.pointPx.y
+        val pxX = (validShoulder.pointPx.x + toeSign * camberOffsetPx).coerceIn(0.0, frame.frameWidthPx.toDouble())
+        val pxY = validShoulder.pointPx.y
         return PointMeasurement2D(
             pointPx = Point2D(pxX, pxY),
             normalizedPoint = Point2D(pxX / frame.frameWidthPx.coerceAtLeast(1), pxY / frame.frameHeightPx.coerceAtLeast(1)),
-            confidence = shoulder.confidence
+            confidence = validShoulder.confidence
         )
     }
 

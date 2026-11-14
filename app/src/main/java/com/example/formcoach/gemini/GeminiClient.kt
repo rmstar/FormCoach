@@ -252,11 +252,15 @@ object RulesOnlyReportBuilder {
         }
 
         val repWord = if (repCount == 1) "rep" else "reps"
-        val summary = if (issues.isEmpty()) {
-            "Completed $repCount strong ${liftType.displayName.lowercase()} $repWord with clean alignment, steady tempo, and solid lockout."
-        } else {
-            val primaryCue = issues.first().correctionCue
-            "Completed $repCount ${liftType.displayName.lowercase()} $repWord with solid effort. Next set cue: $primaryCue"
+        val summary = when {
+            repCount == 0 ->
+                "No completed ${liftType.displayName.lowercase()} reps were detected in this clip. Keep your full body from head to feet visible in frame."
+            issues.isEmpty() ->
+                "Completed $repCount strong ${liftType.displayName.lowercase()} $repWord with clean alignment, steady tempo, and solid lockout."
+            else -> {
+                val primaryCue = issues.first().correctionCue
+                "Completed $repCount ${liftType.displayName.lowercase()} $repWord with solid effort. Next set cue: $primaryCue"
+            }
         }.take(240)
 
         val overallQuality = when {

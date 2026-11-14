@@ -183,7 +183,7 @@ class OverheadPressRulesAndLiveTest {
         val op3SoftFault = softEval.repEvaluations.first().faults.firstOrNull { it.faultId == "OP-3" }
         assertNotNull(op3SoftFault)
         assertTrue(op3SoftFault!!.measuredValue >= 130.0)
-        assertEquals("Elbows Stopped Short of Full Lockout", FaultDisplayNames.directionalTitleFor("OP-3", op3SoftFault.measuredValue))
+        assertEquals("Elbows stopped short of full lockout", FaultDisplayNames.directionalTitleFor("OP-3", op3SoftFault.measuredValue))
         assertTrue(FaultDisplayNames.plainEnglishObservation("OP-3", op3SoftFault.measuredValue, listOf(1)).contains("elbows", ignoreCase = true))
         assertTrue(FaultDisplayNames.visualCoachingGuideFor("OP-3", op3SoftFault.measuredValue).redWhatHappened.contains("Elbows", ignoreCase = true))
 
@@ -202,7 +202,7 @@ class OverheadPressRulesAndLiveTest {
             scalePxPerCm = 3.5
         )
         assertTrue(fatigueEval.setLevelFaults.any { it.faultId == "OP-7" })
-        assertEquals("Pressing Speed Slowed Across the Set", FaultDisplayNames.titleFor("OP-7"))
+        assertEquals("Pressing speed slowed across the set", FaultDisplayNames.titleFor("OP-7"))
 
         // 3. BASE-2 PersonalBaseline overrides OP-1 layback ceiling (88.5 deg upright rack -> 1.5 + 8.0 = 9.5 deg ceiling)
         val baseline = PersonalBaseline(
@@ -312,14 +312,14 @@ class OverheadPressRulesAndLiveTest {
         val rep2Tilt = frontEval.repEvaluations[1].faults.firstOrNull { it.faultId == "OP-8" }
         assertNotNull(rep2Tilt)
         assertTrue(rep2Tilt!!.measuredValue > 4.0)
-        assertEquals("Right Arm Lagged Behind Your Left", FaultDisplayNames.directionalTitleFor("OP-8", rep2Tilt.measuredValue))
+        assertEquals("Right arm lagged behind your left", FaultDisplayNames.directionalTitleFor("OP-8", rep2Tilt.measuredValue))
         assertTrue(FaultDisplayNames.directionalCueFor("OP-8", rep2Tilt.measuredValue, null).contains("right arm", ignoreCase = true))
 
         // Rep 3 flags OP-8 (-cm -> left arm lagged)
         val rep3Tilt = frontEval.repEvaluations[2].faults.firstOrNull { it.faultId == "OP-8" }
         assertNotNull(rep3Tilt)
         assertTrue(rep3Tilt!!.measuredValue < -4.0)
-        assertEquals("Left Arm Lagged Behind Your Right", FaultDisplayNames.directionalTitleFor("OP-8", rep3Tilt.measuredValue))
+        assertEquals("Left arm lagged behind your right", FaultDisplayNames.directionalTitleFor("OP-8", rep3Tilt.measuredValue))
 
         // OVL-7 overlay spec is geometric in FRONT_REAR and visual-only in SIDE
         val lockFrame = smFront.snapshot().completedReps[1].frames.let { it[it.size / 2] }

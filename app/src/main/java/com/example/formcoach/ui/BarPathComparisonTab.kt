@@ -93,10 +93,15 @@ fun BarPathComparisonTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "Bar Path Across Reps",
+            text = "Bar path across reps",
             color = Color.White,
             fontWeight = FontWeight.Bold,
             fontSize = 16.sp
+        )
+        Text(
+            text = "Shows vertical bar travel (top-to-bottom) and horizontal drift away from a straight vertical line from each rep's start position.",
+            color = Color(0xFF94A3B8),
+            fontSize = 12.sp
         )
 
         Box(
@@ -136,9 +141,17 @@ fun BarPathComparisonTab(
 
                 val allSamples = decodedTrajectories.flatMap { it.second }
                 val maxAbsXCm = max(12.0, allSamples.maxOfOrNull { abs(it.xCm) } ?: 12.0)
-                val maxYCm = max(35.0, allSamples.maxOfOrNull { it.yCm } ?: 55.0)
+                val rawMinYCm = allSamples.minOfOrNull { it.yCm } ?: 0.0
+                val rawMaxYCm = allSamples.maxOfOrNull { it.yCm } ?: 55.0
+                val spanYCm = max(35.0, rawMaxYCm - rawMinYCm)
                 val xScalePxPerCm = (w * 0.36f) / maxAbsXCm.toFloat()
-                val yScalePxPerCm = (bottomY - topY) / maxYCm.toFloat()
+                val plotHeightPx = bottomY - topY
+                val isTopDownLift = abs(rawMinYCm) > abs(rawMaxYCm)
+
+                fun mapYToCanvas(yCm: Double): Float {
+                    val normalizedFromBottom = ((yCm - rawMinYCm) / spanYCm).toFloat().coerceIn(0f, 1f)
+                    return (bottomY - normalizedFromBottom * plotHeightPx).coerceIn(8f, h - 8f)
+                }
 
                 decodedTrajectories.forEachIndexed { idx, (_, samples) ->
                     if (samples.size >= 2) {
@@ -146,7 +159,7 @@ fun BarPathComparisonTab(
                         val path = Path()
                         samples.forEachIndexed { sIdx, pt ->
                             val px = (centerX + pt.xCm.toFloat() * xScalePxPerCm).coerceIn(8f, w - 8f)
-                            val py = (bottomY - pt.yCm.toFloat() * yScalePxPerCm).coerceIn(8f, h - 8f)
+                            val py = mapYToCanvas(pt.yCm)
                             if (sIdx == 0) {
                                 path.moveTo(px, py)
                             } else {
@@ -158,16 +171,20 @@ fun BarPathComparisonTab(
                             color = repColor,
                             style = Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
-                        val peakPt = samples.maxByOrNull { it.yCm } ?: samples.last()
-                        val peakX = (centerX + peakPt.xCm.toFloat() * xScalePxPerCm).coerceIn(8f, w - 8f)
-                        val peakY = (bottomY - peakPt.yCm.toFloat() * yScalePxPerCm).coerceIn(8f, h - 8f)
-                        drawCircle(color = repColor, radius = 7f, center = Offset(peakX, peakY))
+                        val turnaroundPt = if (isTopDownLift) {
+                            samples.minByOrNull { it.yCm } ?: samples.last()
+                        } else {
+                            samples.maxByOrNull { it.yCm } ?: samples.last()
+                        }
+                        val turnX = (centerX + turnaroundPt.xCm.toFloat() * xScalePxPerCm).coerceIn(8f, w - 8f)
+                        val turnY = mapYToCanvas(turnaroundPt.yCm)
+                        drawCircle(color = repColor, radius = 7f, center = Offset(turnX, turnY))
                     }
                 }
             }
 
             Text(
-                text = "Dashed line = straight path over mid-foot",
+                text = "Dashed line = straight vertical path from start • Dot = bottom / lockout turnaround",
                 color = Color(0xFFB0BEC5),
                 fontSize = 11.sp,
                 modifier = Modifier
@@ -196,7 +213,8 @@ fun BarPathComparisonTab(
                         ) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -213,10 +231,9 @@ fun BarPathComparisonTab(
                                     Text(
                                         text = String.format(
                                             Locale.US,
-                                            "ROM: %.1f cm • Mean: %.2f m/s • Peak: %.2f m/s",
+                                            "Vertical travel: %.0f cm • Upward speed: %.2f m/s",
                                             rep.romCm,
-                                            rep.meanVelocityMpS,
-                                            rep.peakVelocityMpS
+                                            rep.meanVelocityMpS
                                         ),
                                         color = Color(0xFFB0BEC5),
                                         fontSize = 12.sp
@@ -224,8 +241,8 @@ fun BarPathComparisonTab(
                                 }
                             }
                             Text(
-                                text = String.format(Locale.US, "Max Drift: %.1f cm", rep.maxBarDeviationCm),
-                                color = if (rep.maxBarDeviationCm > 5.0) Color(0xFFFF8A65) else Color(0xFF00E676),
+                                text = String.format(Locale.US, "Horiz. drift: %.1f cm", rep.maxBarDeviationCm),
+                                color = if (rep.maxBarDeviationCm > 6.0) Color(0xFFFF8A65) else Color(0xFF00E676),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 modifier = Modifier.testTag("bar_path_drift_${rep.repIndex}")

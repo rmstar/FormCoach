@@ -190,9 +190,9 @@ fun SkeletonOverlay(
                 }
             }
 
-            // 4. Bar-proxy 2-second trail + current dot + phase color ring (SSB tracks upper-trap yoke)
-            fun loadProxyFor(pf: PoseFrame) = if (liftType == LiftType.BACK_SQUAT && liftVariant != null) {
-                Geometry.squatLoadProxy(pf, nearSide, liftVariant, scalePxPerCm, thresholds)
+            // 4. Bar-proxy 2-second trail + current dot + phase color ring (Back Squat tracks upper-back shoulder shelf)
+            fun loadProxyFor(pf: PoseFrame) = if (liftType == LiftType.BACK_SQUAT) {
+                Geometry.squatLoadProxy(pf, nearSide, liftVariant ?: LiftVariant.HIGH_BAR, scalePxPerCm, thresholds)
             } else {
                 Geometry.barProxy(pf, nearSide, thresholds)
             }

@@ -279,7 +279,7 @@ class BenchPressRulesAndLiveTest {
             scalePxPerCm = 3.5
         )
         assertTrue(fatigueEval.setLevelFaults.any { it.faultId == "BP-10" })
-        assertEquals("Bench Speed Slowed Across the Set", FaultDisplayNames.titleFor("BP-10"))
+        assertEquals("Bench speed slowed across the set", FaultDisplayNames.titleFor("BP-10"))
 
         // 5. Bench Framing passes GREEN even when rack uprights occlude ankles, and warns when lockout clips top of frame
         val setupFrame = SyntheticLiftGenerator.generateRawFrames(
@@ -336,12 +336,12 @@ class BenchPressRulesAndLiveTest {
         val rep2Tilt = frontEval.repEvaluations[1].faults.firstOrNull { it.faultId == "BP-8" }
         assertNotNull(rep2Tilt)
         assertTrue(rep2Tilt!!.measuredValue > 4.0)
-        assertEquals("Right Arm Lagged Behind Your Left", FaultDisplayNames.directionalTitleFor("BP-8", rep2Tilt.measuredValue))
+        assertEquals("Right arm lagged behind your left", FaultDisplayNames.directionalTitleFor("BP-8", rep2Tilt.measuredValue))
 
         val rep3Tilt = frontEval.repEvaluations[2].faults.firstOrNull { it.faultId == "BP-8" }
         assertNotNull(rep3Tilt)
         assertTrue(rep3Tilt!!.measuredValue < -4.0)
-        assertEquals("Left Arm Lagged Behind Your Right", FaultDisplayNames.directionalTitleFor("BP-8", rep3Tilt.measuredValue))
+        assertEquals("Left arm lagged behind your right", FaultDisplayNames.directionalTitleFor("BP-8", rep3Tilt.measuredValue))
 
         val lockFrame = smFront.snapshot().completedReps[1].frames.last()
         val frontOverlay = FaultEvidenceCalculator.compute(
