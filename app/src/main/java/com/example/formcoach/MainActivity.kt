@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.example.formcoach.audio.AndroidCueAudioEngine
+import com.example.formcoach.audio.AndroidSpeechVoiceCommandController
 import com.example.formcoach.audio.AndroidSummarySpeaker
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.settings.SettingsRepository
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
     private var summarySpeaker: AndroidSummarySpeaker? = null
     private var cueAudioEngine: AndroidCueAudioEngine? = null
     private var thermalMonitor: AndroidThermalMonitor? = null
+    private var voiceController: AndroidSpeechVoiceCommandController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -65,36 +67,22 @@ class MainActivity : ComponentActivity() {
         cueAudioEngine = cueEngine
         val thermal = AndroidThermalMonitor(applicationContext).also { it.start() }
         thermalMonitor = thermal
+        val voice = AndroidSpeechVoiceCommandController(applicationContext)
+        voiceController = voice
         val networkProvider = AndroidNetworkStatusProvider(applicationContext)
 
         val realClient = RealGeminiClient(apiKeyProvider = { settingsRepo.apiKeyStore.getApiKey() })
-        val fakeClient = FakeGeminiClient()
-        val routingClient = object : GeminiClient {
-            override suspend fun generateDebrief(
-                request: DebriefRequest,
-                onSummaryReady: (String) -> Unit
-            ): GeminiDebriefResponse {
-                return if (settingsRepo.apiKeyStore.getApiKey().isNotBlank()) {
-                    realClient.generateDebrief(request, onSummaryReady)
-                } else {
-                    fakeClient.generateDebrief(request, onSummaryReady)
-                }
-            }
-
-            override suspend fun checkApiKeyValidity(apiKey: String, modelId: String): Boolean {
-                return realClient.checkApiKeyValidity(apiKey, modelId)
-            }
-        }
 
         controller = FormCoachController(
             context = applicationContext,
             database = db,
             settingsRepository = settingsRepo,
-            geminiClient = routingClient,
+            geminiClient = realClient,
             networkStatusProvider = networkProvider,
             summarySpeaker = speaker,
             cueAudioPlayer = cueEngine,
             thermalMonitor = thermal,
+            voiceCommandSource = voice,
             preferLiveCameraByDefault = true
         )
 
@@ -110,6 +98,8 @@ class MainActivity : ComponentActivity() {
         cueAudioEngine = null
         thermalMonitor?.stop()
         thermalMonitor = null
+        voiceController?.shutdown()
+        voiceController = null
         super.onDestroy()
     }
 }

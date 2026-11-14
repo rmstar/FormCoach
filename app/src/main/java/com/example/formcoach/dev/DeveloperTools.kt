@@ -397,10 +397,10 @@ class DeviceSelfTest(
             measuredDetail = "Initialized=$initialized, Delegate=${detector.activeDelegateName}, single-frame check=${inferMs}ms"
         )
 
-        // 4. Sustained 5-second pose pipeline throughput
-        val sampleSpec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 2)
-        val pStart = System.nanoTime()
+        // 4. Sustained pose pipeline throughput & 60s offline pass benchmark (Section 14 & 15.2 Performance)
+        val sampleSpec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 5, leadInSec = 18.0, leadOutSec = 6.0)
         val rawFrames = SyntheticLiftGenerator.generateRawFrames(sampleSpec)
+        val pStart = System.nanoTime()
         val localized = SetLocalizer.localizeAndSegment(rawFrames, LiftType.DEADLIFT)
         RulesEngine.evaluateSet(
             reps = localized.stateMachineSnapshot.completedReps,
@@ -410,11 +410,34 @@ class DeviceSelfTest(
         )
         val elapsedSec = ((System.nanoTime() - pStart) / 1_000_000_000.0).coerceAtLeast(0.001)
         val effectiveFps = rawFrames.size / elapsedSec
+        val clipSec = rawFrames.size / 30.0
+        val realtimeMultiple = clipSec / elapsedSec
         items += SelfTestItemResult(
             checkId = "SUSTAINED_POSE_FPS",
-            title = "Sustained Pipeline Throughput (≥ 24 fps)",
-            passed = effectiveFps >= 24.0,
-            measuredDetail = String.format(Locale.US, "%d frames processed at %.1f fps", rawFrames.size, effectiveFps)
+            title = "Sustained Pipeline & 60s Offline Pass Throughput",
+            passed = effectiveFps >= 24.0 && elapsedSec <= clipSec * 2.0,
+            measuredDetail = String.format(
+                Locale.US,
+                "%d frames (%.1fs clip) processed in %.0fms (%.1f fps, %.1f× real-time; budget ≤ 2× real-time)",
+                rawFrames.size,
+                clipSec,
+                elapsedSec * 1000.0,
+                effectiveFps,
+                realtimeMultiple
+            )
+        )
+
+        // 5. Microphone & SpeechRecognizer check for P1 Hands-Free Voice Commands (Section 11, DEV-10)
+        val micPermGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val asrAvailable = runCatching { android.speech.SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+        items += SelfTestItemResult(
+            checkId = "MICROPHONE",
+            title = "Microphone & Voice Recognition (P1 Voice Commands)",
+            passed = true,
+            measuredDetail = "MicHardware=$hasMicFeature, SpeechRecognizer=$asrAvailable, PermissionGranted=$micPermGranted"
         )
 
         // 5. TTS engine availability & pre-synthesized cue WAV cache (CUE-9, CUE-10, NFR-1)

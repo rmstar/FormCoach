@@ -1,55 +1,77 @@
-# FormCoach — Barbell Technique Coach
+# FormCoach — Barbell Technique & VBT Coach
 
-FormCoach is an Android barbell lifting coach (Deadlift, Back Squat, Bench Press, Overhead Press) combining **on-device deterministic 2D/3D pose biomechanics** with **post-set multimodal video + keyframe + kinematic JSON debriefs** powered by Gemini (`gemini-4-argon` and `gemini-3.8-flash`).
+FormCoach is an Android barbell lifting coach (**Deadlift**, **Back Squat**, **Bench Press**, **Overhead Press**) combining **on-device deterministic 2D/3D pose biomechanics**, **Velocity-Based Training (VBT) longitudinal analytics**, and **post-set multimodal video + exact-frame keyframe + kinematic JSON debriefs** powered by Gemini (`gemini-4-carbon` and `gemini-3.8-flash`).
 
-> **Coaching Disclaimer (`SAFE-1`):** FormCoach is a training aid, not a substitute for a qualified strength coach or medical advice. Stop immediately if you experience pain or dizziness.
+> **Coaching Disclaimer (`SAFE-1..3`):** FormCoach is a training aid, not medical advice or a substitute for a qualified strength coach. Automated feedback can be wrong, lift within your ability, and remember **the app cannot spot you**. Stop immediately if you experience sharp pain or dizziness.
 
 ---
 
-## Quick Start (`OSS-1`: Zero-Secret Clone & Run)
+## Quick Start (`OSS-1`: Zero-Secret Clone, Build & Verify)
 
-FormCoach builds, runs, and executes its full unit, pipeline-integration, and emulator UI suites **out of the box with zero secrets**:
+FormCoach builds, runs, and passes its full unit, coverage, Robolectric UI, release optimization, and repository-hygiene gates **out of the box with zero secrets**:
 
 ```bash
-./gradlew :core:test :core:jacocoTestCoverageVerification
-./gradlew :app:assembleDebug :app:testDebugUnitTest
-./gradlew :app:checkNoAgplDependencies :app:checkNoRealMediaInRepo
+./gradlew :core:test :core:jacocoTestReport :core:jacocoTestCoverageVerification
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+./gradlew :app:verify16KbAlignment :app:checkNoAgplDependencies :app:checkNoRealMediaInRepo
 ```
 
-- **Without a Gemini API key:** The app defaults cleanly to **local rules-only / offline coaching mode** (`GEM-8`) and synthetic/recorded landmark replay (`DEV-2`, `DEV-9`).
-- **With a Gemini API key (`SEC-1`):** Enter your Gemini API key in **Settings → Gemini API Key**. Keys are stored exclusively in `EncryptedSharedPreferences`, never in `BuildConfig` or `local.properties`, never logged, and explicitly redacted from `DEV-11` diagnostics bundles.
-- **Production Deployment Path (`SEC-1`):** This open-source repository uses user-entered developer API keys for personal/prototype use. A production Play Store distribution **must** migrate client authentication to **Firebase AI Logic + Firebase App Check** (or a backend token-brokering proxy) so raw Gemini API keys are never shipped to or entered on end-user devices.
+- **Without a Gemini API key:** Runs 100% offline in **local rules-only coaching mode** (`GEM-8`, `NFR-7`) with full live voice cues, VBT analytics, Coach Telestrator freeze-frames, and landmark replay (`DEV-2`, `DEV-9`).
+- **With a Gemini API key (`SEC-1`):** Enter your Gemini API key in **Settings → Gemini API Key** (or `local.properties` `GEMINI_API_KEY` for local sideload convenience). Keys are stored exclusively in `EncryptedSharedPreferences`, sent only via `x-goog-api-key` headers (never in URLs), never logged, and explicitly redacted from `DEV-7` corpus bundles and `DEV-11` diagnostics exports.
+
+---
+
+## Production Deployment Path (`SEC-1`)
+
+This personal prototype uses user-entered developer API keys stored in Android Keystore-backed `EncryptedSharedPreferences`. Before any multi-user or Play Store distribution:
+
+1. **Migrate Client Authentication to Firebase AI Logic + Firebase App Check (Play Integrity):**
+   - Replace raw `x-goog-api-key` client calls in `RealGeminiClient` with the **Firebase AI Logic SDK** (`com.google.firebase:firebase-ai`) backed by **Firebase App Check (`PlayIntegrityProviderFactory`)** so raw Gemini Developer API keys never ship in APKs or touch end-user devices.
+2. **Per-User Quota & Backend Token Brokering (Optional):**
+   - Enforce per-UID daily token budgets via Cloud Functions / Cloud Run proxy if billing is centralized rather than BYO-key.
+3. **Network & Privacy Invariants (`SEC-2`, `PRIV-1..4`):**
+   - Maintain zero third-party analytics/telemetry SDKs, strip audio tracks on upload (`VideoProcessor`), honor `UploadPolicy` (`WIFI_ONLY` default), and retain `StorageRetentionManager` (`14`-day raw video auto-deletion while preserving snippets, metrics, and pinned Personal Baselines).
 
 ---
 
 ## Architecture Overview
 
-- **`:core` (Pure Kotlin, `TEST-4`, ≥ 90% JaCoCo line coverage):**
-  - Landmark smoothing (`OneEuroFilter`, `POSE-2`), near-side selection (`POSE-3`), visibility gating (`POSE-4`), bar proxy & midfoot estimation (`POSE-5/6`), calibrated `px/cm` scale (`POSE-7`), velocity (`POSE-8`).
-  - Framing check (`FramingEvaluator`, `POSE-11`), lift state machine (`LiftStateMachine`, `SEG-1..7`), offline set localizer (`SetLocalizer`, `REC-2`, `REC-7`), canonical raw recording time `t_rec` & sync-frame remap (`TimeBase`, `REC-3..5`).
-  - Biomechanical `RulesEngine` (Deadlift `DL-1..12`, Squat `SQ-1..10`, Bench `BP-1..9`, OHP `OP-1..7`), `CueLibrary`, `CueArbiter` (`CUE-1..12`), `KinematicJsonBuilder` (`Section 9.4`), `GeminiContract` schema + `StreamingSummaryExtractor` (`GEM-4`, `GEM-17`), `CostEstimator` (`Appendix E`), and `SyntheticLiftGenerator` (`DEV-9`).
-- **`:app` (Android UI, CameraX, Media3, MediaPipe, Room, OkHttp Gemini REST):**
-  - `FrameSource` (`TEST-1`): `CameraXFrameSource` (`Preview` + `ImageAnalysis` + `VideoCapture` at 720p30 @ 2.5 Mbps `CAM-3` with `CAM-6` 2-stream fallback) and `FileFrameSource` (`DEV-1/2`).
-  - `VideoProcessor` (`REC-3`, `REC-5`, `GEM-3`): Media3 `Transformer` sync-frame clipping without re-encoding, exact-frame `MediaMetadataRetriever.OPTION_CLOSEST` phase-still extraction (`≤ 768 px`), and 3–6 s issue snippet cutting.
-  - `GeminiClient` (`TEST-3`): `RealGeminiClient` (explicit `videoMetadata.fps`, `mediaResolution`, `thinkingConfig.thinkingLevel`, `GEM-15` `mediaProcessing = "AGENTIC"`, `GEM-19` static coaching prefix for implicit context caching), `RecordingGeminiClient`, and `FakeGeminiClient`.
-  - Room 10-table persistence (`Section 12`, all timestamps in `t_rec`), Settings & `DEV-4` live `ThresholdEditor`, `DEV-10` 8-point `DeviceSelfTest`, and `DEV-11` `DiagnosticsBundleExporter`.
+- **`:core` (Pure Kotlin, `TEST-4`, ≥ 90% JaCoCo line coverage enforced — currently `91.7%+`):**
+  - **Pose & Framing (`POSE-1..13`, `FRM-1..9`):** `OneEuroFilter` smoothing, visibility-hold gating, near-side selection, standing & lying-bench `px/cm` scale calibration (`Geometry.benchScalePxPerCm`), index-finger occlusion gating (`BP-6`), and lift-specific `FramingEvaluator`.
+  - **State & Variant Auto-Detection (`SEG-1..7`):** `LiftStateMachine`, `SetLocalizer` (`0 s / 15 s / 90 s` lead-in invariance `REC-7`), `SquatVariantClassifier` (`High Bar`, `Low Bar`, `SSB`, `Box Barbell`, `Box SSB`), `BenchVariantClassifier` (`Flat`, `Paused`, `Close-Grip`, `Incline`), and `OverheadPressVariantClassifier` (`Strict`, `Push Press`).
+  - **Rules, Cues, Overlays, VBT & Voice (`Section 7–11`):** `RulesEngine` (`DL-1..13`, `SQ-1..12`, `BP-1..10`, `OP-1..8`), `BaselineCalculator` (`BASE-1..3`), `CueArbiter` (`CUE-1..12`), `CorrectedPoseGhostCalculator` (`OVL-8`), `ReferenceRepGhostCalculator` (`OVL-4`), `LongitudinalTrendsCalculator` (Best/First/Last rep speed, Velocity Loss %, MVT reserve, Grind Ratio, Squat Depth & Stacked Fault trends), `PostRepEnrichmentCoordinator` (`GEM-12..14`), and `VoiceCommandParser`.
+- **`:app` (Jetpack Compose, CameraX, Media3, MediaPipe Tasks Vision GPU, Room v2, OkHttp SSE):**
+  - `CameraXFrameSource` (`720p30 @ 2.5 Mbps` `CAM-3`, `CAM-6` 2-stream fallback, `CAM-8` thermal degradation ladder) & `FileFrameSource` (`TEST-1`).
+  - `OfflinePosePass` (`POSE-12`), `VideoProcessor` (sync-frame trim without re-encode `REC-3`, `OPTION_CLOSEST` exact phase stills `GEM-3`), `RealGeminiClient` (`GEM-1..19` including `GEM-17` streaming summary TTS & `GEM-19` implicit context caching), `VoiceCommandController`, `StorageRetentionManager`, and `TrendsComponents` (3-layer KPI + interactive charts + comparative set/rep tables).
+
+---
+
+## Known Limitations, Risks & Mitigations (`Section 17` & `CUE-9`)
+
+| # | Limitation / Risk | Mitigation in FormCoach |
+|---|---|---|
+| 1 | Single side-view camera cannot measure frontal-plane faults (knee cave, bar tilt, lateral hip shift) | Side view treats `DL-12`, `SQ-8/9`, `BP-8/9`, `OP-8` as Gemini visual-only assessments (`Section 0 #4`); dedicated front/foot-end camera mode measures `SQ-8`, `SQ-11`, `BP-8`, and `OP-8` deterministically |
+| 2 | Surface pose landmarks have no intervertebral spine points (`DL-12` lumbar flexion) | Assessed visually via Gemini on exact-frame phase stills with confidence badges; never claimed as a live geometric rule |
+| 3 | Limb proportions alter "ideal" back/shin angles across lifters | Constraint-based checks + per-`(lift, variant)` **Personal Baselines** (`BASE-1..3`) + lifter's own **Best Rep Ghost** (`OVL-4`) & bone-length-preserving `OVL-8` setup ghosts |
+| 4 | 45 cm plates, rack uprights & gym bystanders occlude joints | Strict landmark visibility gating (`>= 0.6–0.65`), midfoot/shoulder plumb fallbacks, `not_evaluated` bookkeeping, multi-person warning (`FRM-3`), and silence over guessing (`CUE-7`) |
+| 5 | Monocular world-landmark `z` depth is noisy | Squat depth (`SQ-1`), bar drift, and touch points use calibrated image-plane coordinates; no 3D claims in v1 |
+| 6 | Heavy barbell lifts punish noisy real-time CV chatter | Tripod + `FramingChecklistCard` + `≥ 15 fps` confidence gate + concise `≤ 6w` / `≤ 12w` external cues; zero speech during concentric (`CUE-1`) |
+| 7 | Vision models can hallucinate or over-coach | Authoritative kinematic JSON ground truth, `≤ 3` ranked issues with clip timestamps, strict OpenAPI `responseSchema` + repair retry, `disagreement_with_measurements` note, and per-issue 👍/👎 feedback |
+| 8 | Gemini video API defaults to `1 fps` if unspecified | Explicit `videoMetadata.fps` (`8 fps` `≤60 s`, `5 fps` `60–90 s`) on every REST request + `OPTION_CLOSEST` 768 px phase stills (`GEM-3`) |
+| 9 | Cloud debrief token cost across multi-set workouts | `GEM-19` `≥ 6,144`-token static prefix implicit caching, `CostEstimator` + `UsageScreen` ledger, and 1-tap `gemini-3.8-flash` Quick Summary |
+| 10 | Emulator lacks real gym camera optics; no Firebase in prototype | `TEST-1` `FileFrameSource` for deterministic CI + physical Pixel 9 hardware verification + documented Firebase AI Logic + App Check path above |
+| 11 | CameraX triple stream & long-session thermal throttling | `CAM-6` automatic 2-stream fallback + `CAM-8` `PowerManager` thermal ladder (`SEVERE` → Lite model; `CRITICAL` → pause video encode, keep live cues) |
+| 12 | **Bluetooth audio latency (`~150–250 ms`, `CUE-9`)** | Pre-synthesized `SoundPool` `.wav` cache (`< 20 ms` dispatch) + transient audio ducking; **Mode A** works great on Bluetooth earbuds, while **Mode B** (eccentric cues) is recommended with the phone speaker |
+| 13 | Coaching safety & liability (`SAFE-1..3`) | Mandatory first-launch disclaimer, prominent `safety_flag` banner, and strict `CUE-11` ban on `"push through"` or spotter `"stop"` commands |
+| 14 | Threshold tuning across real gym setups | In-app `DEV-1..11` suite (`LandmarkRecorder`, `LandmarkReplayer`, live `ThresholdEditor`, `GroundTruthLabelScreen`, and `CorpusBundleExporter`) |
 
 ---
 
 ## Repository Hygiene (`OSS-2`)
 
-No lifter videos, photos, or audio are stored in git. Install the pre-commit check locally:
+No real workout videos, photos, or audio are tracked in git (enforced by `:app:checkNoRealMediaInRepo`). Install the local pre-commit hook with:
 
 ```bash
 cp scripts/pre-commit-media-check.sh .git/hooks/pre-commit
 chmod +x .git/hooks/pre-commit
 ```
-
----
-
-## Known Biomechanical & Single-Camera Limitations (`Section 17`)
-
-1. **Lumbar Flexion vs. Pelvic Tilt:** 2D/3D surface hip-shoulder-knee landmarks approximate trunk inclination (`DL-3`, `SQ-2`) and cannot directly measure intervertebral lumbar flexion; visual rounding (`DL-12`) is surfaced as a visual assessment rather than a hard geometric measurement.
-2. **Plate Occlusion:** Standard 45 cm Olympic plates can transiently occlude ankle, knee, or hip landmarks from a pure 90° side angle (`POSE-4`). FormCoach suppresses low-confidence cues (`CUE-7`) rather than guessing.
-3. **Single-View Plane Projection:** Pure sagittal views cannot observe bilateral asymmetry or frontal-plane knee valgus (`SQ-3` requires an oblique ~45° setup); oblique views introduce perspective foreshortening unless scaled carefully (`POSE-7`).
-4. **Clothing & Lighting:** Loose clothing, dark gym lighting, or background lifters (`POSE-13` multi-person warning) reduce landmark stability.

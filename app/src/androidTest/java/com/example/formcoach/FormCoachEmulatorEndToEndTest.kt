@@ -138,16 +138,25 @@ class FormCoachEmulatorEndToEndTest {
             composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 6. Settings -> API key, Count Reps Aloud, then enable Developer Mode temporarily for Self-Test & Diagnostics gates
+        // 6. Settings -> API key (only populate test key if no real key is saved), Count Reps Aloud, then enable Developer Mode
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.onNodeWithTag("screen_settings").assertIsDisplayed()
-        composeRule.onNodeWithTag("input_settings_api_key").performScrollTo().performTextInput("AIza_emulator_test_key")
-        composeRule.onNodeWithTag("btn_save_api_key").performScrollTo().performClick()
-        // Allow Pixel Gboard IME window-inset animation to settle after focus clear
-        Thread.sleep(400L)
-        composeRule.waitForIdle()
+        var hadExistingRealKey = false
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val current = activity.controller.settingsRepository.apiKeyStore.getApiKey()
+            hadExistingRealKey = current.startsWith("AIzaSy") && !current.contains("emulator_test_key")
+        }
+        if (!hadExistingRealKey) {
+            composeRule.onNodeWithTag("input_settings_api_key").performScrollTo().performTextInput("AIza_emulator_test_key")
+            composeRule.onNodeWithTag("btn_save_api_key").performScrollTo().performClick()
+            // Allow Pixel Gboard IME window-inset animation to settle after focus clear
+            Thread.sleep(400L)
+            composeRule.waitForIdle()
+        }
         composeRule.activityRule.scenario.onActivity { activity ->
             activity.controller.geminiClient = FakeGeminiClient()
+            activity.controller.preferLiveCameraByDefault = false
+            activity.controller.updateSetupState { it.copy(startCountdownSec = 0) }
         }
         composeRule.onNodeWithTag("switch_count_reps_aloud").performScrollTo().performClick()
 
@@ -184,7 +193,7 @@ class FormCoachEmulatorEndToEndTest {
                 "FormCoachSelfTest",
                 "DEVICE=${stReport!!.deviceModel} SDK=${stReport.androidSdkInt} THERMAL=${stReport.thermalStatus} ALL_PASSED=${stReport.allPassed} ITEMS=${stReport.items}"
             )
-            assertTrue("Expected all 8 DEV-10 self-test checks to pass: ${stReport.items}", stReport.allPassed)
+            assertTrue("Expected all 9 DEV-10 self-test checks to pass: ${stReport.items}", stReport.allPassed)
         }
 
         composeRule.onNodeWithTag("nav_replayer").performClick()
@@ -204,5 +213,135 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("history_timestamp_$firstSetId", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("history_reps_$firstSetId", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn_history_watch_video_$firstSetId").assertIsDisplayed()
+
+        // 7. M3 Back Squat End-to-End Flow: 5 Squat Variations, Pin Best Rep, Personal Baseline, and OVL-4 Ghost Rep
+        composeRule.onNodeWithTag("nav_home").performClick()
+        composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("sheet_set_options").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_ssb").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_box_ssb").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("chip_squat_depth_competition").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        Thread.sleep(600L)
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 20_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("issue_visual_comparison_sq-1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.activity.controller.allBaselinesState.value.isNotEmpty()
+        }
+
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        composeRule.onNodeWithTag("btn_pin_rep_1").assertIsDisplayed().performClick()
+
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+
+        // 8. M4 Overhead Press End-to-End Flow: Strict vs Push Press Variations, OP-1 Telestrator, and OVL-4 Ghost Rep
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_start_overhead_press").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("sheet_set_options").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_strict_press").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_push_press").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        Thread.sleep(600L)
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 20_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("issue_visual_comparison_op-1").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+
+        // 9. M5 Bench Press End-to-End Flow: Flat / Paused / Close-Grip / Incline Variations, BP-5 Telestrator, and OVL-4 Ghost Rep
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_start_bench_press").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("sheet_set_options").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_flat_bench").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_paused_bench").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_close_grip_bench").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_incline_bench").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        Thread.sleep(600L)
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 20_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("issue_visual_comparison_bp-5").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+
+        // 10. M6 Longitudinal Trends, VBT Analytics & NFR Hardware Metrics Verification
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("review_vbt_summary_card"))
+        composeRule.onNodeWithTag("review_vbt_summary_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_history").performClick()
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+        composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_vbt_range_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_fault_stacked_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_squat_depth_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
+
+        val rt = Runtime.getRuntime()
+        val usedHeapMb = (rt.totalMemory() - rt.freeMemory()) / (1024.0 * 1024.0)
+        val maxHeapMb = rt.maxMemory() / (1024.0 * 1024.0)
+        android.util.Log.i(
+            "FormCoachNFR",
+            String.format(java.util.Locale.US, "JVM Heap used=%.1f MB / max=%.1f MB", usedHeapMb, maxHeapMb)
+        )
+
+        // Clean up test baseline so consumer device profile stays clean
+        composeRule.activityRule.scenario.onActivity { activity ->
+            activity.controller.allBaselinesState.value.forEach { bl ->
+                activity.controller.deleteBaseline(bl.id)
+            }
+        }
     }
 }

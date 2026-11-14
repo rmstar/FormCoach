@@ -1,0 +1,246 @@
+package com.example.formcoach.core.state
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.Geometry
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.SideLandmarkIndices
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+@Serializable
+data class SquatClassificationResult(
+    val detectedVariant: LiftVariant,
+    val cameraViewAngle: CameraViewAngle,
+    val isSsbDetected: Boolean,
+    val isBoxSquatDetected: Boolean,
+    val medianForwardHandOffsetCm: Double?,
+    val medianBottomDwellSec: Double?,
+    val estimatedBoxDepthBelowKneeCm: Double?
+)
+
+/**
+ * Distinguishes Back Squat variations (`HIGH_BAR`, `LOW_BAR`, `SSB`, `BOX_BARBELL`, `BOX_SSB`) and
+ * dominant camera view angle (`SIDE`, `OBLIQUE`, `FRONT_REAR`) from landmark kinematics, and reconciles
+ * with Gemini Carbon's visual `detected_variant` when available.
+ */
+object SquatVariantClassifier {
+
+    fun classify(
+        frames: List<PoseFrame>,
+        completedReps: List<SegmentedRep>,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        fallbackVariant: LiftVariant = LiftVariant.HIGH_BAR,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): SquatClassificationResult {
+        val baseFallback = if (fallbackVariant.liftType == LiftType.BACK_SQUAT) {
+            fallbackVariant
+        } else {
+            LiftVariant.HIGH_BAR
+        }
+        val safeScale = if (scalePxPerCm > 0.2) scalePxPerCm else 3.5
+
+        // 1. Dominant camera view angle across frames with a detected person
+        val validFrames = frames.filter { it.numPosesDetected > 0 }
+        val viewAngle = dominantViewAngle(validFrames, thresholds)
+
+        // 2. SSB vs Straight Barbell detection from sagittal forward hand-grip offset + tucked elbows
+        val forwardHandOffsetsCm = if (viewAngle != CameraViewAngle.FRONT_REAR) {
+            validFrames.mapNotNull { f ->
+                val sh = Geometry.effectiveJoint2D(
+                    f,
+                    SideLandmarkIndices.shoulder(nearSide),
+                    SideLandmarkIndices.shoulder(nearSide.opposite()),
+                    thresholds
+                ) ?: return@mapNotNull null
+                val wr = Geometry.barProxy(f, nearSide, thresholds) ?: return@mapNotNull null
+                val el = Geometry.effectiveJoint2D(
+                    f,
+                    SideLandmarkIndices.elbow(nearSide),
+                    SideLandmarkIndices.elbow(nearSide.opposite()),
+                    thresholds
+                )
+                // Elbows must not sit above shoulders (rules out overhead/unrack gestures)
+                if (el != null && el.pointPx.y < sh.pointPx.y - 4.0 * safeScale) {
+                    return@mapNotNull null
+                }
+                val toeSign = Geometry.toeDirectionSign(f, nearSide, thresholds)
+                ((wr.pointPx.x - sh.pointPx.x) * toeSign) / safeScale
+            }
+        } else {
+            emptyList()
+        }
+
+        val medianHandForwardCm = medianOrNull(forwardHandOffsetsCm)
+        val isSsb = when {
+            baseFallback.isSsb && (medianHandForwardCm == null || medianHandForwardCm >= thresholds.sqSsbMinForwardHandOffsetCm * 0.6) -> true
+            medianHandForwardCm != null && medianHandForwardCm >= thresholds.sqSsbMinForwardHandOffsetCm -> true
+            else -> false
+        }
+
+        // 3. Box Squat vs Free Squat detection from bottom sit-dwell plateau & consistent box-stop height
+        val countedReps = completedReps.filter { it.counted && !it.isFailedRep }
+        val repBottomMetrics = countedReps.mapNotNull { rep ->
+            val bottomTs = rep.phaseTimestamps.bottomMs ?: rep.phaseTimestamps.midPointMs
+            val bottomFrame = rep.frames.minByOrNull { abs(it.timestampMs - bottomTs) }
+                ?: rep.frames.maxByOrNull { it.imageLandmark(SideLandmarkIndices.hip(nearSide)).y }
+                ?: return@mapNotNull null
+            val depthCm = Geometry.squatHipBelowKneeCm(bottomFrame, nearSide, safeScale, thresholds) ?: return@mapNotNull null
+            val shinDeg = Geometry.shinAngle(bottomFrame, nearSide, thresholds)?.degrees
+            Triple(rep.bottomDwellSec, depthCm, shinDeg)
+        }
+
+        // Focus on the deepest >= 60% of reps so 1 rep cut high above the box does not mask box consistency
+        val sortedByDepthDesc = repBottomMetrics.sortedByDescending { it.second }
+        val clusterCount = if (sortedByDepthDesc.size >= 3) {
+            ((sortedByDepthDesc.size * 3 + 3) / 4).coerceAtLeast(2)
+        } else {
+            sortedByDepthDesc.size
+        }
+        val boxCluster = sortedByDepthDesc.take(clusterCount)
+        val clusterMedianDwellSec = medianOrNull(boxCluster.map { it.first })
+        val clusterDepthStdDevCm = stdDev(boxCluster.map { it.second })
+        val clusterMedianDepthCm = medianOrNull(boxCluster.map { it.second })
+        val clusterMedianShinDeg = medianOrNull(boxCluster.mapNotNull { it.third })
+
+        val kinematicBoxDetected = boxCluster.isNotEmpty() &&
+            clusterMedianDwellSec != null &&
+            clusterMedianDwellSec >= thresholds.sqBoxMinBottomDwellSec &&
+            (boxCluster.size == 1 || clusterDepthStdDevCm <= thresholds.sqBoxMaxDepthStdDevCm) &&
+            // Distinguish box sit from ultra-deep knees-past-toes ATG pause squat (> 12 cm below knee with > 30 deg shin)
+            !(clusterMedianDepthCm != null && clusterMedianDepthCm > 12.0 && (clusterMedianShinDeg ?: 0.0) > 30.0)
+
+        val isBox = baseFallback.isBoxSquat || kinematicBoxDetected
+
+        val resolvedVariant = when {
+            isBox && isSsb -> LiftVariant.BOX_SSB
+            isBox && !isSsb -> LiftVariant.BOX_BARBELL
+            !isBox && isSsb -> LiftVariant.SSB
+            baseFallback == LiftVariant.LOW_BAR -> LiftVariant.LOW_BAR
+            else -> {
+                // Distinguish pronounced low-bar forward torso hinge from upright high-bar when unpinned
+                val bottomInclinations = countedReps.mapNotNull { rep ->
+                    val bTs = rep.phaseTimestamps.bottomMs ?: rep.phaseTimestamps.midPointMs
+                    val bf = rep.frames.minByOrNull { abs(it.timestampMs - bTs) } ?: return@mapNotNull null
+                    Geometry.trunkInclination(bf, nearSide, thresholds)?.degrees
+                }
+                val medInc = medianOrNull(bottomInclinations)
+                if (viewAngle == CameraViewAngle.SIDE && medInc != null && medInc >= 48.0) {
+                    LiftVariant.LOW_BAR
+                } else {
+                    LiftVariant.HIGH_BAR
+                }
+            }
+        }
+
+        return SquatClassificationResult(
+            detectedVariant = resolvedVariant,
+            cameraViewAngle = viewAngle,
+            isSsbDetected = isSsb,
+            isBoxSquatDetected = isBox,
+            medianForwardHandOffsetCm = medianHandForwardCm,
+            medianBottomDwellSec = clusterMedianDwellSec,
+            estimatedBoxDepthBelowKneeCm = if (isBox) clusterMedianDepthCm else null
+        )
+    }
+
+    fun parseModelVariant(raw: String?, liftType: LiftType): LiftVariant? {
+        if (raw.isNullOrBlank()) return null
+        val norm = raw.trim().uppercase()
+            .replace("-", "_")
+            .replace(" ", "_")
+        LiftVariant.entries.firstOrNull { it.liftType == liftType && it.name == norm }?.let { return it }
+        if (liftType == LiftType.BACK_SQUAT) {
+            val mentionsBox = norm.contains("BOX")
+            val mentionsSsb = norm.contains("SSB") || norm.contains("SAFETY_SQUAT") || norm.contains("SAFETY_BAR")
+            return when {
+                mentionsBox && mentionsSsb -> LiftVariant.BOX_SSB
+                mentionsBox -> LiftVariant.BOX_BARBELL
+                mentionsSsb -> LiftVariant.SSB
+                norm.contains("LOW_BAR") -> LiftVariant.LOW_BAR
+                norm.contains("HIGH_BAR") -> LiftVariant.HIGH_BAR
+                else -> null
+            }
+        }
+        if (liftType == LiftType.DEADLIFT) {
+            return when {
+                norm.contains("SUMO") -> LiftVariant.SUMO
+                norm.contains("STRAIGHT") || norm.contains("STIFF") || norm.contains("RDL") || norm.contains("ROMANIAN") -> LiftVariant.STRAIGHT_LEG
+                norm.contains("CONVENTIONAL") -> LiftVariant.CONVENTIONAL
+                else -> null
+            }
+        }
+        if (liftType == LiftType.OVERHEAD_PRESS) {
+            return OverheadPressVariantClassifier.parseModelVariant(raw)
+        }
+        if (liftType == LiftType.BENCH_PRESS) {
+            return BenchVariantClassifier.parseModelVariant(raw)
+        }
+        return null
+    }
+
+    fun reconcileWithModelVariant(
+        kinematic: SquatClassificationResult,
+        modelDetectedVariantRaw: String?,
+        userPinnedVariant: Boolean = false,
+        pinnedVariant: LiftVariant = LiftVariant.HIGH_BAR
+    ): LiftVariant {
+        if (userPinnedVariant && pinnedVariant.liftType == LiftType.BACK_SQUAT) {
+            return pinnedVariant
+        }
+        val modelVariant = parseModelVariant(modelDetectedVariantRaw, LiftType.BACK_SQUAT)
+            ?: return kinematic.detectedVariant
+        // Combine visual + kinematic signals (e.g. quick touch-box seen visually + SSB seen kinematically -> BOX_SSB)
+        val finalBox = kinematic.isBoxSquatDetected || modelVariant.isBoxSquat
+        val finalSsb = kinematic.isSsbDetected || modelVariant.isSsb
+        return when {
+            finalBox && finalSsb -> LiftVariant.BOX_SSB
+            finalBox -> LiftVariant.BOX_BARBELL
+            finalSsb -> LiftVariant.SSB
+            else -> modelVariant
+        }
+    }
+
+    fun dominantViewAngle(
+        frames: List<PoseFrame>,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): CameraViewAngle {
+        if (frames.isEmpty()) return CameraViewAngle.SIDE
+        val sample = if (frames.size <= 30) frames else frames.filterIndexed { idx, _ -> idx % (frames.size / 25).coerceAtLeast(1) == 0 }
+        var sideCount = 0
+        var frontCount = 0
+        var obliqueCount = 0
+        for (f in sample) {
+            when (FramingEvaluator.classifyViewAngle(f, thresholds)) {
+                CameraViewAngle.SIDE -> sideCount++
+                CameraViewAngle.FRONT_REAR -> frontCount++
+                CameraViewAngle.OBLIQUE -> obliqueCount++
+            }
+        }
+        return when {
+            sideCount >= frontCount && sideCount >= obliqueCount -> CameraViewAngle.SIDE
+            frontCount >= obliqueCount -> CameraViewAngle.FRONT_REAR
+            else -> CameraViewAngle.OBLIQUE
+        }
+    }
+
+    private fun medianOrNull(values: List<Double>): Double? {
+        if (values.isEmpty()) return null
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) * 0.5
+    }
+
+    private fun stdDev(values: List<Double>): Double {
+        if (values.size < 2) return 0.0
+        val mean = values.average()
+        val variance = values.sumOf { (it - mean) * (it - mean) } / values.size
+        return sqrt(variance)
+    }
+}

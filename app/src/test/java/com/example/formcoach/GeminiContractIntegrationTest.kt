@@ -159,9 +159,9 @@ class GeminiContractIntegrationTest {
 
     @Test
     fun `Golden Gemini request test verifies GEM-1 GEM-3 GEM-5 GEM-15 GEM-16 GEM-17 and GEM-19`() {
-        // 1. Deep debrief static mode (gemini-4-argon, 8 fps, LOW video resolution, MEDIUM stills, LOW thinking)
+        // 1. Deep debrief static mode (gemini-4-carbon, 8 fps, LOW video resolution, MEDIUM stills, LOW thinking)
         val deepReq = buildSampleDebriefRequest(mode = DebriefMode.DEEP, samplingFps = 8, agenticVideoMode = false)
-        assertEquals("gemini-4-argon", deepReq.modelId)
+        assertEquals("gemini-4-carbon", deepReq.modelId)
         val payload = GeminiRequestPayloadBuilder.buildGenerateContentJson(deepReq)
 
         // GEM-19: Static coaching prefix in systemInstruction and first user part (>= 6,144 estimated tokens)
@@ -703,5 +703,75 @@ class GeminiContractIntegrationTest {
             phaseStills = realStills,
             thinkingLevel = ThinkingLevel.LOW
         ) to createdValidMp4
+    }
+
+    @Test
+    fun `M6 GEM-12_14 RealGeminiClient and FakeGeminiClient enrichCompletedRep attach keyframes schema and enforce 4s pause gating`() = runBlocking {
+        var capturedPayload = ""
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val buf = okio.Buffer()
+                chain.request().body?.writeTo(buf)
+                capturedPayload = buf.readUtf8()
+                val bodyJson = wrapCandidateEnvelope(
+                    """{"id":"DL-7","confidence":0.91,"correction_cue":"Push the floor away so hips and chest rise together.","tip":"Keep your chest angle locked from floor to knee."}"""
+                )
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val realClient = RealGeminiClient(
+            apiKeyProvider = { "test_gem12_key" },
+            clock = FakeClock(5_000L),
+            httpClient = mockHttp,
+            baseUrl = "https://example.invalid/v1beta"
+        )
+        val stills = (0 until 4).map { idx ->
+            ExtractedPhaseStill(
+                repNumber = 1,
+                phaseIndex = idx,
+                phaseLabel = "p$idx",
+                rawTimestampMs = 1_000L + idx * 300L,
+                jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()),
+                widthPx = 640,
+                heightPx = 360
+            )
+        }
+        val enrichReq = com.example.formcoach.gemini.PostRepEnrichmentRequest(
+            setId = 99L,
+            repNumber = 1,
+            liftType = LiftType.DEADLIFT,
+            variantDisplayName = "Conventional",
+            repMetricsJson = """{"mean_velocity_m_s":0.46}""",
+            faultFlagsSummary = "DL-7",
+            keyframes = stills
+        )
+        val realResp = realClient.enrichCompletedRep(enrichReq)
+        assertTrue(realResp.isValid)
+        assertEquals("DL-7", realResp.enrichment?.id)
+        assertTrue("Payload must carry responseSchema & MEDIUM keyframe resolution", capturedPayload.contains("responseSchema") && capturedPayload.contains("MEDIA_RESOLUTION_MEDIUM"))
+
+        // FakeGeminiClient + PostRepEnrichmentCoordinator fast (<4s) vs slow (>4s)
+        val fakeClock = FakeClock(10_000L)
+        val fakeClient = FakeGeminiClient(clock = fakeClock)
+        fakeClient.simulatedEnrichmentLatencyMs = 900L
+        val fastResp = fakeClient.enrichCompletedRep(enrichReq)
+        val coord = com.example.formcoach.core.live.PostRepEnrichmentCoordinator(
+            settings = ModelAndAppSettings(postRepEnrichmentEnabled = true)
+        )
+        val fastDecision = coord.evaluateResponseJson(fastResp.rawResponseJson, fastResp.latencyMs, lifterStillInPause = true, libraryCueAlreadySpokenForRep = false)
+        assertTrue(fastDecision.speakAloud)
+
+        fakeClient.simulatedEnrichmentLatencyMs = 4_600L
+        val slowResp = fakeClient.enrichCompletedRep(enrichReq)
+        val slowDecision = coord.evaluateResponseJson(slowResp.rawResponseJson, slowResp.latencyMs, lifterStillInPause = true, libraryCueAlreadySpokenForRep = false)
+        assertFalse(slowDecision.speakAloud)
+        assertTrue(slowDecision.attachToRepCard)
     }
 }

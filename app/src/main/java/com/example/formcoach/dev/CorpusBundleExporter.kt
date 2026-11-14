@@ -21,6 +21,7 @@ import com.example.formcoach.core.eval.Section19SetScore
 import com.example.formcoach.core.gemini.CoachReportDto
 import com.example.formcoach.core.gemini.KinematicJsonBuilder
 import com.example.formcoach.core.gemini.PoseFpsStats
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.SetLocalizer
@@ -495,6 +496,41 @@ object StarterFixtures {
             )
         ),
         StarterFixturePreset(
+            id = "sq_ssb_clean",
+            title = "SSB Squat — Clean 3 Reps (Auto-Detected)",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = LiftVariant.SSB,
+                repCount = 3,
+                leadInSec = 2.0,
+                includeUnrackWalkoutInLeadIn = true
+            )
+        ),
+        StarterFixturePreset(
+            id = "sq_box_ssb_cut_high",
+            title = "Box Squat (SSB) — Rep 3 Above Box SQ-1",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = LiftVariant.BOX_SSB,
+                repCount = 3,
+                injectedFaults = listOf(FaultInjection("SQ-1", 1.0, setOf(3)))
+            )
+        ),
+        StarterFixturePreset(
+            id = "sq_front_valgus_shift",
+            title = "Back Squat (Front View) — Knee Cave SQ-8 & Left Hip Shift SQ-11",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = LiftVariant.HIGH_BAR,
+                cameraViewAngle = CameraViewAngle.FRONT_REAR,
+                repCount = 3,
+                injectedFaults = listOf(
+                    FaultInjection("SQ-8", 1.0, setOf(2)),
+                    FaultInjection("SQ-11", 5.5, setOf(3))
+                )
+            )
+        ),
+        StarterFixturePreset(
             id = "bp_uneven_sticking",
             title = "Bench Press — Sticking Point BP-5 (3 Reps)",
             spec = SyntheticSetSpec(
@@ -505,6 +541,35 @@ object StarterFixtures {
             )
         ),
         StarterFixturePreset(
+            id = "bp_paused_clean",
+            title = "Paused Bench Press — Clean 3 Reps (Auto-Detected Pause)",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.PAUSED_BENCH,
+                repCount = 3
+            )
+        ),
+        StarterFixturePreset(
+            id = "bp_incline_clean",
+            title = "Incline Bench Press — Clean 3 Reps (Auto-Detected 30° Incline)",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                repCount = 3
+            )
+        ),
+        StarterFixturePreset(
+            id = "bp_front_bar_tilt",
+            title = "Bench Press (Foot-End View) — Uneven Bar Tilt BP-8",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.FLAT_BENCH,
+                cameraViewAngle = CameraViewAngle.FRONT_REAR,
+                repCount = 3,
+                injectedFaults = listOf(FaultInjection("BP-8", 6.2, setOf(2)))
+            )
+        ),
+        StarterFixturePreset(
             id = "op_layback",
             title = "Overhead Press — Excessive Layback OP-1 (3 Reps)",
             spec = SyntheticSetSpec(
@@ -512,6 +577,26 @@ object StarterFixtures {
                 variant = LiftVariant.STRICT_PRESS,
                 repCount = 3,
                 injectedFaults = listOf(FaultInjection("OP-1", 20.0, setOf(2)))
+            )
+        ),
+        StarterFixturePreset(
+            id = "op_push_press_clean",
+            title = "Push Press — Clean 3 Reps (Auto-Detected Leg Drive)",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.OVERHEAD_PRESS,
+                variant = LiftVariant.PUSH_PRESS,
+                repCount = 3
+            )
+        ),
+        StarterFixturePreset(
+            id = "op_front_bar_tilt",
+            title = "Overhead Press (Front View) — Uneven Bar Tilt OP-8",
+            spec = SyntheticSetSpec(
+                liftType = LiftType.OVERHEAD_PRESS,
+                variant = LiftVariant.STRICT_PRESS,
+                cameraViewAngle = CameraViewAngle.FRONT_REAR,
+                repCount = 3,
+                injectedFaults = listOf(FaultInjection("OP-8", 6.5, setOf(2)))
             )
         )
     )

@@ -13,6 +13,7 @@ import com.example.formcoach.core.dev.RecordedLandmarkFrame
 import com.example.formcoach.core.overlay.CorrectedPoseGhostCalculator
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.FramingStatus
@@ -159,6 +160,8 @@ class LiveCoachingSession(
         private set
     var framingDegradedNote: String? = null
         private set
+    var activeCameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
+        private set
 
     private var processedCompletedRepCount: Int = 0
     private var pendingRepForBetweenRepCue: Pair<SegmentedRep, RepRuleEvaluation>? = null
@@ -215,6 +218,11 @@ class LiveCoachingSession(
                         val estScale = Geometry.standingScalePxPerCm(uprightFrames, profileHeightCm, thresholds)
                         if (estScale != null && estScale > 0.2) {
                             scalePxPerCm = estScale
+                        }
+                    } else if (liftType == LiftType.BENCH_PRESS && validRecent.size >= 3) {
+                        val estBenchScale = Geometry.benchScalePxPerCm(validRecent, profileHeightCm, nearSide, thresholds)
+                        if (estBenchScale != null && estBenchScale > 0.2) {
+                            scalePxPerCm = estBenchScale
                         }
                     }
                 }
@@ -318,12 +326,15 @@ class LiveCoachingSession(
                     suppressedReason = "side_view_framing_degraded"
                 )
             } else {
-                val landmarksValid = repEval.notEvaluated.isEmpty()
+                val landmarksValid = repEval.notEvaluated.none { it.reason == "occlusion" }
+                val viewAllowsCues = framing.sideViewDetected ||
+                    ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
+                        activeCameraViewAngle == CameraViewAngle.FRONT_REAR)
                 val decision = cueArbiter.onRepCompleted(
                     timestampMs = smoothed.timestampMs,
                     repEval = repEval,
                     inDetectedPause = true,
-                    framingGreen = framing.fullBodyVisible && framing.sideViewDetected,
+                    framingGreen = framing.fullBodyVisible && viewAllowsCues,
                     poseFps = currentPoseFps,
                     landmarksValid = landmarksValid
                 )
@@ -360,7 +371,9 @@ class LiveCoachingSession(
                         scalePxPerCm = scalePxPerCm,
                         profileHeightCm = profileHeightCm,
                         baseline = baseline,
-                        thresholds = thresholds
+                        thresholds = thresholds,
+                        variant = variant,
+                        cameraViewAngle = activeCameraViewAngle
                     )
                     val primarySetupFault = setupFaults
                         .sortedWith(
@@ -412,10 +425,13 @@ class LiveCoachingSession(
                 val eccFaults = detectLiveEccentricFaults(currentEccentricFrames)
                 if (eccFaults.isNotEmpty()) {
                     eccentricCueEvaluatedForCurrentRep = true
+                    val viewAllowsEccCues = framing.sideViewDetected ||
+                        ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
+                            activeCameraViewAngle == CameraViewAngle.FRONT_REAR)
                     val eccDecision = cueArbiter.onEccentricFaultDetected(
                         timestampMs = smoothed.timestampMs,
                         eccentricFaults = eccFaults,
-                        framingGreen = framing.fullBodyVisible && framing.sideViewDetected,
+                        framingGreen = framing.fullBodyVisible && viewAllowsEccCues,
                         poseFps = currentPoseFps,
                         landmarksValid = true
                     )
@@ -477,7 +493,9 @@ class LiveCoachingSession(
             profileHeightCm = profileHeightCm,
             baseline = baseline,
             squatDepthMode = squatDepthMode,
-            thresholds = thresholds
+            thresholds = thresholds,
+            variant = variant,
+            cameraViewAngle = activeCameraViewAngle
         )
         val mergedLogs = (extraCueLogs + cueArbiter.getCueLog()).sortedBy { it.timestampMs }
         return LiveCompletedSetSummary(
@@ -505,13 +523,24 @@ class LiveCoachingSession(
     }
 
     private fun applyFramingGateAtSetStart(framing: FramingStatus) {
-        if (!framing.sideViewDetected || !framing.fullBodyVisible) {
+        activeCameraViewAngle = framing.viewAngle
+        if (!framing.fullBodyVisible) {
             sideViewChecksDisabled = true
-            framingDegradedNote = if (!framing.sideViewDetected) {
-                "Camera angle deviated from true side view (~45°/oblique); side-view-dependent live cues were disabled for this set."
-            } else {
-                "Full body was not continuously within frame margin at set start; live cues were disabled."
-            }
+            framingDegradedNote = "Full body was not continuously within frame margin at set start; live cues were disabled."
+        } else if (framing.sideViewDetected) {
+            sideViewChecksDisabled = false
+        } else if (liftType == LiftType.BACK_SQUAT && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
+            sideViewChecksDisabled = false
+            framingDegradedNote = "Front/rear squat view: evaluated depth, knee cave, and lateral hip shift; side-view bar path checks were skipped."
+        } else if (liftType == LiftType.OVERHEAD_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
+            sideViewChecksDisabled = false
+            framingDegradedNote = "Front/rear overhead press view: evaluated bar tilt and elbow lockout; side-view rack and layback checks were skipped."
+        } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
+            sideViewChecksDisabled = false
+            framingDegradedNote = "Head/foot bench press view: evaluated bar tilt and elbow lockout; side-view bar path and touch checks were skipped."
+        } else {
+            sideViewChecksDisabled = true
+            framingDegradedNote = "Camera angle deviated from true side view (~45°/oblique); side-view-dependent live cues were disabled for this set."
         }
     }
 
@@ -527,7 +556,9 @@ class LiveCoachingSession(
             profileHeightCm = profileHeightCm,
             baseline = baseline,
             squatDepthMode = squatDepthMode,
-            thresholds = thresholds
+            thresholds = thresholds,
+            variant = variant,
+            cameraViewAngle = activeCameraViewAngle
         )
         repEvaluations += repEval
 
@@ -619,31 +650,119 @@ class LiveCoachingSession(
     private fun detectLiveEccentricFaults(eccFrames: List<PoseFrame>): List<DetectedFault> {
         val faults = mutableListOf<DetectedFault>()
         if (liftType == LiftType.BACK_SQUAT && eccFrames.size >= 4) {
-            val heelIdx = SideLandmarkIndices.heel(nearSide)
-            val toeIdx = SideLandmarkIndices.footIndex(nearSide)
             val firstF = eccFrames.first()
             val curF = eccFrames.last()
-            val h0 = firstF.imageLandmark(heelIdx)
-            val t0 = firstF.imageLandmark(toeIdx)
-            val h1 = curF.imageLandmark(heelIdx)
-            val t1 = curF.imageLandmark(toeIdx)
-            if (minOf(h0.visibility, t0.visibility, h1.visibility, t1.visibility) >= thresholds.minLandmarkVisibility) {
-                val baseDiffPx = (t0.y - h0.y) * firstF.frameHeightPx
-                val curDiffPx = (t1.y - h1.y) * curF.frameHeightPx
-                val heelRiseCm = (curDiffPx - baseDiffPx) / scalePxPerCm
-                if (heelRiseCm > thresholds.sq4MaxHeelRiseCm) {
-                    faults += DetectedFault(
-                        faultId = "SQ-4",
-                        severity = 2,
-                        confidence = 0.85,
-                        phase = RepPhase.ECCENTRIC,
-                        startFrameIndex = firstF.frameIndex,
-                        endFrameIndex = curF.frameIndex,
-                        startTimestampMs = firstF.timestampMs,
-                        endTimestampMs = curF.timestampMs,
-                        measuredValue = heelRiseCm,
-                        thresholdUsed = thresholds.sq4MaxHeelRiseCm
-                    )
+
+            // SQ-4 (Mode B live heel-rise check — valid in side view)
+            if (activeCameraViewAngle == CameraViewAngle.SIDE) {
+                val heelIdx = SideLandmarkIndices.heel(nearSide)
+                val toeIdx = SideLandmarkIndices.footIndex(nearSide)
+                val h0 = firstF.imageLandmark(heelIdx)
+                val t0 = firstF.imageLandmark(toeIdx)
+                val h1 = curF.imageLandmark(heelIdx)
+                val t1 = curF.imageLandmark(toeIdx)
+                if (minOf(h0.visibility, t0.visibility, h1.visibility, t1.visibility) >= thresholds.minLandmarkVisibility) {
+                    val baseDiffPx = (t0.y - h0.y) * firstF.frameHeightPx
+                    val curDiffPx = (t1.y - h1.y) * curF.frameHeightPx
+                    val heelRiseCm = (curDiffPx - baseDiffPx) / scalePxPerCm
+                    if (heelRiseCm > thresholds.sq4MaxHeelRiseCm) {
+                        faults += DetectedFault(
+                            faultId = "SQ-4",
+                            severity = 2,
+                            confidence = 0.85,
+                            phase = RepPhase.ECCENTRIC,
+                            startFrameIndex = firstF.frameIndex,
+                            endFrameIndex = curF.frameIndex,
+                            startTimestampMs = firstF.timestampMs,
+                            endTimestampMs = curF.timestampMs,
+                            measuredValue = heelRiseCm,
+                            thresholdUsed = thresholds.sq4MaxHeelRiseCm
+                        )
+                    }
+                }
+            }
+
+            // SQ-5 (Mode B live uncontrolled fast descent check: "Control the descent.")
+            val dtSec = (curF.timestampMs - firstF.timestampMs) / 1000.0
+            if (dtSec >= 0.16 && scalePxPerCm > 0.2) {
+                val farSide = nearSide.opposite()
+                val hip0 = Geometry.effectiveJoint2D(firstF, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
+                val hip1 = Geometry.effectiveJoint2D(curF, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
+                if (hip0 != null && hip1 != null) {
+                    val dropCm = (hip1.pointPx.y - hip0.pointPx.y) / scalePxPerCm
+                    val dropSpeedCmPerS = dropCm / dtSec
+                    val maxControlledDropSpeedCmPerS = 54.0 / thresholds.sq5MinEccentricDurationSec.coerceAtLeast(0.25)
+                    if (dropCm >= 16.0 && dropSpeedCmPerS > maxControlledDropSpeedCmPerS) {
+                        val projectedEccSec = (38.0 / dropSpeedCmPerS).coerceAtLeast(0.15)
+                        faults += DetectedFault(
+                            faultId = "SQ-5",
+                            severity = 1,
+                            confidence = 0.85,
+                            phase = RepPhase.ECCENTRIC,
+                            startFrameIndex = firstF.frameIndex,
+                            endFrameIndex = curF.frameIndex,
+                            startTimestampMs = firstF.timestampMs,
+                            endTimestampMs = curF.timestampMs,
+                            measuredValue = projectedEccSec,
+                            thresholdUsed = thresholds.sq5MinEccentricDurationSec
+                        )
+                    }
+                }
+            }
+        } else if (liftType == LiftType.OVERHEAD_PRESS && eccFrames.size >= 4) {
+            val firstF = eccFrames.first()
+            val curF = eccFrames.last()
+            val dtSec = (curF.timestampMs - firstF.timestampMs) / 1000.0
+            if (dtSec >= 0.14 && scalePxPerCm > 0.2) {
+                val bar0 = Geometry.barProxy(firstF, nearSide, thresholds)
+                val bar1 = Geometry.barProxy(curF, nearSide, thresholds)
+                if (bar0 != null && bar1 != null) {
+                    val dropCm = (bar1.pointPx.y - bar0.pointPx.y) / scalePxPerCm
+                    val dropSpeedCmPerS = dropCm / dtSec
+                    val maxControlledDropSpeedCmPerS = 54.0 / thresholds.opMinEccentricDurationSec.coerceAtLeast(0.25)
+                    if (dropCm >= 16.0 && dropSpeedCmPerS > maxControlledDropSpeedCmPerS) {
+                        val projectedEccSec = (48.0 / dropSpeedCmPerS).coerceAtLeast(0.15)
+                        faults += DetectedFault(
+                            faultId = "OP-ECC",
+                            severity = 1,
+                            confidence = 0.85,
+                            phase = RepPhase.ECCENTRIC,
+                            startFrameIndex = firstF.frameIndex,
+                            endFrameIndex = curF.frameIndex,
+                            startTimestampMs = firstF.timestampMs,
+                            endTimestampMs = curF.timestampMs,
+                            measuredValue = projectedEccSec,
+                            thresholdUsed = thresholds.opMinEccentricDurationSec
+                        )
+                    }
+                }
+            }
+        } else if (liftType == LiftType.BENCH_PRESS && eccFrames.size >= 4) {
+            val firstF = eccFrames.first()
+            val curF = eccFrames.last()
+            val dtSec = (curF.timestampMs - firstF.timestampMs) / 1000.0
+            if (dtSec >= 0.14 && scalePxPerCm > 0.2) {
+                val bar0 = Geometry.barProxy(firstF, nearSide, thresholds)
+                val bar1 = Geometry.barProxy(curF, nearSide, thresholds)
+                if (bar0 != null && bar1 != null) {
+                    val dropCm = (bar1.pointPx.y - bar0.pointPx.y) / scalePxPerCm
+                    val dropSpeedCmPerS = dropCm / dtSec
+                    val maxControlledDropSpeedCmPerS = 40.0 / thresholds.bpMinEccentricDurationSec.coerceAtLeast(0.25)
+                    if (dropCm >= 14.0 && dropSpeedCmPerS > maxControlledDropSpeedCmPerS) {
+                        val projectedEccSec = (36.0 / dropSpeedCmPerS).coerceAtLeast(0.15)
+                        faults += DetectedFault(
+                            faultId = "BP-ECC",
+                            severity = 1,
+                            confidence = 0.85,
+                            phase = RepPhase.ECCENTRIC,
+                            startFrameIndex = firstF.frameIndex,
+                            endFrameIndex = curF.frameIndex,
+                            startTimestampMs = firstF.timestampMs,
+                            endTimestampMs = curF.timestampMs,
+                            measuredValue = projectedEccSec,
+                            thresholdUsed = thresholds.bpMinEccentricDurationSec
+                        )
+                    }
                 }
             }
         }

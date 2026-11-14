@@ -249,4 +249,58 @@ class LiftStateMachineAndLocalizationTest {
             localized.requestedTrimStartRawMs <= localized.requestedTrimEndRawMs
         )
     }
+
+    @Test
+    fun `14-rep straight-leg sumo deadlift survives mid-set camera tilt after rep 9 and end-of-clip pull`() {
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.DEADLIFT,
+            variant = com.example.formcoach.core.config.LiftVariant.SUMO,
+            repCount = 14,
+            leadInSec = 0.8,
+            setupHoldSec = 0.6,
+            interRepPauseSec = 0.5,
+            leadOutSec = 0.0
+        )
+        val baseFrames = SyntheticLiftGenerator.generateRawFrames(spec)
+        // Simulate mid-set phone upward tilt after ~60% of the set (Rep 9 -> Rep 10):
+        // shifting all image Y coordinates downward by +0.08 (~28 cm lower floor baseline in image space)
+        val tiltStartTs = baseFrames[(baseFrames.size * 62) / 100].timestampMs
+        val tiltedFrames = baseFrames.map { pf ->
+            val shiftY = if (pf.timestampMs >= tiltStartTs) 0.08 else 0.0
+            if (shiftY == 0.0) {
+                pf
+            } else {
+                pf.copy(
+                    imageLandmarks = pf.imageLandmarks.map { lm ->
+                        lm.copy(y = (lm.y + shiftY).coerceAtMost(0.98))
+                    }
+                )
+            }
+        }
+
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = tiltedFrames,
+            liftType = LiftType.DEADLIFT,
+            profileHeightCm = 175.0,
+            overrideScalePxPerCm = spec.scalePxPerCm
+        )
+
+        assertEquals(
+            "Expected all 14 reps counted despite mid-set camera tilt shifting floor baseline",
+            14,
+            localized.stateMachineSnapshot.repCount
+        )
+
+        // Also verify directional DL-1 titles & plain-English sanitization (zero internal codes or threshold jargon)
+        val forwardTitle = com.example.formcoach.core.rules.FaultDisplayNames.directionalTitleFor("DL-1", 8.4)
+        val backwardTitle = com.example.formcoach.core.rules.FaultDisplayNames.directionalTitleFor("DL-1", -6.8)
+        assertTrue(forwardTitle.contains("Far From Your Shins"))
+        assertTrue(backwardTitle.contains("Close to Your Ankles"))
+
+        val sanitized = com.example.formcoach.core.rules.FaultDisplayNames.sanitizeUserText(
+            "Measured DL-6 (105.2 vs threshold 165.0) on rep(s) 1, 2."
+        )
+        org.junit.Assert.assertFalse(sanitized.contains("DL-6"))
+        org.junit.Assert.assertFalse(sanitized.contains("vs threshold"))
+    }
 }

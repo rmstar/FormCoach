@@ -1,5 +1,6 @@
 package com.example.formcoach.core.pose
 
+import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import kotlinx.serialization.Serializable
 import kotlin.math.PI
@@ -191,6 +192,8 @@ object Geometry {
 
     /**
      * Appendix A: Elbow angle = Angle at E between E->S and E->W (180 deg = fully extended).
+     * Cross-checks 2D image-plane arm alignment when 3D world landmarks are foreshortened in Z
+     * (e.g. narrow Sumo grip or wrist passing behind a 45 lb bumper plate on a straight arm).
      */
     fun elbowAngle(
         frame: PoseFrame,
@@ -198,16 +201,40 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): AngleMeasurement? {
         val farSide = nearSide.opposite()
-        return jointAngle(
+        val sNear = SideLandmarkIndices.shoulder(nearSide)
+        val eNear = SideLandmarkIndices.elbow(nearSide)
+        val wNear = SideLandmarkIndices.wrist(nearSide)
+        val sFar = SideLandmarkIndices.shoulder(farSide)
+        val eFar = SideLandmarkIndices.elbow(farSide)
+        val wFar = SideLandmarkIndices.wrist(farSide)
+
+        val base = jointAngle(
             frame = frame,
-            indexA = SideLandmarkIndices.shoulder(nearSide),
-            indexB = SideLandmarkIndices.elbow(nearSide),
-            indexC = SideLandmarkIndices.wrist(nearSide),
-            farIndexA = SideLandmarkIndices.shoulder(farSide),
-            farIndexB = SideLandmarkIndices.elbow(farSide),
-            farIndexC = SideLandmarkIndices.wrist(farSide),
+            indexA = sNear,
+            indexB = eNear,
+            indexC = wNear,
+            farIndexA = sFar,
+            farIndexB = eFar,
+            farIndexC = wFar,
             thresholds = thresholds
-        )
+        ) ?: return null
+
+        if (!base.usedImageFallback) {
+            val a2 = effectiveJoint2D(frame, sNear, sFar, thresholds)
+            val b2 = effectiveJoint2D(frame, eNear, eFar, thresholds)
+            val c2 = effectiveJoint2D(frame, wNear, wFar, thresholds)
+            if (a2 != null && b2 != null && c2 != null) {
+                val deg2D = angle2D(a2.pointPx, b2.pointPx, c2.pointPx)
+                if (deg2D != null && deg2D >= 158.0 && deg2D > base.degrees) {
+                    return AngleMeasurement(
+                        degrees = deg2D,
+                        usedImageFallback = false,
+                        confidence = minOf(base.confidence, a2.confidence, b2.confidence, c2.confidence)
+                    )
+                }
+            }
+        }
+        return base
     }
 
     /**
@@ -358,6 +385,12 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): AngleMeasurement? {
         val farSide = nearSide.opposite()
+        val nearIdxLm = frame.imageLandmark(SideLandmarkIndices.indexFinger(nearSide))
+        val farIdxLm = frame.imageLandmark(SideLandmarkIndices.indexFinger(farSide))
+        val minIndexVis = maxOf(thresholds.minLandmarkVisibility, 0.65)
+        if (nearIdxLm.visibility < minIndexVis && farIdxLm.visibility < 0.70) {
+            return null
+        }
         val interior = jointAngle(
             frame = frame,
             indexA = SideLandmarkIndices.elbow(nearSide),
@@ -418,7 +451,8 @@ object Geometry {
     }
 
     /**
-     * POSE-7 & Appendix A: Midfoot = midpoint of heel and foot-index of the near foot;
+     * POSE-7 & Appendix A: Midfoot = midpoint of heel and foot-index of the near foot
+     * (blended with far foot when both feet are visible so wide/oblique stances match bilateral barProxy);
      * if invalid, estimate as ankle.x + 40% of a nominal foot length derived from the scale;
      * if ankle is also invalid, returns null.
      */
@@ -429,11 +463,18 @@ object Geometry {
         profileHeightCm: Double = 175.0,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): PointMeasurement2D? {
+        val farSide = nearSide.opposite()
         val heel = frame.imageLandmark(SideLandmarkIndices.heel(nearSide))
         val toe = frame.imageLandmark(SideLandmarkIndices.footIndex(nearSide))
         if (heel.visibility >= thresholds.minLandmarkVisibility && toe.visibility >= thresholds.minLandmarkVisibility) {
-            val nx = (heel.x + toe.x) * 0.5
-            val ny = (heel.y + toe.y) * 0.5
+            val nearNx = (heel.x + toe.x) * 0.5
+            val nearNy = (heel.y + toe.y) * 0.5
+            val farHeel = frame.imageLandmark(SideLandmarkIndices.heel(farSide))
+            val farToe = frame.imageLandmark(SideLandmarkIndices.footIndex(farSide))
+            val useBothFeet = farHeel.visibility >= thresholds.farSideBlendVisibility &&
+                farToe.visibility >= thresholds.farSideBlendVisibility
+            val nx = if (useBothFeet) (nearNx + (farHeel.x + farToe.x) * 0.5) * 0.5 else nearNx
+            val ny = if (useBothFeet) (nearNy + (farHeel.y + farToe.y) * 0.5) * 0.5 else nearNy
             return PointMeasurement2D(
                 pointPx = Point2D(nx * frame.frameWidthPx, ny * frame.frameHeightPx),
                 normalizedPoint = Point2D(nx, ny),
@@ -457,6 +498,39 @@ object Geometry {
             )
         }
         return null
+    }
+
+    /**
+     * Detects wide-stance (e.g. Sumo) or oblique camera foot projection where single-foot X vs
+     * centered grip X reflects stance width rather than sagittal bar-to-shin offset (FRM-9 / CUE-7).
+     */
+    fun isWideStanceOrObliqueFootView(
+        frame: PoseFrame,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Boolean {
+        val la3 = frame.worldLandmark(LandmarkIndex.LEFT_ANKLE)
+        val ra3 = frame.worldLandmark(LandmarkIndex.RIGHT_ANKLE)
+        if (abs(la3.z - ra3.z) >= 0.24) {
+            return true
+        }
+        val ls = frame.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+        val rs = frame.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+        val lh = frame.imageLandmark(LandmarkIndex.LEFT_HIP)
+        val rh = frame.imageLandmark(LandmarkIndex.RIGHT_HIP)
+        val la = frame.imageLandmark(LandmarkIndex.LEFT_ANKLE)
+        val ra = frame.imageLandmark(LandmarkIndex.RIGHT_ANKLE)
+        val torsoLenPx = hypot(
+            ((ls.x + rs.x) * 0.5 - (lh.x + rh.x) * 0.5) * frame.frameWidthPx,
+            ((ls.y + rs.y) * 0.5 - (lh.y + rh.y) * 0.5) * frame.frameHeightPx
+        )
+        if (torsoLenPx > 10.0) {
+            val shoulderXSpread = abs(ls.x - rs.x) * frame.frameWidthPx / torsoLenPx
+            val ankleXSpread = abs(la.x - ra.x) * frame.frameWidthPx / torsoLenPx
+            if (shoulderXSpread > thresholds.frmSideViewMaxShoulderXDiffRatio * 1.8 || ankleXSpread >= 0.16) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -624,6 +698,142 @@ object Geometry {
     }
 
     /**
+     * Squat load-center proxy:
+     * - For straight-bar squats (`HIGH_BAR`, `LOW_BAR`, `BOX_BARBELL`), hands grip the bar next to the shoulders
+     *   so [barProxy] (wrists) sits directly on the bar shaft.
+     * - For Safety Squat Bar (`SSB`, `BOX_SSB`), handles project 15–25 cm forward in front of the chest while
+     *   the padded camber rests on the upper traps/shoulders. Anchoring the load proxy to the shoulder yoke
+     *   (`+ sqSsbYokeForwardOffsetCm`) prevents forward handle grips from falsely triggering `SQ-3` / `SQ-7`.
+     */
+    fun squatLoadProxy(
+        frame: PoseFrame,
+        nearSide: BodySide,
+        variant: LiftVariant,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): PointMeasurement2D? {
+        if (!variant.isSsb) {
+            return barProxy(frame, nearSide, thresholds)
+        }
+        val shoulder = effectiveJoint2D(
+            frame,
+            SideLandmarkIndices.shoulder(nearSide),
+            SideLandmarkIndices.shoulder(nearSide.opposite()),
+            thresholds
+        ) ?: return barProxy(frame, nearSide, thresholds)
+
+        val toeSign = toeDirectionSign(frame, nearSide, thresholds)
+        val camberOffsetPx = if (scalePxPerCm > 0.0) thresholds.sqSsbYokeForwardOffsetCm * scalePxPerCm else 0.0
+        val pxX = (shoulder.pointPx.x + toeSign * camberOffsetPx).coerceIn(0.0, frame.frameWidthPx.toDouble())
+        val pxY = shoulder.pointPx.y
+        return PointMeasurement2D(
+            pointPx = Point2D(pxX, pxY),
+            normalizedPoint = Point2D(pxX / frame.frameWidthPx.coerceAtLeast(1), pxY / frame.frameHeightPx.coerceAtLeast(1)),
+            confidence = shoulder.confidence
+        )
+    }
+
+    /**
+     * Horizontal squat load-to-midfoot offset in cm (positive = forward toward toes), using [squatLoadProxy]
+     * so SSB front handles never masquerade as forward bar drift.
+     */
+    fun squatLoadToMidfootOffsetCm(
+        frame: PoseFrame,
+        nearSide: BodySide,
+        variant: LiftVariant,
+        scalePxPerCm: Double,
+        profileHeightCm: Double = 175.0,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        if (scalePxPerCm <= 0.0) return null
+        val load = squatLoadProxy(frame, nearSide, variant, scalePxPerCm, thresholds) ?: return null
+        val mf = midfoot(frame, nearSide, scalePxPerCm, profileHeightCm, thresholds) ?: return null
+        val toeSign = toeDirectionSign(frame, nearSide, thresholds)
+        return ((load.pointPx.x - mf.pointPx.x) * toeSign) / scalePxPerCm
+    }
+
+    /**
+     * 2D Frontal-Plane Knee-to-Ankle Width Ratio (`|leftKnee.x - rightKnee.x| / |leftAnkle.x - rightAnkle.x|`),
+     * geometrically valid ONLY when [FramingEvaluator.classifyViewAngle] == [CameraViewAngle.FRONT_REAR].
+     */
+    fun frontKneeToAnkleWidthRatio(
+        frame: PoseFrame,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        val lk = frame.imageLandmark(LandmarkIndex.LEFT_KNEE)
+        val rk = frame.imageLandmark(LandmarkIndex.RIGHT_KNEE)
+        val la = frame.imageLandmark(LandmarkIndex.LEFT_ANKLE)
+        val ra = frame.imageLandmark(LandmarkIndex.RIGHT_ANKLE)
+        if (minOf(lk.visibility, rk.visibility, la.visibility, ra.visibility) < thresholds.minLandmarkVisibility) {
+            return null
+        }
+        val ankleSpanPx = abs(la.x - ra.x) * frame.frameWidthPx
+        if (ankleSpanPx < 15.0) return null
+        val kneeSpanPx = abs(lk.x - rk.x) * frame.frameWidthPx
+        return kneeSpanPx / ankleSpanPx
+    }
+
+    /**
+     * Maximum medial inward collapse (in cm) of either knee inside that side's ankle/stance vertical line
+     * in a Front/Rear camera view (`SQ-8`). At squat depth `hip.y ≈ knee.y`, knees should track out over
+     * the ankles/toes rather than collapsing medially toward the midline.
+     */
+    fun frontKneeMedialCollapseCm(
+        frame: PoseFrame,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        if (scalePxPerCm <= 0.0) return null
+        val lk = frame.imageLandmark(LandmarkIndex.LEFT_KNEE)
+        val rk = frame.imageLandmark(LandmarkIndex.RIGHT_KNEE)
+        val la = frame.imageLandmark(LandmarkIndex.LEFT_ANKLE)
+        val ra = frame.imageLandmark(LandmarkIndex.RIGHT_ANKLE)
+        if (minOf(lk.visibility, rk.visibility, la.visibility, ra.visibility) < thresholds.minLandmarkVisibility) {
+            return null
+        }
+        val stanceCenterX = (la.x + ra.x) * 0.5 * frame.frameWidthPx
+
+        fun inwardInsideAnklePx(knee: Landmark2D, ankle: Landmark2D): Double {
+            val kx = knee.x * frame.frameWidthPx
+            val ax = ankle.x * frame.frameWidthPx
+            val medialSign = if (stanceCenterX >= ax) 1.0 else -1.0
+            return (kx - ax) * medialSign
+        }
+
+        val leftCollapsePx = inwardInsideAnklePx(lk, la)
+        val rightCollapsePx = inwardInsideAnklePx(rk, ra)
+        return max(leftCollapsePx, rightCollapsePx) / scalePxPerCm
+    }
+
+    /**
+     * Signed 2D Frontal-Plane Lateral Hip Shift in cm (`SQ-11`), geometrically valid ONLY in `FRONT_REAR` view.
+     * Returns pelvis midpoint offset relative to ankle-stance midpoint projected along anatomical Left-minus-Right:
+     * - **Positive (+cm):** Hips shifted toward the lifter's **anatomical LEFT** side.
+     * - **Negative (-cm):** Hips shifted toward the lifter's **anatomical RIGHT** side.
+     * Invariant to whether the camera faces the lifter's front or back!
+     */
+    fun frontLateralHipShiftCm(
+        frame: PoseFrame,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        if (scalePxPerCm <= 0.0) return null
+        val lh = frame.imageLandmark(LandmarkIndex.LEFT_HIP)
+        val rh = frame.imageLandmark(LandmarkIndex.RIGHT_HIP)
+        val la = frame.imageLandmark(LandmarkIndex.LEFT_ANKLE)
+        val ra = frame.imageLandmark(LandmarkIndex.RIGHT_ANKLE)
+        if (minOf(lh.visibility, rh.visibility, la.visibility, ra.visibility) < thresholds.minLandmarkVisibility) {
+            return null
+        }
+        val ankleSpanPx = (la.x - ra.x) * frame.frameWidthPx
+        if (abs(ankleSpanPx) < 15.0) return null
+        val anatomicalLeftSign = if (ankleSpanPx >= 0.0) 1.0 else -1.0
+        val pelvisMidPx = (lh.x + rh.x) * 0.5 * frame.frameWidthPx
+        val stanceMidPx = (la.x + ra.x) * 0.5 * frame.frameWidthPx
+        return ((pelvisMidPx - stanceMidPx) * anatomicalLeftSign) / scalePxPerCm
+    }
+
+    /**
      * POSE-8 & Appendix A: Scale = px/cm from standing pixel height / profile height,
      * measured over a standing window during framing.
      */
@@ -659,6 +869,146 @@ object Geometry {
         val lowestY = bottomCandidates.maxOf { it.y }
         val heightPx = (lowestY - nose.y) * frame.frameHeightPx
         return if (heightPx > 10.0) heightPx else null
+    }
+
+    /**
+     * FRM-6 (Overhead Press): Estimates single-segment upper-arm / forearm reach in pixels from
+     * visible arm landmarks so overhead lockout clearance above the head scales with the lifter's arms.
+     */
+    fun measuredArmSegmentReachPx(
+        frame: PoseFrame,
+        nearSide: BodySide,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        val sh = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
+        val el = frame.imageLandmark(SideLandmarkIndices.elbow(nearSide))
+        val wr = frame.imageLandmark(SideLandmarkIndices.wrist(nearSide))
+        if (sh.visibility < thresholds.frmMinVisibility ||
+            el.visibility < thresholds.frmMinVisibility ||
+            wr.visibility < thresholds.frmMinVisibility
+        ) {
+            return null
+        }
+        val upperPx = hypot((el.x - sh.x) * frame.frameWidthPx, (el.y - sh.y) * frame.frameHeightPx)
+        val forePx = hypot((wr.x - el.x) * frame.frameWidthPx, (wr.y - el.y) * frame.frameHeightPx)
+        val longer = maxOf(upperPx, forePx)
+        return if (longer > 8.0) longer else null
+    }
+
+    /**
+     * OP-8 (Frontal-Plane Overhead Press): Signed vertical height difference in cm between the
+     * lifter's anatomical left and right wrists (`+` = left hand higher / right lagging, `-` = right higher / left lagging).
+     */
+    fun frontPressBarTiltCm(
+        frame: PoseFrame,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        if (scalePxPerCm <= 0.1) return null
+        val lw = frame.imageLandmark(LandmarkIndex.LEFT_WRIST)
+        val rw = frame.imageLandmark(LandmarkIndex.RIGHT_WRIST)
+        if (lw.visibility < thresholds.minLandmarkVisibility || rw.visibility < thresholds.minLandmarkVisibility) {
+            return null
+        }
+        // Smaller pixel y = higher in frame; positive when anatomical left wrist is higher than right wrist
+        return ((rw.y - lw.y) * frame.frameHeightPx) / scalePxPerCm
+    }
+
+    /**
+     * POSE-8 (Bench Press lying/inclined scale fallback):
+     * When recording begins with the lifter already lying on the bench (no standing frames),
+     * calibrates `px/cm` from sagittal torso length (`~0.296 * heightCm`) and extended arm segment
+     * sum (`upperArm + forearm ≈ 0.326 * heightCm`).
+     */
+    fun benchScalePxPerCm(
+        benchFrames: List<PoseFrame>,
+        profileHeightCm: Double,
+        nearSide: BodySide,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        if (benchFrames.isEmpty() || profileHeightCm <= 50.0) return null
+        val farSide = nearSide.opposite()
+        val nominalTorsoCm = 0.296 * profileHeightCm
+        val nominalArmCm = 0.326 * profileHeightCm
+        val samples = benchFrames.mapNotNull { f ->
+            val sh = effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
+                ?: return@mapNotNull null
+            val hip = effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
+                ?: return@mapNotNull null
+            val torsoPx = hypot(sh.x - hip.x, sh.y - hip.y)
+            val el = effectiveJoint2D(f, SideLandmarkIndices.elbow(nearSide), SideLandmarkIndices.elbow(farSide), thresholds)?.pointPx
+            val wr = effectiveJoint2D(f, SideLandmarkIndices.wrist(nearSide), SideLandmarkIndices.wrist(farSide), thresholds)?.pointPx
+            val armPx = if (el != null && wr != null) {
+                hypot(el.x - sh.x, el.y - sh.y) + hypot(wr.x - el.x, wr.y - el.y)
+            } else null
+            val torsoScale = if (torsoPx > 25.0) torsoPx / nominalTorsoCm else null
+            val armScale = if (armPx != null && armPx > 25.0) armPx / nominalArmCm else null
+            when {
+                torsoScale != null && armScale != null -> torsoScale * 0.65 + armScale * 0.35
+                torsoScale != null -> torsoScale
+                else -> armScale
+            }
+        }.sorted()
+        if (samples.isEmpty()) return null
+        return samples[samples.size / 2]
+    }
+
+    /**
+     * BP-1 & BP-3 (PRD Section 7.3): Signed horizontal distance in cm from the shoulder joint to [barProxy]
+     * toward the hips/feet (`caudalSign = sign(hip.x - shoulder.x)`), immune to thoracic arch height differences
+     * between shoulder and hip on the bench pad.
+     */
+    fun benchCaudalOffsetFromShoulderCm(
+        frame: PoseFrame,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double? {
+        if (scalePxPerCm <= 0.1) return null
+        val farSide = nearSide.opposite()
+        val bar = barProxy(frame, nearSide, thresholds)?.pointPx ?: return null
+        val sh = effectiveJoint2D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
+            ?: return null
+        val hip = effectiveJoint2D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
+            ?: return null
+        if (abs(hip.x - sh.x) < 8.0) return null
+        val caudalSign = if (hip.x >= sh.x) 1.0 else -1.0
+        return ((bar.x - sh.x) * caudalSign) / scalePxPerCm
+    }
+
+    /**
+     * BP-5: Peak upward vertical bar acceleration (`cm/s²`) across the chest-touch reversal window
+     * `[touchTimestampMs - 160ms .. touchTimestampMs + 160ms]`. Distinguishes high-impulse chest bounces
+     * from smooth, controlled touch-and-go reversals.
+     */
+    fun benchTouchReversalAccelCmPerS2(
+        repFrames: List<PoseFrame>,
+        touchTimestampMs: Long,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Double {
+        if (repFrames.size < 5 || scalePxPerCm <= 0.1) return 0.0
+        val window = repFrames.filter { abs(it.timestampMs - touchTimestampMs) <= 220L }
+        val seq = if (window.size >= 5) window else repFrames
+        val heights = seq.mapNotNull { f ->
+            val bp = barProxy(f, nearSide, thresholds) ?: return@mapNotNull null
+            f.timestampMs to ((f.frameHeightPx - bp.pointPx.y) / scalePxPerCm)
+        }
+        if (heights.size < 5) return 0.0
+        var maxUpwardAccel = 0.0
+        for (i in 2..(heights.lastIndex - 2)) {
+            val dt1 = (heights[i].first - heights[i - 2].first) / 1000.0
+            val dt2 = (heights[i + 2].first - heights[i].first) / 1000.0
+            if (dt1 > 1e-4 && dt2 > 1e-4) {
+                val vIn = (heights[i].second - heights[i - 2].second) / dt1
+                val vOut = (heights[i + 2].second - heights[i].second) / dt2
+                val dtMid = (dt1 + dt2) * 0.5
+                val accel = (vOut - vIn) / dtMid
+                if (accel > maxUpwardAccel) maxUpwardAccel = accel
+            }
+        }
+        return maxUpwardAccel
     }
 
     private fun angle3D(a: Landmark3D, b: Landmark3D, c: Landmark3D): Double? {

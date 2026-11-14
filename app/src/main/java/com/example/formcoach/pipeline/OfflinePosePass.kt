@@ -32,15 +32,23 @@ import com.example.formcoach.core.gemini.UsageMetadata
 import com.example.formcoach.core.gemini.ValidatedIssue
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SetRuleEvaluation
+import com.example.formcoach.core.state.BenchClassificationResult
+import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.LocalizedSetResult
+import com.example.formcoach.core.state.OverheadPressClassificationResult
+import com.example.formcoach.core.state.OverheadPressVariantClassifier
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.SetLocalizer
+import com.example.formcoach.core.state.SquatClassificationResult
+import com.example.formcoach.core.state.SquatVariantClassifier
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.RecordingTimeMapping
 import com.example.formcoach.core.time.RestCompressionTable
@@ -74,6 +82,7 @@ import kotlinx.serialization.json.Json
 data class SetProcessingRequest(
     val liftType: LiftType,
     val liftVariant: LiftVariant = defaultVariantFor(liftType),
+    val variantLockedByUser: Boolean = false,
     val loadKgOrLb: Double? = 100.0,
     val loadUnits: LoadUnits = LoadUnits.KG,
     val targetReps: Int? = 5,
@@ -180,6 +189,57 @@ class OfflinePosePass(
             localized.requestedTrimEndRawMs
         )
 
+        val segmentedReps = localized.stateMachineSnapshot.completedReps
+        val squatClassification: SquatClassificationResult? = if (request.liftType == LiftType.BACK_SQUAT) {
+            SquatVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                scalePxPerCm = localized.scalePxPerCm,
+                fallbackVariant = request.liftVariant,
+                thresholds = request.thresholds
+            )
+        } else {
+            null
+        }
+        val ohpClassification: OverheadPressClassificationResult? = if (request.liftType == LiftType.OVERHEAD_PRESS) {
+            OverheadPressVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = request.liftVariant,
+                thresholds = request.thresholds
+            )
+        } else {
+            null
+        }
+        val benchClassification: BenchClassificationResult? = if (request.liftType == LiftType.BENCH_PRESS) {
+            BenchVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = request.liftVariant,
+                thresholds = request.thresholds
+            )
+        } else {
+            null
+        }
+        var effectiveVariant: LiftVariant = when {
+            request.variantLockedByUser -> request.liftVariant
+            squatClassification != null -> squatClassification.detectedVariant
+            ohpClassification != null -> ohpClassification.detectedVariant
+            benchClassification != null -> benchClassification.detectedVariant
+            else -> request.liftVariant
+        }
+        val cameraViewAngle: CameraViewAngle = squatClassification?.cameraViewAngle
+            ?: ohpClassification?.cameraViewAngle
+            ?: benchClassification?.cameraViewAngle
+            ?: SquatVariantClassifier.dominantViewAngle(
+                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                thresholds = request.thresholds
+            )
+        val estimatedBoxDepthCm: Double? = squatClassification?.estimatedBoxDepthBelowKneeCm
+
         // 2. Save DEV-1 landmark recording alongside the video
         val landmarkFile = File(
             request.rawVideoFile.parentFile ?: context.filesDir,
@@ -201,7 +261,7 @@ class OfflinePosePass(
         }
         val landmarkStream = LandmarkStreamFile(
             liftType = request.liftType,
-            variant = request.liftVariant,
+            variant = effectiveVariant,
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = request.lifterHeightCm,
@@ -231,8 +291,19 @@ class OfflinePosePass(
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
 
-        // 4. Evaluate deterministic biomechanical rules (Section 7)
-        val segmentedReps = localized.stateMachineSnapshot.completedReps
+        // 4. Evaluate deterministic biomechanical rules (Section 7) with personal baseline (BASE-2)
+        val dao = database.dao()
+        val storedBaselineEntity = dao.getLatestBaselineForLiftAndVariant(request.liftType.name, effectiveVariant.name)
+            ?: dao.getLatestBaselineForLift(request.liftType.name)
+        val effectiveBaseline: PersonalBaseline? = request.personalBaseline ?: storedBaselineEntity?.let { ent ->
+            BaselineCalculator.toPersonalBaselineFromStored(
+                liftType = request.liftType,
+                variant = runCatching { LiftVariant.valueOf(ent.variant) }.getOrDefault(effectiveVariant),
+                startAnglesJson = ent.startAnglesJson,
+                romCm = ent.romCm,
+                referenceRepId = ent.referenceRepId
+            )
+        }
         val ruleEval = RulesEngine.evaluateSet(
             reps = segmentedReps,
             liftType = request.liftType,
@@ -240,8 +311,11 @@ class OfflinePosePass(
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = request.lifterHeightCm,
             squatDepthMode = request.appSettings.squatDepthMode,
-            baseline = request.personalBaseline,
-            thresholds = request.thresholds
+            baseline = effectiveBaseline,
+            thresholds = request.thresholds,
+            variant = effectiveVariant,
+            cameraViewAngle = cameraViewAngle,
+            estimatedBoxDepthBelowKneeCm = estimatedBoxDepthCm
         )
 
         // 5. Run CueArbiter for end-of-rep and set-summary cue logs (Section 8)
@@ -282,7 +356,7 @@ class OfflinePosePass(
         val poseFpsStats = PoseFpsStats(meanFps = 30.0, minFps = 27.0)
         val kinematicPayload = KinematicJsonBuilder.buildPayload(
             liftType = request.liftType,
-            variant = request.liftVariant,
+            variant = effectiveVariant,
             load = request.loadKgOrLb,
             units = request.loadUnits,
             nearSide = localized.nearSide,
@@ -297,7 +371,6 @@ class OfflinePosePass(
         val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
 
         // 8. Persist Session, Set, Reps, Faults, and CueLogs to Room in t_rec (REC-4)
-        val dao = database.dao()
         val nowMs = request.overrideCreatedAtMs
             ?: SetProcessingRequest.extractEpochMsFromFileName(request.rawVideoFile)
             ?: clock.nowMs()
@@ -319,7 +392,7 @@ class OfflinePosePass(
             SetEntity(
                 sessionId = sessionId,
                 lift = request.liftType.name,
-                variant = request.liftVariant.name,
+                variant = effectiveVariant.name,
                 load = request.loadKgOrLb,
                 units = request.loadUnits.symbol,
                 targetReps = request.targetReps,
@@ -384,7 +457,7 @@ class OfflinePosePass(
                         ListSerializer(String.serializer()),
                         repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
                     ),
-                    isReference = false
+                    isReference = (repSeg.repNumber == ruleEval.bestRepNumber)
                 )
             )
             if (repEval != null && repEval.faults.isNotEmpty()) {
@@ -572,7 +645,8 @@ class OfflinePosePass(
                 liftType = request.liftType,
                 ruleEvaluation = ruleEval,
                 segmentedReps = segmentedReps,
-                timeMapping = timeMapping
+                timeMapping = timeMapping,
+                detectedVariant = effectiveVariant.name
             )
             val fallback = if (!request.liveFramingDegradedNote.isNullOrBlank() && baseFallback.cameraFeedback == null) {
                 baseFallback.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
@@ -583,6 +657,43 @@ class OfflinePosePass(
             rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
             validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues
             fallback
+        }
+
+        if (usedGemini && !request.variantLockedByUser && !finalReportDto.detectedVariant.isNullOrBlank()) {
+            val reconciled = when {
+                request.liftType == LiftType.BACK_SQUAT && squatClassification != null ->
+                    SquatVariantClassifier.reconcileWithModelVariant(
+                        kinematic = squatClassification,
+                        modelDetectedVariantRaw = finalReportDto.detectedVariant,
+                        userPinnedVariant = false,
+                        pinnedVariant = request.liftVariant
+                    )
+                request.liftType == LiftType.OVERHEAD_PRESS && ohpClassification != null ->
+                    OverheadPressVariantClassifier.reconcileWithModelVariant(
+                        kinematic = ohpClassification,
+                        modelDetectedVariantRaw = finalReportDto.detectedVariant,
+                        userPinnedVariant = false,
+                        pinnedVariant = request.liftVariant
+                    )
+                request.liftType == LiftType.BENCH_PRESS && benchClassification != null ->
+                    BenchVariantClassifier.reconcileWithModelVariant(
+                        kinematic = benchClassification,
+                        modelDetectedVariantRaw = finalReportDto.detectedVariant,
+                        userPinnedVariant = false,
+                        pinnedVariant = request.liftVariant
+                    )
+                else ->
+                    SquatVariantClassifier.parseModelVariant(finalReportDto.detectedVariant, request.liftType)
+                        ?: effectiveVariant
+            }
+            if (reconciled != effectiveVariant) {
+                effectiveVariant = reconciled
+                runCatching {
+                    landmarkFile.writeText(
+                        LandmarkStreamFile.toJsonString(landmarkStream.copy(variant = effectiveVariant))
+                    )
+                }
+            }
         }
 
         // REC-6: Delete untrimmed raw video immediately once trimmed clip exists unless retention hours > 0
@@ -605,6 +716,7 @@ class OfflinePosePass(
         dao.getSetById(setId)?.let { existing ->
             dao.updateSet(
                 existing.copy(
+                    variant = effectiveVariant.name,
                     status = updatedStatus,
                     videoUri = storedVideoPath,
                     proxyVideoUri = proxyPath
@@ -653,7 +765,9 @@ class OfflinePosePass(
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = request.lifterHeightCm,
-            thresholds = request.thresholds
+            thresholds = request.thresholds,
+            cameraViewAngle = cameraViewAngle,
+            baselineBackAngleDeg = effectiveBaseline?.startBackAngleDeg
         )
 
         ProcessedSetBundle(
@@ -710,7 +824,39 @@ class OfflinePosePass(
         val variant = runCatching { LiftVariant.valueOf(setEntity.variant) }.getOrDefault(stream.variant)
         val units = if (setEntity.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
 
-        val rawFrames = stream.frames.map { it.rawFrame }
+        val existingVideo = setEntity.videoUri?.let(::File)
+        val storedMp4DurationMs: Long? = if (
+            existingVideo != null &&
+            existingVideo.exists() &&
+            existingVideo.length() > 1024L &&
+            existingVideo.nameWithoutExtension.endsWith("_trimmed")
+        ) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(existingVideo.absolutePath)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } else {
+            null
+        }
+        val allRawFrames = stream.frames.map { it.rawFrame }
+        val maxTs = allRawFrames.lastOrNull()?.timestampMs ?: 0L
+        val clipStartMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
+        val rawFrames = if (
+            storedMp4DurationMs != null &&
+            storedMp4DurationMs > 1_000L &&
+            maxTs > clipStartMs + storedMp4DurationMs + 1_000L
+        ) {
+            allRawFrames.filter { it.timestampMs in clipStartMs..(clipStartMs + storedMp4DurationMs + 150L) }
+                .ifEmpty { allRawFrames }
+        } else {
+            allRawFrames
+        }
+
         val localized = SetLocalizer.localizeAndSegment(
             rawFrames = rawFrames,
             liftType = liftType,
@@ -719,13 +865,64 @@ class OfflinePosePass(
             thresholds = thresholds
         )
         val segmentedReps = localized.stateMachineSnapshot.completedReps
+        val reanalyzeSquatCls = if (liftType == LiftType.BACK_SQUAT) {
+            SquatVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                scalePxPerCm = localized.scalePxPerCm,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val reanalyzeOhpCls = if (liftType == LiftType.OVERHEAD_PRESS) {
+            OverheadPressVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val reanalyzeBenchCls = if (liftType == LiftType.BENCH_PRESS) {
+            BenchVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val cameraViewAngle = reanalyzeSquatCls?.cameraViewAngle
+            ?: reanalyzeOhpCls?.cameraViewAngle
+            ?: reanalyzeBenchCls?.cameraViewAngle
+            ?: SquatVariantClassifier.dominantViewAngle(
+                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                thresholds = thresholds
+            )
+        val storedBaselineEnt = dao.getLatestBaselineForLiftAndVariant(liftType.name, variant.name)
+            ?: dao.getLatestBaselineForLift(liftType.name)
+        val effectiveBaseline = storedBaselineEnt?.let { ent ->
+            BaselineCalculator.toPersonalBaselineFromStored(
+                liftType = liftType,
+                variant = runCatching { LiftVariant.valueOf(ent.variant) }.getOrDefault(variant),
+                startAnglesJson = ent.startAnglesJson,
+                romCm = ent.romCm,
+                referenceRepId = ent.referenceRepId
+            )
+        }
         val ruleEval = RulesEngine.evaluateSet(
             reps = segmentedReps,
             liftType = liftType,
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
-            thresholds = thresholds
+            baseline = effectiveBaseline,
+            squatDepthMode = settings.squatDepthMode,
+            thresholds = thresholds,
+            variant = variant,
+            cameraViewAngle = cameraViewAngle,
+            estimatedBoxDepthBelowKneeCm = reanalyzeSquatCls?.estimatedBoxDepthBelowKneeCm
         )
 
         val storedClipDurationMs = max(1000L, setEntity.trimmedEndMs - setEntity.trimmedStartMs)
@@ -892,7 +1089,9 @@ class OfflinePosePass(
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
-            thresholds = thresholds
+            thresholds = thresholds,
+            cameraViewAngle = cameraViewAngle,
+            baselineBackAngleDeg = effectiveBaseline?.startBackAngleDeg
         )
         dao.getLatestReportForSet(setId)
     }
@@ -908,7 +1107,9 @@ class OfflinePosePass(
         nearSide: com.example.formcoach.core.pose.BodySide,
         scalePxPerCm: Double,
         profileHeightCm: Double,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE,
+        baselineBackAngleDeg: Double? = null
     ): List<SnippetEntity> {
         val dao = database.dao()
         val paddingMs = (thresholds.snippetPaddingSec * 1000.0).toLong().coerceAtLeast(0L)
@@ -951,9 +1152,11 @@ class OfflinePosePass(
                     profileHeightCm = profileHeightCm,
                     thresholds = thresholds,
                     rep = targetRep,
+                    baselineBackAngleDeg = baselineBackAngleDeg,
                     issueTitle = issue.issue.title,
                     whatISee = issue.issue.whatISee,
-                    confidence = issue.issue.confidence
+                    confidence = issue.issue.confidence,
+                    cameraViewAngle = cameraViewAngle
                 )
                 json.encodeToString(FaultEvidenceOverlaySpec.serializer(), spec)
             } else {
@@ -988,15 +1191,31 @@ class OfflinePosePass(
     ): Long {
         val pt = targetRep?.phaseTimestamps ?: return (window.rawStartMs + window.rawEndMs) / 2L
         return when (faultId.trim().uppercase()) {
-            "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "OP-4", "OP-6", "BP-2", "BP-6" ->
+            "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "OP-4", "OP-6", "BP-6" ->
                 pt.repStartMs
+            "OP-5" ->
+                pt.concentricStartMs
+            "OP-2" ->
+                pt.midPointMs
+            "OP-1" -> {
+                val concSpan = (pt.lockoutMs - pt.concentricStartMs).coerceAtLeast(200L)
+                pt.concentricStartMs + (concSpan * 60L) / 100L
+            }
+            "BP-4" -> {
+                val concSpan = (pt.lockoutMs - pt.concentricStartMs).coerceAtLeast(200L)
+                pt.concentricStartMs + (concSpan * 50L) / 100L
+            }
             "DL-7", "SQ-2" -> {
                 val firstPullSpan = (pt.midPointMs - pt.concentricStartMs).coerceAtLeast(180L)
                 pt.concentricStartMs + (firstPullSpan * 40L) / 100L
             }
-            "SQ-1", "SQ-4", "SQ-5", "SQ-7", "SQ-9", "BP-1", "BP-4" ->
+            "SQ-1", "SQ-4", "SQ-5", "SQ-7", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-1", "BP-2", "BP-5" ->
                 pt.bottomMs ?: pt.midPointMs
-            "DL-9", "DL-10", "SQ-6", "BP-7", "OP-1", "OP-3" ->
+            "SQ-3" -> {
+                val concSpan = (pt.lockoutMs - pt.concentricStartMs).coerceAtLeast(200L)
+                pt.concentricStartMs + (concSpan * 35L) / 100L
+            }
+            "DL-9", "DL-10", "SQ-6", "BP-3", "BP-7", "BP-8", "OP-3", "OP-8" ->
                 pt.lockoutMs
             "DL-11" -> {
                 val eccSpan = (pt.repEndMs - pt.eccentricStartMs).coerceAtLeast(200L)
@@ -1031,15 +1250,60 @@ class OfflinePosePass(
         val profile = dao.getPrimaryLifterProfile()
         val heightCm = profile?.heightCm ?: stream.profileHeightCm
 
+        val existingVideoFile = setEntity.videoUri?.let(::File)
+        val actualStoredVideoDurationMs: Long? = if (
+            existingVideoFile != null &&
+            existingVideoFile.exists() &&
+            existingVideoFile.length() > 1024L &&
+            existingVideoFile.nameWithoutExtension.endsWith("_trimmed")
+        ) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(existingVideoFile.absolutePath)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } else {
+            null
+        }
+
+        val rawStreamFrames = stream.frames.map { it.rawFrame }
+        val maxStreamTs = rawStreamFrames.lastOrNull()?.timestampMs ?: 0L
+        val alreadyClippedStartMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
+        val framesMatchingStoredVideo = if (
+            actualStoredVideoDurationMs != null &&
+            actualStoredVideoDurationMs > 1_000L &&
+            maxStreamTs > alreadyClippedStartMs + actualStoredVideoDurationMs + 1_000L
+        ) {
+            // Stored MP4 was previously clipped shorter than the raw landmark recording:
+            // segment over the exact time window present in the stored MP4 so rep count & replay match 1:1.
+            val windowEndMs = alreadyClippedStartMs + actualStoredVideoDurationMs + 150L
+            rawStreamFrames.filter { it.timestampMs in alreadyClippedStartMs..windowEndMs }
+                .ifEmpty { rawStreamFrames }
+        } else {
+            rawStreamFrames
+        }
+
         val localized = SetLocalizer.localizeAndSegment(
-            rawFrames = stream.frames.map { it.rawFrame },
+            rawFrames = framesMatchingStoredVideo,
             liftType = liftType,
             profileHeightCm = heightCm,
             thresholds = thresholds
         )
         val segmentedReps = localized.stateMachineSnapshot.completedReps
-        val safeTrimStart = localized.requestedTrimStartRawMs.coerceAtLeast(0L)
-        val safeTrimEnd = max(safeTrimStart + 1000L, localized.requestedTrimEndRawMs)
+        val safeTrimStart = if (actualStoredVideoDurationMs != null && actualStoredVideoDurationMs > 1_000L) {
+            alreadyClippedStartMs
+        } else {
+            localized.requestedTrimStartRawMs.coerceAtLeast(0L)
+        }
+        val safeTrimEnd = if (actualStoredVideoDurationMs != null && actualStoredVideoDurationMs > 1_000L) {
+            safeTrimStart + actualStoredVideoDurationMs
+        } else {
+            max(safeTrimStart + 1000L, localized.requestedTrimEndRawMs)
+        }
         val storedClipDurationMs = max(1000L, safeTrimEnd - safeTrimStart)
         val timeMapping = RecordingTimeMapping(
             actualSyncTrimStartMs = safeTrimStart,
@@ -1047,19 +1311,21 @@ class OfflinePosePass(
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
 
-        // Persist sanitized landmark stream so subsequent playback has monotonic timestamps
-        val sanitizedStream = stream.copy(
-            nearSide = localized.nearSide,
-            scalePxPerCm = localized.scalePxPerCm,
-            frames = localized.smoothedFrames.map { sf ->
-                RecordedLandmarkFrame(
-                    rawFrame = sf,
-                    smoothedFrame = sf,
-                    framingStatus = FramingEvaluator.evaluate(sf, liftType, localized.nearSide, thresholds)
-                )
-            }
-        )
-        runCatching { landmarkFile.writeText(LandmarkStreamFile.toJsonString(sanitizedStream)) }
+        // Persist sanitized full landmark stream (keeping full stream intact while updating scale & side)
+        if (framesMatchingStoredVideo.size == rawStreamFrames.size) {
+            val sanitizedStream = stream.copy(
+                nearSide = localized.nearSide,
+                scalePxPerCm = localized.scalePxPerCm,
+                frames = localized.smoothedFrames.map { sf ->
+                    RecordedLandmarkFrame(
+                        rawFrame = sf,
+                        smoothedFrame = sf,
+                        framingStatus = FramingEvaluator.evaluate(sf, liftType, localized.nearSide, thresholds)
+                    )
+                }
+            )
+            runCatching { landmarkFile.writeText(LandmarkStreamFile.toJsonString(sanitizedStream)) }
+        }
 
         val ruleEval = RulesEngine.evaluateSet(
             reps = segmentedReps,
@@ -1068,7 +1334,8 @@ class OfflinePosePass(
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = heightCm,
             squatDepthMode = settings.squatDepthMode,
-            thresholds = thresholds
+            thresholds = thresholds,
+            variant = variant
         )
         val poseFpsStats = runCatching {
             json.decodeFromString(PoseFpsStats.serializer(), setEntity.poseFpsStatsJson)
@@ -1122,7 +1389,7 @@ class OfflinePosePass(
                         ListSerializer(String.serializer()),
                         repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
                     ),
-                    isReference = false
+                    isReference = (repSeg.repNumber == ruleEval.bestRepNumber)
                 )
             )
             if (repEval != null && repEval.faults.isNotEmpty()) {

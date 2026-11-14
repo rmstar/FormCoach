@@ -4,6 +4,7 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.Landmark2D
 import com.example.formcoach.core.pose.Landmark3D
@@ -63,6 +64,7 @@ data class SyntheticSetSpec(
     val frameWidthPx: Int = 1280,
     val frameHeightPx: Int = 720,
     val nearSide: BodySide = BodySide.LEFT,
+    val cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE,
     val noiseJitterCm: Double = 0.0,
     val randomSeed: Int = 42,
     val dropoutFrameRanges: List<Pair<Int, Int>> = emptyList(),
@@ -187,7 +189,17 @@ object SyntheticLiftGenerator {
             val eccFramesCount = (effectiveEccSec * spec.fps).roundToInt().coerceAtLeast(5)
             val dwellFramesCount = when {
                 bp5Fault != null && bp5Fault.magnitude < 80.0 -> 0
+                bp5Fault != null && spec.variant == LiftVariant.PAUSED_BENCH ->
+                    (effectiveDwellSec * spec.fps).roundToInt().coerceAtLeast(2)
                 sq5Fault != null && sq5Fault.magnitude < 0.60 -> 1
+                spec.liftType == LiftType.BENCH_PRESS && spec.variant == LiftVariant.PAUSED_BENCH ->
+                    (maxOf(effectiveDwellSec, 0.62) * spec.fps).roundToInt().coerceAtLeast(19)
+                spec.liftType == LiftType.BENCH_PRESS && bp5Fault == null && spec.bottomDwellSec <= 0.30 ->
+                    6
+                spec.liftType == LiftType.BACK_SQUAT && spec.variant.isBoxSquat ->
+                    (maxOf(effectiveDwellSec, 0.58) * spec.fps).roundToInt().coerceAtLeast(16)
+                spec.liftType == LiftType.BACK_SQUAT ->
+                    if (spec.bottomDwellSec > 0.35) (spec.bottomDwellSec * spec.fps).roundToInt() else 5
                 else -> (effectiveDwellSec * spec.fps).roundToInt().coerceAtLeast(6) + 3
             }
             val concFramesCount = (spec.concentricSec * concMultiplier * spec.fps).roundToInt().coerceAtLeast(8)
@@ -560,12 +572,14 @@ object SyntheticLiftGenerator {
                 val sq4HeelRise = if (u > 0.7) (faultMag("SQ-4") ?: 0.0) else 0.0
                 heelYCm = floorYCm + sq4HeelRise
 
-                val shinForwardCm = 12.0 * u
+                val maxShinForwardCm = if (spec.variant.isBoxSquat) 3.5 else 12.0
+                val shinForwardCm = maxShinForwardCm * u
                 kneeXCm = ankleXCm + shinForwardCm
                 kneeYCm = ankleYCm + kotlin.math.sqrt((anth.shankCm * anth.shankCm - shinForwardCm * shinForwardCm).coerceAtLeast(10.0))
 
                 // SQ-1 depth at bottom: positive depthBelowKneeCm means hip is LOWER than knee (smaller hipYCm from floor)
-                val targetDepthBelowKneeCm = faultMag("SQ-1") ?: 5.0
+                val defaultDepthBelowKneeCm = if (spec.variant.isBoxSquat) 0.5 else 5.0
+                val targetDepthBelowKneeCm = faultMag("SQ-1") ?: defaultDepthBelowKneeCm
                 val bottomHipYCm = kneeYCm - targetDepthBelowKneeCm
                 val sq6LockoutAngle = if (phase == SynthPhase.LOCKOUT || (phase == SynthPhase.CONCENTRIC && u < 0.25)) faultMag("SQ-6") else null
                 val topHipYCm = ankleYCm + anth.shankCm + anth.thighCm
@@ -574,22 +588,19 @@ object SyntheticLiftGenerator {
                 val sq2Ratio = faultMag("SQ-2")
                 val hipAscentProgress = 1.0 - u
                 hipYCm = bottomHipYCm + (topHipYCm - bottomHipYCm) * hipAscentProgress
-                hipXCm = kneeXCm - 14.0 * (1.0 - hipAscentProgress)
 
+                val bottomTorsoTiltDeg = if (spec.variant == LiftVariant.LOW_BAR) 52.0 else 32.0
                 val backDeg = if (sq6LockoutAngle != null) {
                     90.0 - (180.0 - sq6LockoutAngle)
                 } else {
-                    89.0 - 32.0 * (1.0 - hipAscentProgress)
+                    89.0 - bottomTorsoTiltDeg * (1.0 - hipAscentProgress)
                 }
                 val backRad = backDeg * PI / 180.0
                 val sq3Or7Drift = if (u > 0.3) (faultMag("SQ-3") ?: faultMag("SQ-7") ?: 0.0) else 0.0
-                shoulderXCm = if (sq6LockoutAngle != null) {
-                    hipXCm + anth.torsoCm * cos(backRad)
-                } else {
-                    midfootXCm + sq3Or7Drift
-                }
+                val ssbShoulderAnchorOffsetCm = if (spec.variant.isSsb) -2.5 else 0.0
 
-                val bottomShoulderYCm = bottomHipYCm + anth.torsoCm * sin(56.0 * PI / 180.0)
+                val bottomBackRefDeg = 90.0 - bottomTorsoTiltDeg
+                val bottomShoulderYCm = bottomHipYCm + anth.torsoCm * sin(bottomBackRefDeg * PI / 180.0)
                 val topShoulderYCm = topHipYCm + anth.torsoCm * sin(88.0 * PI / 180.0)
                 shoulderYCm = if (sq2Ratio != null && phase == SynthPhase.CONCENTRIC) {
                     val hipRiseSoFar = (hipYCm - bottomHipYCm).coerceAtLeast(0.0)
@@ -604,18 +615,39 @@ object SyntheticLiftGenerator {
                     hipYCm + anth.torsoCm * sin(backRad)
                 }
 
-                wristXCm = shoulderXCm
-                wristYCm = shoulderYCm - 2.0
-                elbowXCm = shoulderXCm - 6.0
-                elbowYCm = shoulderYCm - 14.0
-                indexXCm = wristXCm
-                indexYCm = wristYCm + 3.0
+                // Preserve true torso bone length horizontally so Low-Bar & SQ-2 forward lean produce realistic trunk angles!
+                val torsoDy = (shoulderYCm - hipYCm).coerceIn(4.0, anth.torsoCm * 0.995)
+                val torsoDx = kotlin.math.sqrt((anth.torsoCm * anth.torsoCm - torsoDy * torsoDy).coerceAtLeast(1.0))
+                if (sq6LockoutAngle != null) {
+                    hipXCm = kneeXCm - 14.0 * (1.0 - hipAscentProgress)
+                    shoulderXCm = hipXCm + anth.torsoCm * cos(backRad)
+                } else {
+                    shoulderXCm = midfootXCm + ssbShoulderAnchorOffsetCm + sq3Or7Drift
+                    hipXCm = shoulderXCm - torsoDx
+                }
+
+                if (spec.variant.isSsb) {
+                    // Safety Squat Bar: hands hold the forward-projecting handles in front of sternum
+                    wristXCm = shoulderXCm + 15.0
+                    wristYCm = shoulderYCm - 12.0
+                    elbowXCm = shoulderXCm + 9.0
+                    elbowYCm = shoulderYCm - 21.0
+                    indexXCm = wristXCm + 2.0
+                    indexYCm = wristYCm + 3.0
+                } else {
+                    wristXCm = shoulderXCm
+                    wristYCm = shoulderYCm - 2.0
+                    elbowXCm = shoulderXCm - 6.0
+                    elbowYCm = shoulderYCm - 14.0
+                    indexXCm = wristXCm
+                    indexYCm = wristYCm + 3.0
+                }
                 noseXCm = shoulderXCm + 4.0
                 noseYCm = shoulderYCm + 12.0
             }
 
             LiftType.BENCH_PRESS -> {
-                // Lying on bench horizontally: head at left (-x), feet at right (+x); caudal = +x, cranial = -x
+                // Lying on bench: head at left (-x), feet at right (+x); caudal = +x (or down-right on INCLINE_BENCH)
                 val benchYCm = floorYCm + 42.0
                 val u = when (phase) {
                     SynthPhase.SETUP, SynthPhase.LOCKOUT -> 0.0 // lockout
@@ -624,27 +656,43 @@ object SyntheticLiftGenerator {
                     SynthPhase.CONCENTRIC -> (1.0 - phaseProgress).coerceIn(0.0, 1.0)
                 }
 
-                shoulderXCm = midfootXCm - 24.0
-                shoulderYCm = benchYCm
+                val inclineDeg = if (spec.variant == LiftVariant.INCLINE_BENCH) 30.0 else 0.0
+                val incRad = inclineDeg * PI / 180.0
                 val bp4HipRise = if (phase == SynthPhase.CONCENTRIC && phaseProgress in 0.2..0.85) (faultMag("BP-4") ?: 0.0) else 0.0
-                hipXCm = shoulderXCm + anth.torsoCm
-                hipYCm = benchYCm - 2.0 + bp4HipRise
+
+                if (inclineDeg > 0.0) {
+                    hipXCm = midfootXCm + 16.0
+                    hipYCm = benchYCm - 10.0 + bp4HipRise
+                    shoulderXCm = hipXCm - anth.torsoCm * cos(incRad)
+                    shoulderYCm = hipYCm + anth.torsoCm * sin(incRad)
+                } else {
+                    shoulderXCm = midfootXCm - 24.0
+                    shoulderYCm = benchYCm
+                    hipXCm = shoulderXCm + anth.torsoCm
+                    hipYCm = benchYCm - 2.0 + bp4HipRise
+                }
 
                 kneeXCm = hipXCm + anth.thighCm * 0.85
-                kneeYCm = benchYCm - 6.0
+                kneeYCm = (if (inclineDeg > 0.0) benchYCm - 12.0 else benchYCm - 6.0)
 
-                // BP-1 touch caudal offset (default 12 cm caudal; fault < 3 cm)
-                val touchCaudalCm = faultMag("BP-1") ?: 12.0
-                // BP-3 cranial travel from touch to lockout (default 8 cm; fault < 3 cm)
-                val cranialTravelCm = faultMag("BP-3") ?: 8.0
+                // BP-1 touch caudal offset (default 12 cm on flat, 2.5 cm upper-chest on incline)
+                val defaultTouchCaudalCm = if (inclineDeg > 0.0) 2.5 else 12.0
+                val touchCaudalCm = faultMag("BP-1") ?: defaultTouchCaudalCm
+                // BP-3 cranial travel from touch to lockout (default 8 cm on flat, 1.5 cm vertical path on incline)
+                val defaultCranialTravelCm = if (inclineDeg > 0.0) 1.5 else 8.0
+                val cranialTravelCm = faultMag("BP-3") ?: defaultCranialTravelCm
                 val lockCaudalCm = touchCaudalCm - cranialTravelCm
 
                 val currentCaudalCm = lockCaudalCm + (touchCaudalCm - lockCaudalCm) * u
-                wristXCm = shoulderXCm + currentCaudalCm
+                val torsoUx = cos(incRad)
+                val torsoUy = -sin(incRad)
                 val bp7ElbowAngle = if (phase == SynthPhase.LOCKOUT || (phase == SynthPhase.CONCENTRIC && u < 0.25)) faultMag("BP-7") else null
-                val lockBarYCm = shoulderYCm + anth.upperArmCm + anth.forearmCm - (if (bp7ElbowAngle != null) 4.0 else 0.5)
-                val touchBarYCm = shoulderYCm + 14.0
-                wristYCm = lockBarYCm - (lockBarYCm - touchBarYCm) * u
+                val lockHeightAboveChestCm = anth.upperArmCm + anth.forearmCm - (if (bp7ElbowAngle != null) 4.0 else 0.5)
+                val touchHeightAboveChestCm = 14.0
+                val curHeightAboveChestCm = lockHeightAboveChestCm - (lockHeightAboveChestCm - touchHeightAboveChestCm) * u
+
+                wristXCm = shoulderXCm + currentCaudalCm * torsoUx
+                wristYCm = shoulderYCm + currentCaudalCm * torsoUy + curHeightAboveChestCm
 
                 if (bp7ElbowAngle != null) {
                     val halfSupRad = ((180.0 - bp7ElbowAngle) * 0.5) * PI / 180.0
@@ -680,8 +728,13 @@ object SyntheticLiftGenerator {
                     SynthPhase.BOTTOM -> 0.0
                 }
 
-                // OP-5 knee dip at start of concentric
-                val op5KneeDipDeg = if (phase == SynthPhase.CONCENTRIC && u in 0.02..0.35) (faultMag("OP-5") ?: 0.0) else 0.0
+                // OP-5 knee dip at start of concentric (or intentional leg drive on PUSH_PRESS)
+                val defaultDipDeg = if (spec.variant == LiftVariant.PUSH_PRESS) 26.0 else 0.0
+                val op5KneeDipDeg = if (phase == SynthPhase.CONCENTRIC && u in 0.02..0.35) {
+                    faultMag("OP-5") ?: defaultDipDeg
+                } else {
+                    0.0
+                }
                 val dipHalfRad = (op5KneeDipDeg * 0.5) * PI / 180.0
                 val legScale = 0.84
                 kneeXCm = ankleXCm + (anth.shankCm * legScale) * sin(dipHalfRad)
@@ -699,10 +752,16 @@ object SyntheticLiftGenerator {
                 noseXCm = shoulderXCm + 2.0
                 noseYCm = shoulderYCm + 14.0
 
-                // OP-6 rack forward at setup; OP-2 bar forward in mid-range; OP-3 lockout offset
+                // OP-6 rack forward at setup; OP-2 bar forward in mid-range; OP-3 lockout offset (<90 = cm offset, >=90 = soft elbow deg)
                 val op6RackOffset = if (phase == SynthPhase.SETUP || u < 0.15) (faultMag("OP-6") ?: 2.0) else 2.0
                 val op2MidOffset = if (phase == SynthPhase.CONCENTRIC && u in 0.20..0.80) (faultMag("OP-2") ?: 1.5) else 0.0
-                val op3LockOffset = if (phase == SynthPhase.LOCKOUT || u > 0.85) (faultMag("OP-3") ?: 1.0) else 1.0
+                val rawOp3 = faultMag("OP-3")
+                val op3SoftElbowDeg = if (rawOp3 != null && rawOp3 >= 90.0 && (phase == SynthPhase.LOCKOUT || u > 0.82)) rawOp3 else null
+                val op3LockOffset = if (phase == SynthPhase.LOCKOUT || u > 0.85) {
+                    if (rawOp3 != null && rawOp3 < 90.0) rawOp3 else 1.0
+                } else {
+                    1.0
+                }
 
                 wristXCm = when {
                     phase == SynthPhase.SETUP || u < 0.15 -> shoulderXCm + op6RackOffset
@@ -711,20 +770,27 @@ object SyntheticLiftGenerator {
                 }
 
                 val rackYCm = shoulderYCm + 2.0
-                val lockYCm = shoulderYCm + anth.upperArmCm + anth.forearmCm - 1.0
+                val lockYCm = shoulderYCm + anth.upperArmCm + anth.forearmCm - (if (op3SoftElbowDeg != null) 5.0 else 1.0)
                 wristYCm = rackYCm + (lockYCm - rackYCm) * u
 
-                // OP-4 elbows behind bar at start
+                // OP-4 elbows behind bar at start; OP-3 soft elbow bend at lockout
                 val op4ElbowOffset = if (phase == SynthPhase.SETUP || u < 0.15) (faultMag("OP-4") ?: 3.0) else 0.0
-                elbowXCm = if (phase == SynthPhase.SETUP || u < 0.15) {
-                    wristXCm + op4ElbowOffset
+                if (op3SoftElbowDeg != null) {
+                    val halfSupRad = ((180.0 - op3SoftElbowDeg) * 0.5) * PI / 180.0
+                    val halfDist = kotlin.math.hypot(shoulderXCm - wristXCm, shoulderYCm - wristYCm) * 0.5
+                    elbowXCm = (shoulderXCm + wristXCm) * 0.5 + halfDist * kotlin.math.tan(halfSupRad)
+                    elbowYCm = (shoulderYCm + wristYCm) * 0.5
                 } else {
-                    (shoulderXCm + wristXCm) * 0.5
-                }
-                elbowYCm = if (phase == SynthPhase.SETUP || u < 0.15) {
-                    shoulderYCm - 12.0
-                } else {
-                    (shoulderYCm + wristYCm) * 0.5
+                    elbowXCm = if (phase == SynthPhase.SETUP || u < 0.15) {
+                        wristXCm + op4ElbowOffset
+                    } else {
+                        (shoulderXCm + wristXCm) * 0.5
+                    }
+                    elbowYCm = if (phase == SynthPhase.SETUP || u < 0.15) {
+                        shoulderYCm - 12.0
+                    } else {
+                        (shoulderYCm + wristYCm) * 0.5
+                    }
                 }
 
                 indexXCm = wristXCm
@@ -779,18 +845,184 @@ object SyntheticLiftGenerator {
             }
         }
 
-        lms2d[LandmarkIndex.NOSE.index] = toNorm2D(noseXCm, noseYCm, 0.97)
-        lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, noseYCm, 0.0, 0.97)
+        if (spec.cameraViewAngle == CameraViewAngle.FRONT_REAR && spec.liftType == LiftType.BACK_SQUAT) {
+            val uFront = when (phase) {
+                SynthPhase.SETUP, SynthPhase.LOCKOUT -> 0.0
+                SynthPhase.ECCENTRIC -> phaseProgress.coerceIn(0.0, 1.0)
+                SynthPhase.BOTTOM -> 1.0
+                SynthPhase.CONCENTRIC -> (1.0 - phaseProgress).coerceIn(0.0, 1.0)
+            }
+            val valgusDrop = if (uFront > 0.55) (faultMag("SQ-8") ?: 0.0) else 0.0
+            val lateralHipShiftCm = if (uFront > 0.50) {
+                (faultMag("SQ-11") ?: 0.0) * ((uFront - 0.50) / 0.50).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+            // Facing camera: anatomical LEFT is at +X (viewer's right), anatomical RIGHT is at -X (viewer's left)
+            val ankleHalfSpanCm = 21.0
+            val hipHalfSpanCm = 14.0
+            val shoulderHalfSpanCm = 19.5
+            val baseKneeHalfSpanCm = 20.5
+            val kneeHalfSpanCm = (baseKneeHalfSpanCm - ankleHalfSpanCm * valgusDrop).coerceAtLeast(4.0)
 
-        setPair(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER, shoulderXCm, shoulderYCm)
-        setPair(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW, elbowXCm, elbowYCm)
-        setPair(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST, wristXCm, wristYCm)
-        setPair(LandmarkIndex.LEFT_INDEX, LandmarkIndex.RIGHT_INDEX, indexXCm, indexYCm)
-        setPair(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP, hipXCm, hipYCm)
-        setPair(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE, kneeXCm, kneeYCm)
-        setPair(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleXCm, ankleYCm)
-        setPair(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, heelXCm, heelYCm)
-        setPair(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, toeXCm, toeYCm)
+            fun setFrontBilateral(
+                leftIdx: LandmarkIndex,
+                rightIdx: LandmarkIndex,
+                halfSpanCm: Double,
+                centerShiftXCm: Double,
+                yCm: Double,
+                sagittalXCmFor3D: Double
+            ) {
+                lms2d[leftIdx.index] = toNorm2D(midfootXCm + centerShiftXCm + halfSpanCm, yCm, 0.96)
+                lms2d[rightIdx.index] = toNorm2D(midfootXCm + centerShiftXCm - halfSpanCm, yCm, 0.96)
+                lms3d[leftIdx.index] = toWorld3D(sagittalXCmFor3D, yCm, -halfSpanCm, 0.96)
+                lms3d[rightIdx.index] = toWorld3D(sagittalXCmFor3D, yCm, halfSpanCm, 0.96)
+            }
+
+            lms2d[LandmarkIndex.NOSE.index] = toNorm2D(midfootXCm + lateralHipShiftCm * 0.5, noseYCm, 0.97)
+            lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, noseYCm, 0.0, 0.97)
+
+            setFrontBilateral(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER, shoulderHalfSpanCm, lateralHipShiftCm * 0.6, shoulderYCm, shoulderXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW, shoulderHalfSpanCm + 8.0, lateralHipShiftCm * 0.6, elbowYCm, elbowXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST, shoulderHalfSpanCm + 14.0, lateralHipShiftCm * 0.6, wristYCm, wristXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_INDEX, LandmarkIndex.RIGHT_INDEX, shoulderHalfSpanCm + 15.0, lateralHipShiftCm * 0.6, indexYCm, indexXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP, hipHalfSpanCm, lateralHipShiftCm, hipYCm, hipXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE, kneeHalfSpanCm, lateralHipShiftCm * 0.3, kneeYCm, kneeXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleHalfSpanCm, 0.0, ankleYCm, ankleXCm)
+            setFrontBilateral(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, ankleHalfSpanCm - 1.5, 0.0, heelYCm, heelYCm.let { ankleXCm })
+            setFrontBilateral(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, ankleHalfSpanCm + 2.5, 0.0, toeYCm, toeXCm)
+        } else if (spec.cameraViewAngle == CameraViewAngle.FRONT_REAR && spec.liftType == LiftType.OVERHEAD_PRESS) {
+            val uPress = when (phase) {
+                SynthPhase.SETUP, SynthPhase.BOTTOM -> 0.0
+                SynthPhase.CONCENTRIC -> phaseProgress.coerceIn(0.0, 1.0)
+                SynthPhase.LOCKOUT -> 1.0
+                SynthPhase.ECCENTRIC -> (1.0 - phaseProgress).coerceIn(0.0, 1.0)
+            }
+            // OP-8 bilateral wrist tilt (+ = left hand higher / right lagging; - = right hand higher / left lagging)
+            val op8TiltCm = if (uPress > 0.45) {
+                (faultMag("OP-8") ?: 0.0) * ((uPress - 0.45) / 0.45).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+            val rawOp3 = faultMag("OP-3")
+            val op3SoftElbowDeg = if (rawOp3 != null && rawOp3 >= 90.0 && uPress > 0.82) rawOp3 else null
+            val ankleHalfSpanCm = 18.0
+            val hipHalfSpanCm = 14.0
+            val shoulderHalfSpanCm = 19.5
+            val wristHalfSpanCm = 22.5
+            val softBendOutCm = if (op3SoftElbowDeg != null) {
+                val halfSupRad = ((180.0 - op3SoftElbowDeg) * 0.5) * PI / 180.0
+                val halfDist = ((wristYCm - shoulderYCm).coerceAtLeast(10.0)) * 0.5
+                halfDist * kotlin.math.tan(halfSupRad)
+            } else {
+                0.0
+            }
+            val elbowHalfSpanCm = if (uPress < 0.20) {
+                23.5
+            } else {
+                ((shoulderHalfSpanCm + wristHalfSpanCm) * 0.5) + softBendOutCm
+            }
+
+            fun setFrontAsym(
+                leftIdx: LandmarkIndex,
+                rightIdx: LandmarkIndex,
+                halfSpanCm: Double,
+                leftYCm: Double,
+                rightYCm: Double,
+                sagittalXCmFor3D: Double
+            ) {
+                lms2d[leftIdx.index] = toNorm2D(midfootXCm + halfSpanCm, leftYCm, 0.96)
+                lms2d[rightIdx.index] = toNorm2D(midfootXCm - halfSpanCm, rightYCm, 0.96)
+                lms3d[leftIdx.index] = toWorld3D(sagittalXCmFor3D, leftYCm, -halfSpanCm, 0.96)
+                lms3d[rightIdx.index] = toWorld3D(sagittalXCmFor3D, rightYCm, halfSpanCm, 0.96)
+            }
+
+            lms2d[LandmarkIndex.NOSE.index] = toNorm2D(midfootXCm, noseYCm, 0.97)
+            lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, noseYCm, 0.0, 0.97)
+
+            val leftWristY = wristYCm + op8TiltCm * 0.5
+            val rightWristY = wristYCm - op8TiltCm * 0.5
+            val leftElbowY = if (uPress < 0.20) elbowYCm else (shoulderYCm + leftWristY) * 0.5
+            val rightElbowY = if (uPress < 0.20) elbowYCm else (shoulderYCm + rightWristY) * 0.5
+
+            setFrontAsym(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER, shoulderHalfSpanCm, shoulderYCm, shoulderYCm, shoulderXCm)
+            setFrontAsym(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW, elbowHalfSpanCm, leftElbowY, rightElbowY, elbowXCm)
+            setFrontAsym(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST, wristHalfSpanCm, leftWristY, rightWristY, wristXCm)
+            setFrontAsym(LandmarkIndex.LEFT_INDEX, LandmarkIndex.RIGHT_INDEX, wristHalfSpanCm + 0.5, leftWristY + 4.0, rightWristY + 4.0, indexXCm)
+            setFrontAsym(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP, hipHalfSpanCm, hipYCm, hipYCm, hipXCm)
+            setFrontAsym(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE, ankleHalfSpanCm - 1.0, kneeYCm, kneeYCm, kneeXCm)
+            setFrontAsym(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleHalfSpanCm, ankleYCm, ankleYCm, ankleXCm)
+            setFrontAsym(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, ankleHalfSpanCm - 1.5, heelYCm, heelYCm, heelXCm)
+            setFrontAsym(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, ankleHalfSpanCm + 2.0, toeYCm, toeYCm, toeXCm)
+        } else if (spec.cameraViewAngle == CameraViewAngle.FRONT_REAR && spec.liftType == LiftType.BENCH_PRESS) {
+            val uTouch = when (phase) {
+                SynthPhase.SETUP, SynthPhase.LOCKOUT -> 0.0
+                SynthPhase.ECCENTRIC -> phaseProgress.coerceIn(0.0, 1.0)
+                SynthPhase.BOTTOM -> 1.0
+                SynthPhase.CONCENTRIC -> (1.0 - phaseProgress).coerceIn(0.0, 1.0)
+            }
+            // Head/foot bench view: bilateral wrists above chest, BP-8 tilts one wrist higher/lower near lockout
+            val bp8TiltCm = if (uTouch < 0.55) {
+                (faultMag("BP-8") ?: 0.0) * ((0.55 - uTouch) / 0.55).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+            val shoulderHalfSpanCm = 19.5
+            val wristHalfSpanCm = if (spec.variant == LiftVariant.CLOSE_GRIP_BENCH) {
+                shoulderHalfSpanCm * 1.05
+            } else {
+                shoulderHalfSpanCm * 1.38
+            }
+            val hipHalfSpanCm = 15.0
+            val ankleHalfSpanCm = 22.0
+            val frontHipYCm = shoulderYCm - 24.0 // foreshortened lower body in foot-end camera view so torsoLenPx >= 24cm * scale
+
+            fun setBenchFrontAsym(
+                leftIdx: LandmarkIndex,
+                rightIdx: LandmarkIndex,
+                halfSpanCm: Double,
+                leftYCm: Double,
+                rightYCm: Double,
+                sagittalXCmFor3D: Double
+            ) {
+                lms2d[leftIdx.index] = toNorm2D(midfootXCm + halfSpanCm, leftYCm, 0.96)
+                lms2d[rightIdx.index] = toNorm2D(midfootXCm - halfSpanCm, rightYCm, 0.96)
+                lms3d[leftIdx.index] = toWorld3D(sagittalXCmFor3D, leftYCm, -halfSpanCm, 0.96)
+                lms3d[rightIdx.index] = toWorld3D(sagittalXCmFor3D, rightYCm, halfSpanCm, 0.96)
+            }
+
+            lms2d[LandmarkIndex.NOSE.index] = toNorm2D(midfootXCm, shoulderYCm + 8.0, 0.97)
+            lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, shoulderYCm + 8.0, 0.0, 0.97)
+
+            val leftWristY = wristYCm + bp8TiltCm * 0.5
+            val rightWristY = wristYCm - bp8TiltCm * 0.5
+            val leftElbowY = (shoulderYCm + leftWristY) * 0.5 - 6.0 * uTouch
+            val rightElbowY = (shoulderYCm + rightWristY) * 0.5 - 6.0 * uTouch
+            val elbowHalfSpanCm = (shoulderHalfSpanCm + wristHalfSpanCm) * 0.5 + 4.0 * uTouch
+
+            setBenchFrontAsym(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER, shoulderHalfSpanCm, shoulderYCm, shoulderYCm, shoulderXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW, elbowHalfSpanCm, leftElbowY, rightElbowY, elbowXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST, wristHalfSpanCm, leftWristY, rightWristY, wristXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_INDEX, LandmarkIndex.RIGHT_INDEX, wristHalfSpanCm + 0.5, leftWristY + 4.0, rightWristY + 4.0, indexXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP, hipHalfSpanCm, frontHipYCm, frontHipYCm, hipXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE, ankleHalfSpanCm, frontHipYCm - 6.0, frontHipYCm - 6.0, kneeXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleHalfSpanCm, ankleYCm, ankleYCm, ankleXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, ankleHalfSpanCm - 1.5, heelYCm, heelYCm, heelXCm)
+            setBenchFrontAsym(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, ankleHalfSpanCm + 2.0, toeYCm, toeYCm, toeXCm)
+        } else {
+            lms2d[LandmarkIndex.NOSE.index] = toNorm2D(noseXCm, noseYCm, 0.97)
+            lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, noseYCm, 0.0, 0.97)
+
+            setPair(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER, shoulderXCm, shoulderYCm)
+            setPair(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW, elbowXCm, elbowYCm)
+            setPair(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST, wristXCm, wristYCm)
+            setPair(LandmarkIndex.LEFT_INDEX, LandmarkIndex.RIGHT_INDEX, indexXCm, indexYCm)
+            setPair(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP, hipXCm, hipYCm)
+            setPair(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE, kneeXCm, kneeYCm)
+            setPair(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleXCm, ankleYCm)
+            setPair(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, heelXCm, heelYCm)
+            setPair(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, toeXCm, toeYCm)
+        }
 
         return PoseFrame(
             frameIndex = frameIdx,

@@ -5,11 +5,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -17,7 +19,12 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.formcoach.audio.FakeCueAudioPlayer
 import com.example.formcoach.core.config.CameraFacing
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.cues.CueLibrary
+import com.example.formcoach.core.dev.SyntheticLiftGenerator
+import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.overlay.NormPoint
 import com.example.formcoach.core.time.FakeClock
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.settings.InMemoryApiKeyStore
@@ -25,11 +32,15 @@ import com.example.formcoach.data.settings.SettingsRepository
 import com.example.formcoach.gemini.FakeGeminiClient
 import com.example.formcoach.ui.FormCoachApp
 import com.example.formcoach.ui.FormCoachController
+import com.example.formcoach.ui.overlay.IssueBeforeAndFaultComparisonCard
+import com.example.formcoach.ui.overlay.computeAlignedCropWindow
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -103,8 +114,11 @@ class FormCoachUiFlowRobolectricTest {
 
     @After
     fun tearDown() {
-        controllerScope.cancel()
-        dsScope.cancel()
+        composeRule.waitForIdle()
+        runBlocking {
+            controllerScope.coroutineContext[Job]?.cancelAndJoin()
+            dsScope.coroutineContext[Job]?.cancelAndJoin()
+        }
         database.close()
         tempDir.deleteRecursively()
     }
@@ -202,13 +216,20 @@ class FormCoachUiFlowRobolectricTest {
             downBounds.width > downBounds.height * 1.8f
         )
 
-        // Tap Watch Slow-Mo Clip -> jumps to Video tab at 0.5x slow motion with clean Form Guide chip (no OVL-7 / DL-7)
+        // Tap Watch Slow-Mo Clip -> jumps to Video tab with clean geometric Form Guide (zero floating text cards on video!)
         composeRule.onNodeWithTag("btn_play_snippet_1").performScrollTo().performClick()
         composeRule.onNodeWithTag("snippet_video_player").assertIsDisplayed()
         composeRule.onNodeWithTag("fault_evidence_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_rep_counter").assertDoesNotExist()
+        composeRule.onNodeWithTag("ovl7_title_badge").assertDoesNotExist()
+        composeRule.onNodeWithTag("debug_overlay_card").assertDoesNotExist()
         composeRule.onNodeWithText("Form Guide").assertIsDisplayed()
-        composeRule.onNodeWithTag("playback_overlay_controls").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_frame_next").performClick()
+        composeRule.onNodeWithTag("chip_toggle_skeleton").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_video_rep_1").assertIsDisplayed().performClick()
+        // When replaying a rep clip (`Rep 1`), form-guide lines default OFF for unobstructed video
+        composeRule.onNodeWithTag("fault_evidence_canvas").assertDoesNotExist()
+        composeRule.onNodeWithTag("playback_overlay_controls").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_frame_next").performScrollTo().performClick()
 
         // Reps & Bar Path tabs
         composeRule.onNodeWithTag("tab_reps").performClick()
@@ -308,5 +329,453 @@ class FormCoachUiFlowRobolectricTest {
             spokenPrefix
         )
         composeRule.onNodeWithTag("badge_recording_active").assertIsDisplayed()
+    }
+
+    @Test
+    fun `Deadlift Review shows Back button returning to History, What You Did Well card, and zero internal jargon`() {
+        controller.acknowledgeDisclaimer(178.0, "")
+        composeRule.setContent {
+            FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Record a deadlift set via UI flow (never blocking Robolectric Main Looper with runBlocking!)
+        composeRule.onNodeWithTag("btn_start_deadlift").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("chip_preview_ovl8_ghost").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val bundleSetId = controller.reviewDetailState.value.setEntity!!.id
+        val report = controller.reviewDetailState.value.report!!
+        assertFalse("Report issuesJson must not contain 'vs threshold'", report.issuesJson.contains("vs threshold"))
+        assertFalse("Report issuesJson must not contain 'Technique fault'", report.issuesJson.contains("Technique fault"))
+        assertFalse("Report summary must not say 'Bar over midfoot'", report.summary.contains("Bar over midfoot"))
+
+        // Verify Back button right after recording returns to Home
+        composeRule.onNodeWithTag("btn_review_back").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_what_went_well").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
+
+        // Open Workout History -> select the Deadlift set -> verify instantaneous (< 30 ms) synchronous state population & Back button
+        composeRule.onNodeWithTag("nav_history").performClick()
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+
+        val t0Ns = System.nanoTime()
+        controller.openSetReviewFast(bundleSetId)
+        val fastOpenMs = (System.nanoTime() - t0Ns) / 1_000_000.0
+        assertTrue("openSetReviewFast must populate state synchronously in < 30ms, took ${fastOpenMs}ms", fastOpenMs < 30.0)
+        assertEquals(bundleSetId, controller.reviewDetailState.value.setEntity?.id)
+        assertTrue(controller.reviewDetailState.value.reps.isNotEmpty())
+        assertTrue(controller.reviewDetailState.value.smoothedFrames.isNotEmpty())
+
+        composeRule.onNodeWithTag("history_set_item_$bundleSetId").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithTag("btn_review_back").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_what_went_well").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+    }
+
+    @Test
+    fun `Coach Telestrator card renders single-frame target guide for positional faults, never ambiguous Key Moment, and aligns crop pixels`() {
+        val frames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, variant = LiftVariant.SUMO, repCount = 2)
+        )
+        val sampleFrame = frames[frames.size / 3]
+        var slowMoClicked = 0
+
+        composeRule.setContent {
+            IssueBeforeAndFaultComparisonCard(
+                faultId = "DL-11",
+                repLabel = "Example: Rep 1",
+                startFrame = frames.first(),
+                faultFrame = sampleFrame,
+                overlaySpec = null,
+                videoFile = null,
+                onWatchSlowMo = { slowMoClicked += 1 }
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("issue_visual_comparison_dl-11").assertIsDisplayed()
+        composeRule.onNodeWithText("Example: Rep 1 • Lowering the Bar").assertIsDisplayed()
+        composeRule.onNodeWithText("Yours").assertIsDisplayed()
+        composeRule.onNodeWithText("Target").assertIsDisplayed()
+        composeRule.onNodeWithText("▶ 0.5× Slow-Mo").assertIsDisplayed().performClick()
+        assertEquals(1, slowMoClicked)
+        assertTrue(composeRule.onAllNodesWithText("2. Key Moment").fetchSemanticsNodes().isEmpty())
+
+        // Verify pixel-locked crop alignment between Bitmap sub-rect and normalized landmarks
+        val crop = computeAlignedCropWindow(
+            normalizedPoints = listOf(NormPoint(0.45, 0.30), NormPoint(0.55, 0.78)),
+            sourceWidthPx = 405,
+            sourceHeightPx = 720,
+            canvasWidthPx = 600f,
+            canvasHeightPx = 400f
+        )
+        assertTrue(crop.srcOffset.x >= 0 && crop.srcOffset.y >= 0)
+        assertTrue(crop.srcOffset.x + crop.srcSize.width <= 405)
+        assertTrue(crop.srcOffset.y + crop.srcSize.height <= 720)
+        // Top-left and bottom-right of crop window must project to (0, 0) and (canvasW, canvasH)
+        val topLeftCanvas = crop.mapNormalizedToCanvas(
+            nx = crop.cropLeftPx.toDouble() / 405.0,
+            ny = crop.cropTopPx.toDouble() / 720.0,
+            canvasWidth = 600f,
+            canvasHeight = 400f
+        )
+        val bottomRightCanvas = crop.mapNormalizedToCanvas(
+            nx = (crop.cropLeftPx + crop.cropWidthPx).toDouble() / 405.0,
+            ny = (crop.cropTopPx + crop.cropHeightPx).toDouble() / 720.0,
+            canvasWidth = 600f,
+            canvasHeight = 400f
+        )
+        assertEquals(0f, topLeftCanvas.x, 0.05f)
+        assertEquals(0f, topLeftCanvas.y, 0.05f)
+        assertEquals(600f, bottomRightCanvas.x, 0.05f)
+        assertEquals(400f, bottomRightCanvas.y, 0.05f)
+    }
+
+    @Test
+    fun `M3 Back Squat UI flow covers 5 squat variations, Pin Best Rep, Personal Baseline calibration, OVL-4 Ghost Rep, and OVL-2 fault markers`() {
+        org.robolectric.Shadows.shadowOf(context as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.acknowledgeDisclaimer(176.0, "")
+        composeRule.setContent {
+            FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 1. Open Back Squat Camera -> Options Sheet -> verify Auto-detect + all 5 Back Squat variations + Squat Depth Standard
+        composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("sheet_set_options").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_high_bar").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_low_bar").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_ssb").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(controller.setupState.value.variantLockedByUser)
+        assertEquals(LiftVariant.SSB, controller.setupState.value.liftVariant)
+
+        composeRule.onNodeWithTag("chip_setup_variant_box_barbell").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_box_ssb").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(LiftVariant.BOX_SSB, controller.setupState.value.liftVariant)
+
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().performClick()
+        assertFalse(controller.setupState.value.variantLockedByUser)
+
+        composeRule.onNodeWithTag("chip_squat_depth_parallel").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("chip_squat_depth_competition").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+
+        // 2. Record simulated Back Squat set (3 reps, rep 2 has SQ-1 high depth) -> Stop & Analyze
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify SQ-1 telestrator card on Summary tab
+        composeRule.onNodeWithTag("issue_visual_comparison_sq-1").performScrollTo().assertIsDisplayed()
+
+        // 3. Reps tab -> verify auto-selected reference rep is NOT faulted rep 2, then pin Rep 3 (`BASE-3`)
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        val initialRefRep = controller.reviewDetailState.value.reps.first { it.isReference }
+        assertFalse("Faulted rep 2 must not be auto-selected as Best Rep", initialRefRep.repIndex == 2)
+        composeRule.onNodeWithTag("btn_pin_rep_3").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, controller.reviewDetailState.value.reps.first { it.isReference }.repIndex)
+
+        // 4. Summary tab -> Save Set as Personal Baseline (`BASE-1`)
+        composeRule.onNodeWithTag("tab_debrief").performClick()
+        composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            controller.allBaselinesState.value.isNotEmpty()
+        }
+        assertEquals(1, controller.allBaselinesState.value.size)
+        composeRule.onNodeWithText("✓ Saved as Personal Baseline").performScrollTo().assertIsDisplayed()
+
+        // 5. Video tab -> verify OVL-2 fault markers bar & toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
+
+        // 6. Navigate Back -> Lifter Profile -> verify saved Personal Baseline card & Clear button
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn_home_profile").performClick()
+        composeRule.onNodeWithTag("screen_lifter_profile").assertIsDisplayed()
+        val savedBlId = controller.allBaselinesState.value.first().id
+        composeRule.onNodeWithTag("profile_baseline_card_$savedBlId").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_clear_baseline_$savedBlId").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            controller.allBaselinesState.value.isEmpty()
+        }
+    }
+
+    @Test
+    fun `M4 Overhead Press UI flow covers Strict vs Push Press variations, OP-1 telestrator, Personal Baseline, and OVL-4 Ghost Rep`() {
+        org.robolectric.Shadows.shadowOf(context as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.acknowledgeDisclaimer(176.0, "")
+        composeRule.setContent {
+            FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 1. Open Overhead Press Camera -> Options Sheet -> verify Auto-detect, Strict Press, Push Press & OHP FramingGuideCard
+        composeRule.onNodeWithTag("btn_start_overhead_press").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("sheet_set_options").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_strict_press").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_push_press").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(controller.setupState.value.variantLockedByUser)
+        assertEquals(LiftVariant.PUSH_PRESS, controller.setupState.value.liftVariant)
+
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().performClick()
+        assertFalse(controller.setupState.value.variantLockedByUser)
+        composeRule.onNodeWithTag("framing_guide_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+
+        // 2. Record simulated Overhead Press set (3 reps, rep 2 has OP-1 excessive layback) -> Stop & Analyze
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify OP-1 telestrator card on Summary tab
+        composeRule.onNodeWithTag("issue_visual_comparison_op-1").performScrollTo().assertIsDisplayed()
+
+        // 3. Reps tab -> verify faulted Rep 2 is not auto-selected as Best Rep, then save OHP Personal Baseline
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        val refRep = controller.reviewDetailState.value.reps.first { it.isReference }
+        assertFalse("Faulted OHP rep 2 must not be auto-selected as Best Rep", refRep.repIndex == 2)
+
+        composeRule.onNodeWithTag("tab_debrief").performClick()
+        composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            controller.allBaselinesState.value.isNotEmpty()
+        }
+        assertEquals(LiftType.OVERHEAD_PRESS.name, controller.allBaselinesState.value.first().lift)
+
+        // 4. Video tab -> toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+    }
+
+    @Test
+    fun `M5 Bench Press UI flow covers Flat Paused Close-Grip and Incline variations, BP-5 telestrator, Personal Baseline, and OVL-4 Ghost Rep`() {
+        org.robolectric.Shadows.shadowOf(context as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.acknowledgeDisclaimer(176.0, "")
+        composeRule.setContent {
+            FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 1. Open Bench Press Camera -> Options Sheet -> verify Auto-detect + all 4 Bench variations & Bench FramingGuideCard
+        composeRule.onNodeWithTag("btn_start_bench_press").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("sheet_set_options").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_flat_bench").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_paused_bench").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(controller.setupState.value.variantLockedByUser)
+        assertEquals(LiftVariant.PAUSED_BENCH, controller.setupState.value.liftVariant)
+
+        composeRule.onNodeWithTag("chip_setup_variant_close_grip_bench").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_setup_variant_incline_bench").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chip_setup_variant_auto").performScrollTo().performClick()
+        assertFalse(controller.setupState.value.variantLockedByUser)
+        composeRule.onNodeWithTag("framing_guide_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+
+        // 2. Record simulated Bench Press set (3 reps, rep 2 has BP-5 chest bounce) -> Stop & Analyze
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify BP-5 telestrator card on Summary tab
+        composeRule.onNodeWithTag("issue_visual_comparison_bp-5").performScrollTo().assertIsDisplayed()
+
+        // 3. Reps tab -> verify faulted Rep 2 is not auto-selected as Best Rep, then save Bench Personal Baseline
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        val refRep = controller.reviewDetailState.value.reps.first { it.isReference }
+        assertFalse("Faulted Bench rep 2 must not be auto-selected as Best Rep", refRep.repIndex == 2)
+
+        composeRule.onNodeWithTag("tab_debrief").performClick()
+        composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            controller.allBaselinesState.value.isNotEmpty()
+        }
+        assertEquals(LiftType.BENCH_PRESS.name, controller.allBaselinesState.value.first().lift)
+
+        // 4. Video tab -> toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp-xhdpi", fontScale = 1.35f)
+    fun `M6 Hybrid VBT Trends Charts and Tables, Post-Set Weight Logger, Hands-Free Voice Commands, Large FontScale, and TalkBack Semantics`() {
+        org.robolectric.Shadows.shadowOf(context as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.acknowledgeDisclaimer(176.0, "")
+        val fakeVoice = controller.voiceCommandSource as com.example.formcoach.audio.FakeVoiceCommandSource
+        val fakeSpeaker = controller.summarySpeaker as com.example.formcoach.audio.FakeSummarySpeaker
+
+        composeRule.setContent {
+            FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 1. Settings -> enable Hands-Free Voice Commands & Between-Rep AI Enrichment (verifying TalkBack OnClick semantics)
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("switch_voice_commands")
+            .performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("switch_voice_commands").fetchSemanticsNodes().isNotEmpty() &&
+                controller.appSettingsState.value.voiceCommandsEnabled
+        }
+        composeRule.onNodeWithTag("switch_post_rep_enrichment")
+            .performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("switch_post_rep_enrichment").fetchSemanticsNodes().isNotEmpty() &&
+                controller.appSettingsState.value.postRepEnrichmentEnabled
+        }
+
+        // 2. Open Back Squat Camera -> trigger "Coach, start" hands-free voice command!
+        composeRule.onNodeWithTag("nav_home").performClick()
+        composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+        composeRule.waitForIdle()
+        assertTrue("SpeechRecognizer must listen in FRAMING when voiceCommandsEnabled", fakeVoice.isActivelyListeningFlow.value)
+
+        assertEquals(
+            com.example.formcoach.core.voice.VoiceCommand.START_SET,
+            fakeVoice.simulateSpokenTranscript("Coach, start")
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Verify TalkBack semantics on live rep counter
+        val repHudSemantics = composeRule.onNodeWithTag("hud_rep_counter").fetchSemanticsNode()
+        assertTrue(
+            repHudSemantics.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
+                .any { it.contains("Completed reps") }
+        )
+
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 3. Optional Post-Set Weight Logger ("+ Log Weight" -> 140 kg) & VBT Rep Table
+        composeRule.onNodeWithTag("chip_post_set_log_weight").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("input_post_set_weight").performTextClearance()
+        composeRule.onNodeWithTag("input_post_set_weight").performTextInput("140")
+        composeRule.onNodeWithTag("btn_save_post_set_weight").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("chip_post_set_log_weight").fetchSemanticsNodes().isNotEmpty() &&
+                controller.reviewDetailState.value.setEntity?.load == 140.0
+        }
+
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("review_vbt_summary_card"))
+        composeRule.onNodeWithTag("review_vbt_summary_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("vbt_rep_row_1").assertIsDisplayed()
+
+        // 4. Voice commands in REVIEW: "Coach, what happened" & "Coach, replay last rep"
+        val spokenBefore = fakeSpeaker.spokenSummaries.size
+        fakeVoice.simulateSpokenTranscript("Coach, what happened")
+        composeRule.waitForIdle()
+        assertTrue(fakeSpeaker.spokenSummaries.size > spokenBefore)
+
+        fakeVoice.simulateSpokenTranscript("Coach, replay last rep")
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("chip_toggle_reference_ghost").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 5. History -> Trends & VBT Hybrid View (KPI Strip + Range-Stem + Stacked Faults + Squat Depth + Table + Load Filter)
+        composeRule.onNodeWithTag("nav_history").performClick()
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+
+        composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("kpi_clean_rep_rate").assertIsDisplayed()
+        composeRule.onNodeWithTag("kpi_best_velocity").assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_vbt_range_chart").performScrollTo().assertIsDisplayed()
+        val vbtChartSemantics = composeRule.onNodeWithTag("trends_vbt_range_chart").fetchSemanticsNode()
+        assertTrue(
+            vbtChartSemantics.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
+                .any { it.contains("Velocity range chart") }
+        )
+        composeRule.onNodeWithTag("trends_fault_stacked_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_squat_depth_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
+
+        // Filter by logged 140 kg load
+        composeRule.onNodeWithTag("chip_toggle_load_filter").performClick()
+        composeRule.onNodeWithTag("input_history_min_load").performTextInput("135")
+        composeRule.onNodeWithTag("input_history_max_load").performTextInput("145")
+        composeRule.waitForIdle()
+        val loggedSetId = controller.allSetsState.value.first().id
+        composeRule.onNodeWithTag("trends_table_row_$loggedSetId").performScrollTo().assertIsDisplayed()
     }
 }

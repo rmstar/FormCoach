@@ -200,4 +200,27 @@ class FaultEvidenceCalculatorTest {
             FaultDisplayNames.stripInternalCodes("Export Fixture (DEV-6)")
         )
     }
+
+    @Test
+    fun `visualCoachingGuideFor uses single-frame telestrator for positional faults and two-step sequence only for hip shoot`() {
+        val allIds = measuredCatalogByLift.values.flatten() +
+            listOf("DL-12", "DL-13", "SQ-8", "SQ-9", "SQ-10", "BP-8", "BP-9", "other")
+        for (id in allIds) {
+            val guide = FaultDisplayNames.visualCoachingGuideFor(id, measuredValue = 4.5)
+            val expectedTwoStep = id == "DL-7" || id == "SQ-2"
+            assertEquals("Unexpected isTwoStepSequence for $id", expectedTwoStep, guide.isTwoStepSequence)
+            assertTrue("phaseTitle blank for $id", guide.phaseTitle.isNotBlank())
+            assertTrue("redWhatHappened blank for $id", guide.redWhatHappened.isNotBlank())
+            assertTrue("greenHowToFix blank for $id", guide.greenHowToFix.isNotBlank())
+            assertFalse("Internal code leaked in $id", guide.redWhatHappened.contains(id, ignoreCase = true) && id != "other")
+            assertFalse("Ambiguous 'Key Moment' label used for $id", guide.phaseTitle.contains("Key Moment", ignoreCase = true))
+        }
+
+        val dl1TooClose = FaultDisplayNames.visualCoachingGuideFor("DL-1", measuredValue = -2.5)
+        val dl1TooFar = FaultDisplayNames.visualCoachingGuideFor("DL-1", measuredValue = 5.0)
+        assertTrue(dl1TooClose.redWhatHappened.contains("ankles"))
+        assertTrue(dl1TooFar.redWhatHappened.contains("front of your shins"))
+        assertEquals("Lowering the Bar", FaultDisplayNames.visualCoachingGuideFor("DL-11").phaseTitle)
+        assertEquals("Setup on the Floor", FaultDisplayNames.visualCoachingGuideFor("DL-4").phaseTitle)
+    }
 }

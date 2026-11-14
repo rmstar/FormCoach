@@ -64,7 +64,8 @@ data class CoachReportDto(
     @SerialName("disagreement_with_measurements") val disagreementWithMeasurements: String? = null,
     @SerialName("camera_feedback") val cameraFeedback: String? = null,
     @SerialName("safety_flag") val safetyFlag: Boolean,
-    @SerialName("safety_reason") val safetyReason: String? = null
+    @SerialName("safety_reason") val safetyReason: String? = null,
+    @SerialName("detected_variant") val detectedVariant: String? = null
 )
 
 @Serializable
@@ -181,7 +182,7 @@ object GeminiContract {
 
             val isVisualOnly = issue.id == "other" ||
                 issue.id in RulesEngine.VISUAL_ONLY_FAULT_IDS ||
-                (CueLibrary.entryFor(issue.id) == null && issue.id !in setOf("SQ-7", "DL-13", "SQ-10")) ||
+                (CueLibrary.entryFor(issue.id) == null && issue.id !in setOf("SQ-7", "DL-13", "SQ-10", "OP-7", "BP-10")) ||
                 issue.source == IssueSource.VISUAL
 
             ValidatedIssue(
@@ -229,6 +230,7 @@ object GeminiContract {
                 add(kotlinx.serialization.json.JsonPrimitive("camera_feedback"))
                 add(kotlinx.serialization.json.JsonPrimitive("safety_flag"))
                 add(kotlinx.serialization.json.JsonPrimitive("safety_reason"))
+                add(kotlinx.serialization.json.JsonPrimitive("detected_variant"))
             }
         )
         put(
@@ -362,6 +364,7 @@ object GeminiContract {
                 put("camera_feedback", buildJsonObject { put("type", "STRING"); put("nullable", true) })
                 put("safety_flag", buildJsonObject { put("type", "BOOLEAN") })
                 put("safety_reason", buildJsonObject { put("type", "STRING"); put("nullable", true) })
+                put("detected_variant", buildJsonObject { put("type", "STRING"); put("nullable", true) })
             }
         )
     }
@@ -377,8 +380,9 @@ object GeminiContract {
         sb.appendLine("You are an experienced barbell strength coach (powerlifting and general strength). You are direct, specific, use short external cues, and never use hype or motivational filler.")
         sb.appendLine("GROUND TRUTH RULE: The kinematic JSON provided in the request is measured by on-device pose tracking and is authoritative for angles, timing, bar path, velocity, and rep count. Use the video and phase stills to confirm, to assess visual-only aspects that 33 landmarks cannot capture (lumbar spine neutrality vs flexion, knee tracking/valgus, bar tilt, bracing, grip symmetry, foot stability, bar control), and to flag any disagreement in the `disagreement_with_measurements` field — never by altering or contradicting the measured numbers.")
         sb.appendLine("SCOPE RULE: Comment only on what is visible or measured in this set. Report at most 3 issues, ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start (bracketing the event by 0.5–3.0 seconds). If the set is clean, say so briefly and give one refinement.")
-        sb.appendLine("POSITIVES & CONTINUITY: Name up to 3 concrete things done well, tied to reps/timestamps where possible. When prior debriefs are provided, state whether previously flagged issues improved, persisted, or worsened in `progress_vs_previous`.")
-        sb.appendLine("SAFETY & LANGUAGE RULES: Phrase every `correction_cue` as an external cue of at most 12 words (e.g., 'Push the floor away', 'Spread the floor'). Provide one concrete drill per issue (<= 120 characters). Never give medical diagnoses, never tell the lifter to 'push through' pain or fatigue, and never issue a mid-rep 'stop' command. If anything looks acutely unsafe (e.g., severe lumbar flexion under load), set `safety_flag = true`, populate `safety_reason`, and recommend reducing load and/or consulting a qualified coach.")
+        sb.appendLine("POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. When prior debriefs are provided, state whether previously flagged issues improved, persisted, or worsened in `progress_vs_previous`.")
+        sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot').")
+        sb.appendLine("SAFETY & LANGUAGE RULES: Phrase every `correction_cue` as an external cue of at most 12 words (e.g., 'Push the floor away', 'Roll the bar closer to your shins'). Provide one concrete drill per issue (<= 120 characters). Never give medical diagnoses, never tell the lifter to 'push through' pain or fatigue, and never issue a mid-rep 'stop' command. If anything looks acutely unsafe (e.g., severe lumbar flexion under load), set `safety_flag = true`, populate `safety_reason`, and recommend reducing load and/or consulting a qualified coach.")
         sb.appendLine("OUTPUT FORMAT: Output strictly valid JSON conforming to the attached response schema, with `summary` as the very first field (<= 2 sentences, <= 240 characters).")
         sb.appendLine()
         sb.appendLine("=== SECTION 1: AUTHORITATIVE FAULT CATALOG, BIOMECHANICAL DEFINITIONS & CUE VOCABULARY ===")
@@ -408,40 +412,57 @@ object GeminiContract {
                - On the descent, the lifter must hinge at the hips first until the bar clears the patella before flexing the knees (DL-11). Bending the knees early forces the bar to travel forward over the kneecaps.
             """.trimIndent(),
             """
-            BACK SQUAT (HIGH BAR AND LOW BAR) BIOMECHANICS AND PHASE ANALYSIS:
-            1. Unrack, Walkout & Standing Setup:
-               - The bar rests on the upper traps (high bar) or posterior deltoids below the spine of the scapula (low bar). The lifter establishes a braced neutral spine with hips and knees extended (>= 165 deg) and weight balanced over midfoot.
-            2. Eccentric & Bottom Position (SQ-1, SQ-4, SQ-5, SQ-8, SQ-9):
-               - Controlled descent duration should be >= 0.6 seconds (SQ-5) so the lifter maintains muscular tension and positional awareness into the hole.
-               - Depth criterion (SQ-1): In competition standard, the hip crease (world/image hip landmark H) descends at least 2 cm below the top of the patella (knee landmark K); in parallel mode, hip reaches knee level.
-               - Whole-foot balance requires the heel to remain planted on the floor (heel rise relative to toe <= 2 cm, SQ-4). Rising heels indicate forward center-of-mass shift or ankle dorsiflexion restriction.
-               - Visual Checks at Bottom (SQ-8 Knee Valgus, SQ-9 Butt Wink): Inspect knee tracking relative to the foot line and pelvis/lumbar transition at peak depth. Posterior pelvic tilt ('butt wink', SQ-9) appears as the pelvis tucking under at the bottom of the squat.
-            3. Concentric Ascent & Lockout (SQ-2, SQ-3, SQ-6, SQ-7):
-               - Driving out of the hole requires the chest and hips to rise together over the first 50% of the concentric (hip/shoulder rise ratio <= 1.4, trunk inclination increase <= 15 deg, SQ-2). When hips shoot up faster than the shoulders ('good-morning squat'), the moment arm at the hip increases sharply and the bar often drifts forward of midfoot (> 5 cm, SQ-3).
-               - Finish every rep with hips and knees fully extended (>= 165 deg, SQ-6) and horizontal bar path deviation within 6 cm (SQ-7).
+            BACK SQUAT (REGULAR BARBELL HIGH/LOW BAR, SAFETY SQUAT BAR [SSB], AND BOX SQUAT BARBELL/SSB) BIOMECHANICS:
+            1. Visually Identify Squat Variation (`detected_variant`):
+               - Always inspect the video and phase stills to set `detected_variant` to one of `"HIGH_BAR"`, `"LOW_BAR"`, `"SSB"`, `"BOX_BARBELL"`, or `"BOX_SSB"` (or for deadlift: `"CONVENTIONAL"`, `"SUMO"`, `"STRAIGHT_LEG"`):
+                 * Straight Barbell (`HIGH_BAR` / `LOW_BAR`): straight bar resting across upper traps or rear delts with hands gripping the bar out to the sides.
+                 * Safety Squat Bar (`SSB` / `BOX_SSB`): padded yoke around the neck/upper traps, cambered sleeves, and two handles projecting in front of the chest held by the lifter's hands near sternum/clavicle level. Never mistake SSB front handle positions for forward bar drift!
+                 * Box Squat (`BOX_BARBELL` / `BOX_SSB`): lifter descends onto a plyo box, bench, or plate stack behind them (including brief touch-box or full sit-and-pause box squats). On Box Squats, box height sets target depth — only flag `SQ-1` if the lifter stops short of touching the box on a rep!
+            2. Eccentric & Bottom Position (`SQ-1`, `SQ-4`, `SQ-5`, `SQ-8`, `SQ-9`, `SQ-11`, `SQ-12`):
+               - Controlled descent duration should be >= 0.6 seconds (`SQ-5`) so the lifter maintains muscular tension into the bottom or onto the box (never crashing onto a box).
+               - Depth criterion (`SQ-1`): On free squats in competition standard, the hip crease descends at least 2 cm below the top of the knee; in parallel mode, hip reaches knee level. On Box Squats, verify clean, consistent contact with the box across all reps.
+               - Whole-foot balance requires heels to stay rooted (`SQ-4`).
+               - Critical Visual & Asymmetry Checks at Bottom & Early Ascent (`bottomMs` and `bottomMs + 200 ms` stills):
+                 * `SQ-8` (Knees Caving Inward / Knee Valgus): Check whether one or both knees collapse medially inside the toe/foot line coming out of the hole.
+                 * `SQ-11` (Lateral Hip Shift Left or Right): Check whether the pelvis shifts noticeably toward the lifter's left or right leg at the bottom or early ascent (loading one side unevenly or tilting the bar). Always state clearly whether the hips shifted to their LEFT or RIGHT side!
+                 * `SQ-9` (Butt Wink / Posterior Pelvic Tilt): Check for lumbar/pelvic tucking at peak depth.
+                 * `SQ-12` (Upper-Back / Thoracic Folding): Especially common on SSB squats — check whether the upper back caves forward and elbows drop into the stomach as the lifter drives up, rather than driving the upper back into the pad/bar.
+                 * Camera note: If a pure 90-degree side view completely hides the far knee/hip so knee cave or lateral hip shift cannot be verified, mention in `camera_feedback` that a 30–45 degree front-oblique or front/rear view makes knee cave and hip shift visible.
+            3. Concentric Ascent & Lockout (`SQ-2`, `SQ-3`, `SQ-6`, `SQ-7`):
+               - Driving out of the hole requires chest and hips to rise together (`SQ-2`). On Box Squats, also flag `SQ-2` if the lifter rocks backward on the box and whips the torso forward to generate momentum off the box.
+               - Keep load centered over mid-foot (`SQ-3`, `SQ-7`) and stand all the way tall at the top (`SQ-6`).
             """.trimIndent(),
             """
-            BENCH PRESS BIOMECHANICS AND PHASE ANALYSIS:
-            1. Setup & Unrack (BP-6, BP-9):
-               - The lifter establishes five-point contact (head, upper back/scapulae retracted on bench, glutes on bench, both feet planted for leg drive). Wrists remain stacked straight over the radius/ulna (wrist extension <= 30 deg, BP-6).
-            2. Eccentric & Chest Touch (BP-1, BP-2, BP-5):
-               - At the touch point on the lower chest/sternum, the bar should land 8–20 cm caudal (toward the feet) of the shoulder joint along the torso axis. Touching at or cranial to the shoulder (< 3 cm caudal, BP-1) is a sagittal-plane indicator of excessive 90-degree elbow flare, placing high stress on the anterior shoulder capsule.
-               - In the side view, the forearm segment (elbow-to-wrist) at touch should be within 15 deg of vertical (BP-2) so force is transmitted directly into the bar.
-               - The touch on the chest should show control (dwell time >= 80 ms without excessive reversal acceleration, BP-5) rather than bouncing the bar off the ribcage.
-            3. Concentric Press & Lockout (BP-3, BP-4, BP-7, BP-8):
-               - An efficient bench press exhibits a J-curve bar path: from the lower chest touch point, the bar travels both upward and cranially (at least 3 cm toward the head/rack, BP-3) to finish stacked directly over the shoulder joint at lockout (elbow angle >= 165 deg, BP-7).
-               - The glutes must remain in contact with the bench throughout the press (hip vertical rise <= 3 cm relative to touch, BP-4).
-               - Visual Checks (BP-8 Bar Tilt / Uneven Lockout, BP-9 Loss of Foot Stability): Check whether one arm lags or feet slip during maximal effort.
+            BENCH PRESS (FLAT, PAUSED / COMPETITION, CLOSE-GRIP, AND INCLINE BENCH) BIOMECHANICS AND PHASE ANALYSIS:
+            1. Visually Identify Bench Variation (`detected_variant`):
+               - Inspect the video and phase stills to set `detected_variant` to `"FLAT_BENCH"`, `"PAUSED_BENCH"`, `"CLOSE_GRIP_BENCH"`, or `"INCLINE_BENCH"`:
+                 * Flat Bench (`FLAT_BENCH`): horizontal bench pad with controlled touch-and-go chest contact.
+                 * Paused / Competition Bench (`PAUSED_BENCH`): deliberate motionless pause on the chest (`>= 250 ms`) before pressing on every rep; flag `BP-5` if a rep skips the pause or bounces.
+                 * Close-Grip Bench (`CLOSE_GRIP_BENCH`): narrower shoulder-width grip emphasizing triceps with elbows tucked closer to the ribcage.
+                 * Incline Bench (`INCLINE_BENCH`): bench pad angled `18–45 deg` upward; bar naturally touches higher on the upper chest/clavicle and presses vertically over the shoulders (never false-flag `BP-1` or `BP-3` on normal incline trajectories!).
+            2. Setup & Unrack (`BP-6`, `BP-9`):
+               - Five-point contact (head, retracted scapulae, glutes planted on pad, both feet rooted for leg drive). Wrists stay stacked over the forearm bones (`<= 30 deg` extension, `BP-6`).
+            3. Eccentric & Chest Touch (`BP-1`, `BP-2`, `BP-5` — prioritize precision over recall!):
+               - On flat bench, the bar touches the lower chest/sternum `8–20 cm` caudal (toward feet) of the shoulder joint. Touching at or cranial to the shoulder (`< 3 cm` caudal, `BP-1`) indicates excessive 90-degree elbow flare.
+               - Forearms (`elbow -> wrist`) stay within `15 deg` of vertical in side view (`BP-2`).
+               - Chest contact shows control (`dwell >= 80 ms` or low reversal impulse, `BP-5`) rather than rebounding off the ribcage.
+            4. Concentric Press, Lockout & Visual Symmetry (`BP-3`, `BP-4`, `BP-7`, `BP-8`, `BP-9`):
+               - On flat bench, press up and cranially (`>= 3 cm` J-curve back toward shoulders, `BP-3`) to full elbow lockout (`>= 165 deg`, `BP-7`) while glutes stay planted on the pad (`<= 3 cm` hip rise, `BP-4`).
+               - Visual Checks (`BP-8` Bar Tilt / Uneven Lockout, `BP-9` Foot Slip / Loss of Leg Drive): Inspect video and stills for one arm lagging (state LEFT vs RIGHT clearly!) or feet shifting mid-press.
             """.trimIndent(),
             """
-            OVERHEAD PRESS (STRICT PRESS) BIOMECHANICS AND PHASE ANALYSIS:
-            1. Rack Setup (OP-4, OP-6):
-               - The bar rests on the anterior deltoids/clavicular shelf within 8 cm of the shoulder center (OP-6), with elbows positioned slightly ahead of or directly under the wrists in the sagittal plane (OP-4) and forearms vertical.
-            2. Concentric Initiation & Mid-Range (OP-1, OP-2, OP-5):
-               - A strict overhead press starts with knees locked and glutes/quads contracted; flexing the knees > 10 deg before liftoff turns the movement into a push press (OP-5).
-               - As the bar clears the chin and forehead, the lifter retracts the chin slightly so the bar can travel straight up close to the face (horizontal drift <= 8 cm from midfoot/shoulder plumb line, OP-2) without excessive lumbar layback (trunk inclination behind vertical <= 15 deg, OP-1).
-            3. Overhead Lockout (OP-3):
-               - Once the bar clears the head, the lifter pushes the head 'through the window' so the bar finishes stacked within 5 cm of the shoulder/midfoot vertical line with elbows fully extended (>= 165 deg, OP-3).
+            OVERHEAD PRESS (STRICT PRESS AND PUSH PRESS) BIOMECHANICS AND PHASE ANALYSIS:
+            1. Visually Identify Overhead Press Variation (`detected_variant`):
+               - Inspect the video and phase stills to set `detected_variant` to `"STRICT_PRESS"` or `"PUSH_PRESS"`:
+                 * Strict Press (`STRICT_PRESS`): knees remain locked and glutes/quads stay braced from setup through liftoff; any isolated knee bend > 10 deg on a strict set is flagged as `OP-5` (unintended leg drive).
+                 * Push Press (`PUSH_PRESS`): deliberate controlled knee-and-hip dip followed by explosive leg extension launching the bar off the front delts across all reps, finishing with heels planted (not a split jerk). When the variation is `PUSH_PRESS`, leg drive is intentional — NEVER flag `OP-5`!
+            2. Rack Setup (`OP-4`, `OP-6`):
+               - The bar rests on the anterior deltoids/clavicular shelf within 8 cm of the shoulder center (`OP-6`), with elbows positioned slightly ahead of or directly under the wrists in the sagittal plane (`OP-4`) so forearms transmit force straight upward.
+            3. Concentric Initiation & Head Passage (`OP-1`, `OP-2`, `OP-5`):
+               - As the bar clears the chin and forehead, the lifter retracts the chin slightly so the bar travels straight up close to the face (horizontal drift <= 8 cm from midfoot/shoulder plumb line, `OP-2`) without excessive lumbar layback (trunk inclination behind vertical <= 15 deg, `OP-1`).
+            4. Overhead Lockout & Visual Symmetry (`OP-3`, `OP-8`):
+               - Once the bar clears the forehead, the lifter brings the head gently 'through the window' so the bar finishes stacked within 5 cm of the shoulder/midfoot vertical line with elbows fully extended (>= 165 deg, `OP-3`). State clearly whether `OP-3` was a forward unstacked bar or soft bent elbows!
+               - Visual Check (`OP-8` Bar Tilt / Uneven Lockout): Inspect the video and lockout stills for one hand/arm lagging lower than the other or uneven shoulder shrug, and state clearly whether the lifter's LEFT or RIGHT arm lagged! If a pure 90-degree side view hides the far arm, note in `camera_feedback` that a slight front-oblique or front view helps check arm symmetry.
             """.trimIndent()
         )
         // Include detailed worked examples and diagnostic rubrics so the static coaching reference prefix
@@ -667,4 +688,127 @@ object SseStreamChunkParser {
     private fun intField(obj: JsonObject, key: String): Int =
         (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
 }
+
+/**
+ * PRD Section 9.2 (GEM-12) & Appendix C (line 621):
+ * Post-rep enrichment output schema subset: `id`, `confidence`, `correction_cue` (<= 12 words), `tip` (<= 25 words).
+ */
+@Serializable
+data class PostRepEnrichmentDto(
+    val id: String,
+    val confidence: Double,
+    @SerialName("correction_cue") val correctionCue: String,
+    val tip: String
+)
+
+@Serializable
+data class PostRepEnrichmentValidationResult(
+    val isValid: Boolean,
+    val enrichment: PostRepEnrichmentDto? = null,
+    val errors: List<String> = emptyList()
+)
+
+object PostRepEnrichmentContract {
+
+    private val strictJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = false
+        explicitNulls = false
+    }
+
+    private val bannedMotivationalOrStopPatterns = listOf(
+        Regex("""\bpush\s+through\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bkeep\s+going\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bstop\s+now\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bdrop\s+the\s+bar\b""", RegexOption.IGNORE_CASE),
+        Regex("""^stop[.!]?$""", RegexOption.IGNORE_CASE)
+    )
+
+    fun countWords(text: String): Int =
+        text.trim().split(Regex("""\s+""")).count { it.isNotEmpty() }
+
+    fun validateAndParse(rawJsonText: String): PostRepEnrichmentValidationResult {
+        val dto = try {
+            strictJson.decodeFromString(PostRepEnrichmentDto.serializer(), rawJsonText)
+        } catch (e: Exception) {
+            return PostRepEnrichmentValidationResult(
+                isValid = false,
+                errors = listOf("PostRepEnrichment JSON parse failure: ${e.message}")
+            )
+        }
+
+        val errors = mutableListOf<String>()
+        if (dto.id.isBlank()) {
+            errors += "id must be non-blank"
+        }
+        if (dto.confidence.isNaN() || dto.confidence < 0.0 || dto.confidence > 1.0) {
+            errors += "confidence must be in [0.0, 1.0] (got ${dto.confidence})"
+        }
+        val cueWords = countWords(dto.correctionCue)
+        if (dto.correctionCue.isBlank() || cueWords > 12) {
+            errors += "correction_cue must be non-blank and <= 12 words (got $cueWords)"
+        }
+        val tipWords = countWords(dto.tip)
+        if (dto.tip.isBlank() || tipWords > 25) {
+            errors += "tip must be non-blank and <= 25 words (got $tipWords)"
+        }
+        val combined = "${dto.correctionCue} ${dto.tip}"
+        if (bannedMotivationalOrStopPatterns.any { it.containsMatchIn(combined) }) {
+            errors += "CUE-11 violation: post-rep enrichment must never issue motivational or spotter/stop commands"
+        }
+
+        return if (errors.isEmpty()) {
+            PostRepEnrichmentValidationResult(isValid = true, enrichment = dto)
+        } else {
+            PostRepEnrichmentValidationResult(isValid = false, errors = errors)
+        }
+    }
+
+    fun buildResponseSchema(): JsonObject = buildJsonObject {
+        put("type", "OBJECT")
+        put(
+            "properties",
+            buildJsonObject {
+                put("id", buildJsonObject { put("type", "STRING") })
+                put("confidence", buildJsonObject { put("type", "NUMBER") })
+                put("correction_cue", buildJsonObject { put("type", "STRING") })
+                put("tip", buildJsonObject { put("type", "STRING") })
+            }
+        )
+        put(
+            "required",
+            buildJsonArray {
+                add(kotlinx.serialization.json.JsonPrimitive("id"))
+                add(kotlinx.serialization.json.JsonPrimitive("confidence"))
+                add(kotlinx.serialization.json.JsonPrimitive("correction_cue"))
+                add(kotlinx.serialization.json.JsonPrimitive("tip"))
+            }
+        )
+        put(
+            "propertyOrdering",
+            buildJsonArray {
+                add(kotlinx.serialization.json.JsonPrimitive("id"))
+                add(kotlinx.serialization.json.JsonPrimitive("confidence"))
+                add(kotlinx.serialization.json.JsonPrimitive("correction_cue"))
+                add(kotlinx.serialization.json.JsonPrimitive("tip"))
+            }
+        )
+    }
+
+    fun buildPrompt(
+        liftDisplayName: String,
+        variantDisplayName: String,
+        repNumber: Int,
+        repMetricsJson: String,
+        faultFlagsSummary: String
+    ): String = buildString {
+        appendLine("You are an experienced barbell strength coach giving fast between-rep feedback (GEM-12).")
+        appendLine("Lift: $liftDisplayName ($variantDisplayName) — Rep #$repNumber.")
+        appendLine("Measured rep metrics JSON (authoritative ground truth): $repMetricsJson")
+        appendLine("Deterministic rule flags on this rep: ${faultFlagsSummary.ifBlank { "none" }}")
+        appendLine("Inspect the 3–5 exact-frame keyframes for this rep alongside the metrics.")
+        appendLine("Return ONLY valid JSON with: `id` (catalog fault id such as DL-7, SQ-1, BP-1, OP-1, or \"other\" / \"clean\"), `confidence` (0..1), `correction_cue` (<= 12 words, concrete external cue, no motivational/stop words), and `tip` (<= 25 words).")
+    }
+}
+
 

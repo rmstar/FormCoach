@@ -1,0 +1,302 @@
+package com.example.formcoach.core
+
+import com.example.formcoach.core.config.CueTimingMode
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.SquatDepthMode
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.dev.Anthropometry
+import com.example.formcoach.core.dev.FaultInjection
+import com.example.formcoach.core.dev.SyntheticLiftGenerator
+import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.live.LiveCoachingSession
+import com.example.formcoach.core.overlay.FaultEvidenceCalculator
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.core.rules.RulesEngine
+import com.example.formcoach.core.state.LiftStateMachine
+import com.example.formcoach.core.state.SquatVariantClassifier
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SquatVariantAndRulesTest {
+
+    private fun segmentAndClassify(spec: SyntheticSetSpec): Pair<LiftStateMachine, com.example.formcoach.core.state.SquatClassificationResult> {
+        val raw = SyntheticLiftGenerator.generateRawFrames(spec)
+        val smoother = PoseFrameSmoother(ThresholdConfig.DEFAULTS)
+        val smoothed = raw.map { smoother.smooth(it) }
+        val sm = LiftStateMachine(
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = spec.nearSide,
+            scalePxPerCm = spec.scalePxPerCm,
+            profileHeightCm = spec.anthropometry.heightCm,
+            requireGreenFramingToArm = false
+        )
+        smoothed.forEach { sm.processFrame(it) }
+        sm.finalizeAtStreamEnd()
+        val snap = sm.snapshot()
+        val cls = SquatVariantClassifier.classify(
+            frames = smoothed,
+            completedReps = snap.completedReps,
+            nearSide = spec.nearSide,
+            scalePxPerCm = spec.scalePxPerCm
+        )
+        return sm to cls
+    }
+
+    @Test
+    fun `SquatVariantClassifier distinguishes Barbell High Bar, Low Bar, SSB, Box Barbell, and Box SSB across anthropometries`() {
+        for (anth in Anthropometry.entries) {
+            val (smHigh, clsHigh) = segmentAndClassify(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.HIGH_BAR, anthropometry = anth, repCount = 3)
+            )
+            assertEquals(3, smHigh.snapshot().repCount)
+            assertEquals(LiftVariant.HIGH_BAR, clsHigh.detectedVariant)
+            assertFalse(clsHigh.isSsbDetected)
+            assertFalse(clsHigh.isBoxSquatDetected)
+
+            val (smLow, clsLow) = segmentAndClassify(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.LOW_BAR, anthropometry = anth, repCount = 3)
+            )
+            assertEquals(3, smLow.snapshot().repCount)
+            assertEquals(LiftVariant.LOW_BAR, clsLow.detectedVariant)
+
+            val (smSsb, clsSsb) = segmentAndClassify(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, anthropometry = anth, repCount = 3)
+            )
+            assertEquals(3, smSsb.snapshot().repCount)
+            assertEquals(LiftVariant.SSB, clsSsb.detectedVariant)
+            assertTrue(clsSsb.isSsbDetected)
+            assertFalse(clsSsb.isBoxSquatDetected)
+
+            val (smBoxBar, clsBoxBar) = segmentAndClassify(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.BOX_BARBELL, anthropometry = anth, repCount = 3)
+            )
+            assertEquals(3, smBoxBar.snapshot().repCount)
+            assertEquals(LiftVariant.BOX_BARBELL, clsBoxBar.detectedVariant)
+            assertFalse(clsBoxBar.isSsbDetected)
+            assertTrue(clsBoxBar.isBoxSquatDetected)
+            assertNotNull(clsBoxBar.estimatedBoxDepthBelowKneeCm)
+
+            val (smBoxSsb, clsBoxSsb) = segmentAndClassify(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.BOX_SSB, anthropometry = anth, repCount = 3)
+            )
+            assertEquals(3, smBoxSsb.snapshot().repCount)
+            assertEquals(LiftVariant.BOX_SSB, clsBoxSsb.detectedVariant)
+            assertTrue(clsBoxSsb.isSsbDetected)
+            assertTrue(clsBoxSsb.isBoxSquatDetected)
+        }
+
+        // Model visual reconciliation: touch-and-go box spotted by Gemini + SSB detected kinematically -> BOX_SSB
+        val (_, ssbCls) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 2)
+        )
+        assertEquals(
+            LiftVariant.BOX_SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "box squat", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.LOW_BAR,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "BOX_SSB", userPinnedVariant = true, pinnedVariant = LiftVariant.LOW_BAR)
+        )
+    }
+
+    @Test
+    fun `SSB squat yoke proxy prevents false SQ-3 on forward handles while Box Squat flags SQ-1 only when stopping above box`() {
+        // 1. Clean SSB squat (wrists 15 cm forward on handles, shoulder yoke over midfoot) -> 0 faults!
+        val (smCleanSsb, clsCleanSsb) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 3)
+        )
+        val cleanSsbEval = RulesEngine.evaluateSet(
+            reps = smCleanSsb.snapshot().completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            variant = clsCleanSsb.detectedVariant
+        )
+        assertTrue(
+            "Clean SSB set must produce zero faults, got ${cleanSsbEval.repEvaluations.flatMap { it.faults }}",
+            cleanSsbEval.repEvaluations.all { it.faults.isEmpty() }
+        )
+
+        // Genuine forward yoke drift (+8 cm) on SSB still triggers SQ-3!
+        val (smDriftSsb, _) = segmentAndClassify(
+            SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = LiftVariant.SSB,
+                repCount = 2,
+                injectedFaults = listOf(FaultInjection("SQ-3", 8.5, setOf(2)))
+            )
+        )
+        val driftSsbEval = RulesEngine.evaluateSet(
+            reps = smDriftSsb.snapshot().completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            variant = LiftVariant.SSB
+        )
+        assertFalse(driftSsbEval.repEvaluations[0].faults.any { it.faultId == "SQ-3" })
+        assertTrue(driftSsbEval.repEvaluations[1].faults.any { it.faultId == "SQ-3" })
+
+        // 2. Box Squat onto a parallel box (0.5 cm below knee < 2.0 cm competition depth) with Rep 3 cut 6 cm high (-5.5 cm)
+        val (smBox, clsBox) = segmentAndClassify(
+            SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = LiftVariant.BOX_SSB,
+                repCount = 4,
+                injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(3)))
+            )
+        )
+        assertEquals(LiftVariant.BOX_SSB, clsBox.detectedVariant)
+        val boxEval = RulesEngine.evaluateSet(
+            reps = smBox.snapshot().completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            squatDepthMode = SquatDepthMode.COMPETITION,
+            variant = clsBox.detectedVariant,
+            estimatedBoxDepthBelowKneeCm = clsBox.estimatedBoxDepthBelowKneeCm
+        )
+        // Reps 1, 2, 4 touched the parallel box -> ZERO SQ-1 false positives! Rep 3 stopped above the box -> SQ-1 flagged!
+        assertFalse(boxEval.repEvaluations[0].faults.any { it.faultId == "SQ-1" })
+        assertFalse(boxEval.repEvaluations[1].faults.any { it.faultId == "SQ-1" })
+        assertTrue(boxEval.repEvaluations[2].faults.any { it.faultId == "SQ-1" })
+        assertFalse(boxEval.repEvaluations[3].faults.any { it.faultId == "SQ-1" })
+    }
+
+    @Test
+    fun `Front-Rear view detects 2D Knee Valgus (SQ-8) and Left vs Right Hip Shift (SQ-11) while Side view keeps them visual-only`() {
+        // 1. Side view NEVER flags SQ-8 or SQ-11 from landmarks (PRD Section 0 #4)
+        val (smSide, _) = segmentAndClassify(
+            SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                cameraViewAngle = CameraViewAngle.SIDE,
+                repCount = 2
+            )
+        )
+        val sideEval = RulesEngine.evaluateSet(
+            reps = smSide.snapshot().completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            cameraViewAngle = CameraViewAngle.SIDE
+        )
+        assertTrue(sideEval.repEvaluations.none { r -> r.faults.any { it.faultId == "SQ-8" || it.faultId == "SQ-11" } })
+
+        // 2. Front/Rear view with SQ-8 on Rep 2 and Left Hip Shift (+6 cm) on Rep 3
+        val frontSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3,
+            injectedFaults = listOf(
+                FaultInjection("SQ-8", 0.28, setOf(2)),
+                FaultInjection("SQ-11", 6.0, setOf(3))
+            )
+        )
+        val rawFront = SyntheticLiftGenerator.generateRawFrames(frontSpec)
+        assertEquals(CameraViewAngle.FRONT_REAR, FramingEvaluator.classifyViewAngle(rawFront.first()))
+
+        val (smFront, clsFront) = segmentAndClassify(frontSpec)
+        assertEquals(CameraViewAngle.FRONT_REAR, clsFront.cameraViewAngle)
+        assertEquals(3, smFront.snapshot().repCount)
+
+        val frontEval = RulesEngine.evaluateSet(
+            reps = smFront.snapshot().completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR
+        )
+        // Rep 1 clean; sagittal checks recorded in notEvaluated with reason "front_rear_view"
+        assertTrue(frontEval.repEvaluations[0].faults.isEmpty())
+        assertTrue(frontEval.repEvaluations[0].notEvaluated.any { it.faultId == "SQ-3" && it.reason == "front_rear_view" })
+
+        // Rep 2 flags SQ-8 (knee valgus)
+        assertTrue(frontEval.repEvaluations[1].faults.any { it.faultId == "SQ-8" })
+
+        // Rep 3 flags SQ-11 (+cm = anatomical LEFT shift)
+        val rep3Shift = frontEval.repEvaluations[2].faults.firstOrNull { it.faultId == "SQ-11" }
+        assertNotNull(rep3Shift)
+        assertTrue(rep3Shift!!.measuredValue > 3.5)
+        assertEquals(
+            "Hips Shifted Toward Your Left Side",
+            FaultDisplayNames.directionalTitleFor("SQ-11", rep3Shift.measuredValue)
+        )
+        assertEquals(
+            "Hips Shifted Toward Your Right Side",
+            FaultDisplayNames.directionalTitleFor("SQ-11", -5.2)
+        )
+
+        // Front-view FaultEvidenceCalculator generates measured geometric overlays for SQ-8 and SQ-11
+        val bFrame = smFront.snapshot().completedReps[1].frames.let { it[it.size / 2] }
+        val sq8Spec = FaultEvidenceCalculator.compute(
+            faultId = "SQ-8",
+            currentFrame = bFrame,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR
+        )
+        assertFalse(sq8Spec.isVisualOnly)
+        assertTrue(sq8Spec.arrows.isNotEmpty())
+
+        val sq11Spec = FaultEvidenceCalculator.compute(
+            faultId = "SQ-11",
+            currentFrame = smFront.snapshot().completedReps[2].frames.let { it[it.size / 2] },
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR
+        )
+        assertFalse(sq11Spec.isVisualOnly)
+        assertTrue(sq11Spec.lines.isNotEmpty())
+    }
+
+    @Test
+    fun `LiveCoachingSession Scenario S2 top-pause timing and Mode B live SQ-4 and SQ-5 eccentric cues`() {
+        // 1. Mode B fast dive-bomb descent (0.35 s < 0.60 s) -> speaks "Control the descent." during eccentric
+        val fastDescentFrames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                repCount = 2,
+                interRepPauseSec = 1.2,
+                injectedFaults = listOf(FaultInjection("SQ-5", 0.32, setOf(1)))
+            )
+        )
+        val liveModeB = LiveCoachingSession(
+            liftType = LiftType.BACK_SQUAT,
+            cueTimingMode = CueTimingMode.MODE_B,
+            initialScalePxPerCm = 3.5,
+            requireGreenFramingForAutoArm = false
+        )
+        val modeBUtterances = fastDescentFrames.flatMap { liveModeB.processFrame(it).utterancesToSpeak }
+        assertTrue(
+            "Expected Mode B live eccentric 'Control the descent.', got $modeBUtterances",
+            modeBUtterances.any { it.text == "Control the descent." }
+        )
+
+        // 2. Scenario S2: Immediate touch-and-go descent (< 0.6 s top pause) suppresses between-rep speech onto rep card
+        val touchAndGoHighFrames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                repCount = 2,
+                lockoutHoldSec = 0.20,
+                interRepPauseSec = 0.15,
+                injectedFaults = listOf(FaultInjection("SQ-1", -3.0, setOf(1)))
+            )
+        )
+        val liveNoPause = LiveCoachingSession(
+            liftType = LiftType.BACK_SQUAT,
+            cueTimingMode = CueTimingMode.MODE_A,
+            initialScalePxPerCm = 3.5,
+            requireGreenFramingForAutoArm = false
+        )
+        touchAndGoHighFrames.forEach { liveNoPause.processFrame(it) }
+        val summary = liveNoPause.buildCompletedSetSummary()
+        assertTrue("Rep 1 card must surface SQ-1 cue", summary.repCards.first().faultIds.contains("SQ-1"))
+    }
+}

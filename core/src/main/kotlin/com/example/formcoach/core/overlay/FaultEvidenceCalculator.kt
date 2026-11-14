@@ -2,6 +2,7 @@ package com.example.formcoach.core.overlay
 
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.Point2D
@@ -24,14 +25,24 @@ object FaultEvidenceCalculator {
     val MEASURED_CATALOG_IDS: Set<String> = setOf(
         "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "DL-6", "DL-7", "DL-8", "DL-9", "DL-10", "DL-11", "DL-13",
         "SQ-1", "SQ-2", "SQ-3", "SQ-4", "SQ-5", "SQ-6", "SQ-7", "SQ-10",
-        "BP-1", "BP-2", "BP-3", "BP-4", "BP-5", "BP-6", "BP-7",
-        "OP-1", "OP-2", "OP-3", "OP-4", "OP-5", "OP-6"
+        "BP-1", "BP-2", "BP-3", "BP-4", "BP-5", "BP-6", "BP-7", "BP-10",
+        "OP-1", "OP-2", "OP-3", "OP-4", "OP-5", "OP-6", "OP-7"
     )
 
-    private val visualOnlyIds = setOf("DL-12", "SQ-8", "SQ-9", "BP-8", "BP-9", "other")
+    private val visualOnlyIds = setOf("DL-12", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-8", "BP-9", "OP-8", "other")
 
-    fun isVisualOnlyFault(faultId: String): Boolean =
-        faultId.trim() in visualOnlyIds || faultId.trim() !in MEASURED_CATALOG_IDS
+    fun isVisualOnlyFault(
+        faultId: String,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
+    ): Boolean {
+        val norm = faultId.trim()
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR &&
+            (norm == "SQ-8" || norm == "SQ-11" || norm == "OP-8" || norm == "BP-8")
+        ) {
+            return false
+        }
+        return norm in visualOnlyIds || norm !in MEASURED_CATALOG_IDS
+    }
 
     fun compute(
         faultId: String,
@@ -44,12 +55,23 @@ object FaultEvidenceCalculator {
         baselineBackAngleDeg: Double? = null,
         issueTitle: String = faultId,
         whatISee: String = "",
-        confidence: Double = 0.85
+        confidence: Double = 0.85,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
     ): FaultEvidenceOverlaySpec {
         val safeScale = if (scalePxPerCm > 0.1) scalePxPerCm else 3.5
         val normalizedId = faultId.trim()
 
-        if (isVisualOnlyFault(normalizedId)) {
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR && normalizedId == "SQ-8") {
+            return buildFrontKneeValgusSpec(normalizedId, issueTitle, currentFrame)
+        }
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR && normalizedId == "SQ-11") {
+            return buildFrontHipShiftSpec(normalizedId, issueTitle, currentFrame, safeScale, thresholds)
+        }
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR && (normalizedId == "OP-8" || normalizedId == "BP-8")) {
+            return buildFrontPressBarTiltSpec(normalizedId, issueTitle, currentFrame, safeScale, thresholds)
+        }
+
+        if (isVisualOnlyFault(normalizedId, cameraViewAngle)) {
             return buildVisualOnlySpec(
                 faultId = normalizedId,
                 title = issueTitle,
@@ -150,7 +172,7 @@ object FaultEvidenceCalculator {
                 thresholds = thresholds,
                 rep = rep
             )
-            "SQ-7", "BP-3", "DL-13", "SQ-10" -> buildBarPathSpec(
+            "SQ-7", "BP-3", "DL-13", "SQ-10", "OP-7", "BP-10" -> buildBarPathSpec(
                 faultId = normalizedId,
                 title = issueTitle,
                 frame = currentFrame,
@@ -1192,7 +1214,9 @@ object FaultEvidenceCalculator {
             )
             "SQ-8" -> RegionBox("Knees", knee, 0.14, 0.12)
             "SQ-9" -> RegionBox("Pelvis / lumbar", hip, 0.14, 0.12)
-            "BP-8" -> RegionBox(
+            "SQ-11" -> RegionBox("Pelvis & stance", hip, 0.18, 0.14)
+            "SQ-12" -> RegionBox("Upper back", shoulder, 0.16, 0.14)
+            "BP-8", "OP-8" -> RegionBox(
                 "Bar & wrists",
                 Point2D((wristL.x + wristR.x) * 0.5, (wristL.y + wristR.y) * 0.5),
                 0.18,
@@ -1270,6 +1294,158 @@ object FaultEvidenceCalculator {
             valueDegrees = valueDeg,
             role = role,
             labelText = label
+        )
+    }
+
+    private fun buildFrontKneeValgusSpec(
+        faultId: String,
+        title: String,
+        frame: PoseFrame
+    ): FaultEvidenceOverlaySpec {
+        val lh = jointNorm(frame, LandmarkIndex.LEFT_HIP, Point2D(0.44, 0.56))
+        val rh = jointNorm(frame, LandmarkIndex.RIGHT_HIP, Point2D(0.56, 0.56))
+        val lk = jointNorm(frame, LandmarkIndex.LEFT_KNEE, Point2D(0.46, 0.72))
+        val rk = jointNorm(frame, LandmarkIndex.RIGHT_KNEE, Point2D(0.54, 0.72))
+        val la = jointNorm(frame, LandmarkIndex.LEFT_ANKLE, Point2D(0.42, 0.88))
+        val ra = jointNorm(frame, LandmarkIndex.RIGHT_ANKLE, Point2D(0.58, 0.88))
+
+        val targetLeftKneeX = (lh.x + la.x) * 0.5
+        val targetRightKneeX = (rh.x + ra.x) * 0.5
+
+        return FaultEvidenceOverlaySpec(
+            faultId = faultId,
+            title = title,
+            isVisualOnly = false,
+            lines = listOf(
+                EvidenceLine(lh.toNorm(), la.toNorm(), EvidenceRole.TARGET_GREEN, dashed = true),
+                EvidenceLine(rh.toNorm(), ra.toNorm(), EvidenceRole.TARGET_GREEN, dashed = true),
+                EvidenceLine(lh.toNorm(), lk.toNorm(), EvidenceRole.MEASURED_RED, dashed = false),
+                EvidenceLine(lk.toNorm(), la.toNorm(), EvidenceRole.MEASURED_RED, dashed = false),
+                EvidenceLine(rh.toNorm(), rk.toNorm(), EvidenceRole.MEASURED_RED, dashed = false),
+                EvidenceLine(rk.toNorm(), ra.toNorm(), EvidenceRole.MEASURED_RED, dashed = false)
+            ),
+            arrows = listOf(
+                EvidenceArrow(
+                    start = lk.toNorm(),
+                    end = NormPoint(targetLeftKneeX.coerceIn(0.05, 0.95), lk.y),
+                    role = EvidenceRole.TARGET_GREEN
+                ),
+                EvidenceArrow(
+                    start = rk.toNorm(),
+                    end = NormPoint(targetRightKneeX.coerceIn(0.05, 0.95), rk.y),
+                    role = EvidenceRole.TARGET_GREEN
+                )
+            ),
+            markers = listOf(
+                EvidenceMarker(lk.toNorm(), EvidenceRole.MEASURED_RED, tag = "L Knee"),
+                EvidenceMarker(rk.toNorm(), EvidenceRole.MEASURED_RED, tag = "R Knee")
+            ),
+            labels = listOf(
+                EvidenceLabel(
+                    anchor = NormPoint(((lk.x + rk.x) * 0.5).coerceIn(0.15, 0.85), (lk.y - 0.08).coerceIn(0.10, 0.90)),
+                    text = "Track knees out over toes",
+                    role = EvidenceRole.TARGET_GREEN
+                )
+            )
+        )
+    }
+
+    private fun buildFrontHipShiftSpec(
+        faultId: String,
+        title: String,
+        frame: PoseFrame,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig
+    ): FaultEvidenceOverlaySpec {
+        val lh = jointNorm(frame, LandmarkIndex.LEFT_HIP, Point2D(0.44, 0.56))
+        val rh = jointNorm(frame, LandmarkIndex.RIGHT_HIP, Point2D(0.56, 0.56))
+        val la = jointNorm(frame, LandmarkIndex.LEFT_ANKLE, Point2D(0.42, 0.88))
+        val ra = jointNorm(frame, LandmarkIndex.RIGHT_ANKLE, Point2D(0.58, 0.88))
+
+        val stanceMidX = (la.x + ra.x) * 0.5
+        val pelvisMidX = (lh.x + rh.x) * 0.5
+        val pelvisMidY = (lh.y + rh.y) * 0.5
+        val shiftCm = Geometry.frontLateralHipShiftCm(frame, scalePxPerCm, thresholds) ?: 0.0
+        val dirWord = if (shiftCm >= 0.0) "left" else "right"
+
+        return FaultEvidenceOverlaySpec(
+            faultId = faultId,
+            title = title,
+            isVisualOnly = false,
+            lines = listOf(
+                EvidenceLine(
+                    start = NormPoint(stanceMidX.coerceIn(0.05, 0.95), 0.24),
+                    end = NormPoint(stanceMidX.coerceIn(0.05, 0.95), 0.92),
+                    role = EvidenceRole.TARGET_GREEN,
+                    dashed = true
+                ),
+                EvidenceLine(lh.toNorm(), rh.toNorm(), EvidenceRole.MEASURED_RED, dashed = false)
+            ),
+            arrows = listOf(
+                EvidenceArrow(
+                    start = NormPoint(pelvisMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)),
+                    end = NormPoint(stanceMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)),
+                    role = EvidenceRole.TARGET_GREEN
+                )
+            ),
+            markers = listOf(
+                EvidenceMarker(NormPoint(pelvisMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)), EvidenceRole.MEASURED_RED, tag = "Pelvis")
+            ),
+            labels = listOf(
+                EvidenceLabel(
+                    anchor = NormPoint(stanceMidX.coerceIn(0.15, 0.85), (pelvisMidY - 0.08).coerceIn(0.10, 0.90)),
+                    text = "Hips shifted ${fmt1(abs(shiftCm))} cm $dirWord",
+                    role = EvidenceRole.MEASURED_RED
+                )
+            )
+        )
+    }
+
+    private fun buildFrontPressBarTiltSpec(
+        faultId: String,
+        title: String,
+        frame: PoseFrame,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig
+    ): FaultEvidenceOverlaySpec {
+        val lw = jointNorm(frame, LandmarkIndex.LEFT_WRIST, Point2D(0.62, 0.24))
+        val rw = jointNorm(frame, LandmarkIndex.RIGHT_WRIST, Point2D(0.38, 0.30))
+        val tiltCm = Geometry.frontPressBarTiltCm(frame, scalePxPerCm, thresholds) ?: 0.0
+        val higherY = minOf(lw.y, rw.y) // smaller y = higher overhead
+        val laggingWrist = if (lw.y > rw.y) lw else rw
+        val laggingSide = if (lw.y > rw.y) "Left" else "Right"
+
+        return FaultEvidenceOverlaySpec(
+            faultId = faultId,
+            title = title,
+            isVisualOnly = false,
+            lines = listOf(
+                EvidenceLine(
+                    start = NormPoint(rw.x.coerceIn(0.05, 0.95), higherY.coerceIn(0.05, 0.95)),
+                    end = NormPoint(lw.x.coerceIn(0.05, 0.95), higherY.coerceIn(0.05, 0.95)),
+                    role = EvidenceRole.TARGET_GREEN,
+                    dashed = true
+                ),
+                EvidenceLine(rw.toNorm(), lw.toNorm(), EvidenceRole.MEASURED_RED, dashed = false)
+            ),
+            arrows = listOf(
+                EvidenceArrow(
+                    start = laggingWrist.toNorm(),
+                    end = NormPoint(laggingWrist.x.coerceIn(0.05, 0.95), higherY.coerceIn(0.05, 0.95)),
+                    role = EvidenceRole.TARGET_GREEN
+                )
+            ),
+            markers = listOf(
+                EvidenceMarker(lw.toNorm(), EvidenceRole.MEASURED_RED, tag = "L Hand"),
+                EvidenceMarker(rw.toNorm(), EvidenceRole.MEASURED_RED, tag = "R Hand")
+            ),
+            labels = listOf(
+                EvidenceLabel(
+                    anchor = NormPoint(((lw.x + rw.x) * 0.5).coerceIn(0.15, 0.85), (higherY - 0.06).coerceIn(0.06, 0.90)),
+                    text = "$laggingSide hand ${fmt1(abs(tiltCm))} cm low",
+                    role = EvidenceRole.MEASURED_RED
+                )
+            )
         )
     }
 

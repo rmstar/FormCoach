@@ -44,8 +44,8 @@ fun FramingGuideCard(
     val recommendedHeight = when (liftType) {
         LiftType.DEADLIFT -> "Hip-to-knee height (70–90 cm) • Strict side (90°)"
         LiftType.BACK_SQUAT -> "Hip height (85–100 cm) • Side or 15° front-oblique"
-        LiftType.BENCH_PRESS -> "Bench-pad height (55–75 cm) • Side view of shoulder & bar"
-        LiftType.OVERHEAD_PRESS -> "Chest height (110–130 cm) • Full overhead lockout in frame"
+        LiftType.BENCH_PRESS -> "Bench-pad height (55–75 cm) • Side view of shoulder, hips & lockout"
+        LiftType.OVERHEAD_PRESS -> "Chest height (110–130 cm) • ≥ 1.2× arm reach overhead"
     }
 
     Card(
@@ -83,12 +83,13 @@ fun FramingGuideCard(
 
                 // Lifter + barbell sagittal silhouette on right
                 val lifterX = size.width * 0.78f
-                val headY = size.height * 0.20f
+                val headY = if (liftType == LiftType.OVERHEAD_PRESS) size.height * 0.34f else size.height * 0.20f
+                val fovTopY = if (liftType == LiftType.OVERHEAD_PRESS) size.height * 0.06f else headY - 8f
                 // FOV cone
                 drawLine(
                     color = Color(0x5500E676),
                     start = Offset(camX + 8f, camY),
-                    end = Offset(lifterX, headY - 8f),
+                    end = Offset(lifterX, fovTopY),
                     strokeWidth = 2f,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
                 )
@@ -108,10 +109,36 @@ fun FramingGuideCard(
                     cap = StrokeCap.Round
                 )
                 // Stick lifter + plate
-                drawCircle(Color.White, radius = 6f, center = Offset(lifterX, headY))
-                drawLine(Color.White, Offset(lifterX, headY + 6f), Offset(lifterX - 4f, floorY * 0.62f), 3.5f)
-                drawLine(Color.White, Offset(lifterX - 4f, floorY * 0.62f), Offset(lifterX, floorY), 3.5f)
-                drawCircle(Color(0xFF00E676), radius = 11f, center = Offset(lifterX + 12f, floorY * 0.65f))
+                if (liftType == LiftType.BENCH_PRESS) {
+                    val padY = floorY * 0.68f
+                    drawLine(Color(0xFF90A4AE), Offset(lifterX - 28f, padY), Offset(lifterX + 18f, padY), 4f)
+                    drawLine(Color(0xFF90A4AE), Offset(lifterX - 22f, padY), Offset(lifterX - 22f, floorY), 2.5f)
+                    drawLine(Color(0xFF90A4AE), Offset(lifterX + 10f, padY), Offset(lifterX + 10f, floorY), 2.5f)
+                    drawCircle(Color.White, radius = 5.5f, center = Offset(lifterX - 26f, padY - 6f))
+                    drawLine(Color.White, Offset(lifterX - 20f, padY - 5f), Offset(lifterX + 12f, padY - 5f), 3.5f)
+                    drawLine(Color.White, Offset(lifterX + 12f, padY - 5f), Offset(lifterX + 20f, floorY), 3.2f)
+                    val lockoutY = size.height * 0.20f
+                    drawLine(Color.White, Offset(lifterX - 14f, padY - 5f), Offset(lifterX - 14f, lockoutY), 3.2f)
+                    drawCircle(Color(0xFF00E676), radius = 9.5f, center = Offset(lifterX - 14f, lockoutY))
+                } else {
+                    drawCircle(Color.White, radius = 6f, center = Offset(lifterX, headY))
+                    drawLine(Color.White, Offset(lifterX, headY + 6f), Offset(lifterX - 4f, floorY * 0.62f), 3.5f)
+                    drawLine(Color.White, Offset(lifterX - 4f, floorY * 0.62f), Offset(lifterX, floorY), 3.5f)
+                    if (liftType == LiftType.OVERHEAD_PRESS) {
+                        val overheadBarY = size.height * 0.14f
+                        drawLine(
+                            color = Color(0xAA00E676),
+                            start = Offset(lifterX - 24f, size.height * 0.06f),
+                            end = Offset(lifterX + 24f, size.height * 0.06f),
+                            strokeWidth = 2.5f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f))
+                        )
+                        drawLine(Color.White, Offset(lifterX, headY + 8f), Offset(lifterX + 2f, overheadBarY), 3.2f)
+                        drawCircle(Color(0xFF00E676), radius = 9f, center = Offset(lifterX + 2f, overheadBarY))
+                    } else {
+                        drawCircle(Color(0xFF00E676), radius = 11f, center = Offset(lifterX + 12f, floorY * 0.65f))
+                    }
+                }
             }
 
             Text(
@@ -194,6 +221,7 @@ fun FramingChecklistCard(
                     FramingCheckChip("Full Body", framingStatus.fullBodyVisible)
                     FramingCheckChip("Side View", framingStatus.sideViewDetected)
                     FramingCheckChip("Distance", framingStatus.distanceOk)
+                    FramingCheckChip("Overhead", framingStatus.barRegionVisible)
                     FramingCheckChip("Lighting", framingStatus.lightingOk)
                 }
             }

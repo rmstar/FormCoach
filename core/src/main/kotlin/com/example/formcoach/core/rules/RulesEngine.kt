@@ -1,10 +1,13 @@
 package com.example.formcoach.core.rules
 
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.SquatDepthMode
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.Geometry
+import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import com.example.formcoach.core.state.RepPhase
@@ -19,7 +22,8 @@ data class PersonalBaseline(
     val startShinAngleDeg: Double,
     val startShoulderToBarOffsetCm: Double,
     val romCm: Double,
-    val referenceRepId: Long? = null
+    val referenceRepId: Long? = null,
+    val variant: LiftVariant? = null
 )
 
 @Serializable
@@ -65,7 +69,7 @@ data class SetRuleEvaluation(
  */
 object RulesEngine {
 
-    val VISUAL_ONLY_FAULT_IDS: Set<String> = setOf("DL-12", "SQ-8", "SQ-9", "BP-8", "BP-9")
+    val VISUAL_ONLY_FAULT_IDS: Set<String> = setOf("DL-12", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-8", "BP-9", "OP-8")
 
     fun evaluateSetupWindow(
         setupFrames: List<PoseFrame>,
@@ -74,14 +78,16 @@ object RulesEngine {
         scalePxPerCm: Double,
         profileHeightCm: Double = 175.0,
         baseline: PersonalBaseline? = null,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        variant: LiftVariant? = null,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
     ): Pair<List<DetectedFault>, List<NotEvaluatedReason>> {
         if (setupFrames.isEmpty()) return emptyList<DetectedFault>() to emptyList()
         return when (liftType) {
-            LiftType.DEADLIFT -> evaluateDeadliftSetup(setupFrames, nearSide, scalePxPerCm, profileHeightCm, baseline, thresholds)
+            LiftType.DEADLIFT -> evaluateDeadliftSetup(setupFrames, nearSide, scalePxPerCm, profileHeightCm, baseline, thresholds, variant)
             LiftType.BACK_SQUAT -> emptyList<DetectedFault>() to emptyList()
-            LiftType.BENCH_PRESS -> evaluateBenchSetup(setupFrames, nearSide, thresholds)
-            LiftType.OVERHEAD_PRESS -> evaluateOverheadPressSetup(setupFrames, nearSide, scalePxPerCm, thresholds)
+            LiftType.BENCH_PRESS -> evaluateBenchSetup(setupFrames, nearSide, thresholds, cameraViewAngle)
+            LiftType.OVERHEAD_PRESS -> evaluateOverheadPressSetup(setupFrames, nearSide, scalePxPerCm, thresholds, cameraViewAngle)
         }
     }
 
@@ -93,7 +99,10 @@ object RulesEngine {
         profileHeightCm: Double = 175.0,
         baseline: PersonalBaseline? = null,
         squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        variant: LiftVariant? = null,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE,
+        estimatedBoxDepthBelowKneeCm: Double? = null
     ): RepRuleEvaluation {
         if (rep.isFailedRep || !rep.counted) {
             // SEG-7 & CUE-11: Failed/partial reps never generate fault cues
@@ -110,10 +119,43 @@ object RulesEngine {
         val notEvaluated = mutableListOf<NotEvaluatedReason>()
 
         when (liftType) {
-            LiftType.DEADLIFT -> evaluateDeadliftRep(rep, nearSide, scalePxPerCm, profileHeightCm, baseline, thresholds, faults, notEvaluated)
-            LiftType.BACK_SQUAT -> evaluateSquatRep(rep, nearSide, scalePxPerCm, profileHeightCm, squatDepthMode, thresholds, faults, notEvaluated)
-            LiftType.BENCH_PRESS -> evaluateBenchRep(rep, nearSide, scalePxPerCm, thresholds, faults, notEvaluated)
-            LiftType.OVERHEAD_PRESS -> evaluateOverheadPressRep(rep, nearSide, scalePxPerCm, profileHeightCm, thresholds, faults, notEvaluated)
+            LiftType.DEADLIFT -> evaluateDeadliftRep(rep, nearSide, scalePxPerCm, profileHeightCm, baseline, thresholds, variant, faults, notEvaluated)
+            LiftType.BACK_SQUAT -> evaluateSquatRep(
+                rep = rep,
+                nearSide = nearSide,
+                scalePxPerCm = scalePxPerCm,
+                profileHeightCm = profileHeightCm,
+                baseline = baseline,
+                squatDepthMode = squatDepthMode,
+                thresholds = thresholds,
+                variant = variant ?: LiftVariant.HIGH_BAR,
+                cameraViewAngle = cameraViewAngle,
+                estimatedBoxDepthBelowKneeCm = estimatedBoxDepthBelowKneeCm,
+                faults = faults,
+                notEval = notEvaluated
+            )
+            LiftType.BENCH_PRESS -> evaluateBenchRep(
+                rep = rep,
+                nearSide = nearSide,
+                scalePxPerCm = scalePxPerCm,
+                thresholds = thresholds,
+                variant = variant ?: LiftVariant.FLAT_BENCH,
+                cameraViewAngle = cameraViewAngle,
+                faults = faults,
+                notEval = notEvaluated
+            )
+            LiftType.OVERHEAD_PRESS -> evaluateOverheadPressRep(
+                rep = rep,
+                nearSide = nearSide,
+                scalePxPerCm = scalePxPerCm,
+                profileHeightCm = profileHeightCm,
+                baseline = baseline,
+                thresholds = thresholds,
+                variant = variant ?: LiftVariant.STRICT_PRESS,
+                cameraViewAngle = cameraViewAngle,
+                faults = faults,
+                notEval = notEvaluated
+            )
         }
 
         return RepRuleEvaluation(
@@ -133,28 +175,49 @@ object RulesEngine {
         profileHeightCm: Double = 175.0,
         baseline: PersonalBaseline? = null,
         squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        variant: LiftVariant? = null,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE,
+        estimatedBoxDepthBelowKneeCm: Double? = null
     ): SetRuleEvaluation {
-        val repEvals = reps.map { rep ->
-            evaluateRep(rep, liftType, nearSide, scalePxPerCm, profileHeightCm, baseline, squatDepthMode, thresholds)
+        val countedReps = reps.filter { it.counted && !it.isFailedRep }
+        val resolvedBoxDepthCm = if (liftType == LiftType.BACK_SQUAT && variant?.isBoxSquat == true) {
+            estimatedBoxDepthBelowKneeCm ?: estimateBoxStopDepthFromSet(countedReps, nearSide, scalePxPerCm, thresholds)
+        } else {
+            estimatedBoxDepthBelowKneeCm
         }
 
+        val repEvals = reps.map { rep ->
+            evaluateRep(
+                rep = rep,
+                liftType = liftType,
+                nearSide = nearSide,
+                scalePxPerCm = scalePxPerCm,
+                profileHeightCm = profileHeightCm,
+                baseline = baseline,
+                squatDepthMode = squatDepthMode,
+                thresholds = thresholds,
+                variant = variant,
+                cameraViewAngle = cameraViewAngle,
+                estimatedBoxDepthBelowKneeCm = resolvedBoxDepthCm
+            )
+        }
         val setFaults = mutableListOf<DetectedFault>()
-        val countedReps = reps.filter { it.counted && !it.isFailedRep }
-        if (countedReps.size >= 2 && (liftType == LiftType.DEADLIFT || liftType == LiftType.BACK_SQUAT)) {
+        if (countedReps.size >= 2) {
             val firstVel = countedReps.first().meanConcentricVelocityMpS
             val lastVel = countedReps.last().meanConcentricVelocityMpS
             if (firstVel > 0.05) {
                 val dropFraction = (firstVel - lastVel) / firstVel
-                val threshold = if (liftType == LiftType.DEADLIFT) {
-                    thresholds.dl13VelocityLossWarnFraction
-                } else {
-                    thresholds.sq10VelocityLossWarnFraction
+                val (velFaultId, threshold) = when (liftType) {
+                    LiftType.DEADLIFT -> "DL-13" to thresholds.dl13VelocityLossWarnFraction
+                    LiftType.BACK_SQUAT -> "SQ-10" to thresholds.sq10VelocityLossWarnFraction
+                    LiftType.BENCH_PRESS -> "BP-10" to thresholds.bp10VelocityLossWarnFraction
+                    LiftType.OVERHEAD_PRESS -> "OP-7" to thresholds.op7VelocityLossWarnFraction
                 }
                 if (dropFraction > threshold) {
                     val lastRep = countedReps.last()
                     setFaults += DetectedFault(
-                        faultId = if (liftType == LiftType.DEADLIFT) "DL-13" else "SQ-10",
+                        faultId = velFaultId,
                         severity = 0,
                         confidence = 0.9,
                         phase = RepPhase.CONCENTRIC,
@@ -200,7 +263,8 @@ object RulesEngine {
         scalePxPerCm: Double,
         profileHeightCm: Double,
         baseline: PersonalBaseline?,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        variant: LiftVariant? = null
     ): Pair<List<DetectedFault>, List<NotEvaluatedReason>> {
         val faults = mutableListOf<DetectedFault>()
         val notEval = mutableListOf<NotEvaluatedReason>()
@@ -208,75 +272,96 @@ object RulesEngine {
         val firstF = window.first()
         val lastF = window.last()
 
-        // DL-1: Bar not over midfoot at start (> 5 cm either direction)
-        val barMidfootOffsets = window.mapNotNull {
-            Geometry.barToMidfootOffsetCm(it, nearSide, scalePxPerCm, profileHeightCm, thresholds)
-        }
-        if (barMidfootOffsets.isEmpty()) {
-            notEval += NotEvaluatedReason("DL-1", "occlusion")
+        val backAngles = window.mapNotNull { Geometry.backAngle(it, nearSide, thresholds)?.degrees }
+        val setupKneeAngles = window.mapNotNull { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }
+        val medBackAngleOrNull = if (backAngles.isNotEmpty()) median(backAngles) else null
+        val medSetupKneeOrNull = if (setupKneeAngles.isNotEmpty()) median(setupKneeAngles) else null
+
+        // Auto-detect Straight-Legged / RDL hinge (flat horizontal torso < 16.0 deg with extended knees >= 120 deg)
+        // and wide-stance Sumo / oblique foot projection so sagittal conventional setup checks never false-fire (CUE-7).
+        val isStraightLegHinge = variant == LiftVariant.STRAIGHT_LEG ||
+            (baseline == null && medBackAngleOrNull != null && medBackAngleOrNull < 16.0 &&
+                medSetupKneeOrNull != null && medSetupKneeOrNull >= 120.0)
+        val isWideOrObliqueFootView = variant == LiftVariant.SUMO ||
+            window.count { Geometry.isWideStanceOrObliqueFootView(it, thresholds) } > window.size / 2
+
+        // DL-1: Bar not over midfoot at start (> 5 cm either direction; signed: + = forward away from shins, - = too close to ankles)
+        if (isWideOrObliqueFootView || isStraightLegHinge) {
+            notEval += NotEvaluatedReason("DL-1", "stance_or_hinge_projection")
         } else {
-            val medianOffset = median(barMidfootOffsets)
-            if (abs(medianOffset) > thresholds.dl1BarMidfootMaxOffsetCm) {
-                faults += DetectedFault(
-                    faultId = "DL-1",
-                    severity = 2,
-                    confidence = 0.85,
-                    phase = RepPhase.SETUP,
-                    startFrameIndex = firstF.frameIndex,
-                    endFrameIndex = lastF.frameIndex,
-                    startTimestampMs = firstF.timestampMs,
-                    endTimestampMs = lastF.timestampMs,
-                    measuredValue = abs(medianOffset),
-                    thresholdUsed = thresholds.dl1BarMidfootMaxOffsetCm
-                )
+            val barMidfootOffsets = window.mapNotNull {
+                Geometry.barToMidfootOffsetCm(it, nearSide, scalePxPerCm, profileHeightCm, thresholds)
+            }
+            if (barMidfootOffsets.isEmpty()) {
+                notEval += NotEvaluatedReason("DL-1", "occlusion")
+            } else {
+                val medianOffset = median(barMidfootOffsets)
+                if (abs(medianOffset) > thresholds.dl1BarMidfootMaxOffsetCm) {
+                    faults += DetectedFault(
+                        faultId = "DL-1",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.SETUP,
+                        startFrameIndex = firstF.frameIndex,
+                        endFrameIndex = lastF.frameIndex,
+                        startTimestampMs = firstF.timestampMs,
+                        endTimestampMs = lastF.timestampMs,
+                        measuredValue = medianOffset,
+                        thresholdUsed = thresholds.dl1BarMidfootMaxOffsetCm
+                    )
+                }
             }
         }
 
         // DL-2 & DL-3: Shoulders vs bar at start
-        val shoulderOffsets = window.mapNotNull {
-            Geometry.shoulderToBarOffsetCm(it, nearSide, scalePxPerCm, thresholds)
-        }
-        if (shoulderOffsets.isEmpty()) {
-            notEval += NotEvaluatedReason("DL-2", "occlusion")
-            notEval += NotEvaluatedReason("DL-3", "occlusion")
+        if (isWideOrObliqueFootView || isStraightLegHinge) {
+            notEval += NotEvaluatedReason("DL-2", "stance_or_hinge_projection")
+            notEval += NotEvaluatedReason("DL-3", "stance_or_hinge_projection")
         } else {
-            val medShoulderOffset = median(shoulderOffsets)
-            if (medShoulderOffset > thresholds.dl2ShoulderAheadMaxCm) {
-                faults += DetectedFault(
-                    faultId = "DL-2",
-                    severity = 2,
-                    confidence = 0.85,
-                    phase = RepPhase.SETUP,
-                    startFrameIndex = firstF.frameIndex,
-                    endFrameIndex = lastF.frameIndex,
-                    startTimestampMs = firstF.timestampMs,
-                    endTimestampMs = lastF.timestampMs,
-                    measuredValue = medShoulderOffset,
-                    thresholdUsed = thresholds.dl2ShoulderAheadMaxCm
-                )
-            } else if (medShoulderOffset < thresholds.dl3ShoulderBehindMinCm) {
-                faults += DetectedFault(
-                    faultId = "DL-3",
-                    severity = 2,
-                    confidence = 0.85,
-                    phase = RepPhase.SETUP,
-                    startFrameIndex = firstF.frameIndex,
-                    endFrameIndex = lastF.frameIndex,
-                    startTimestampMs = firstF.timestampMs,
-                    endTimestampMs = lastF.timestampMs,
-                    measuredValue = medShoulderOffset,
-                    thresholdUsed = thresholds.dl3ShoulderBehindMinCm
-                )
+            val shoulderOffsets = window.mapNotNull {
+                Geometry.shoulderToBarOffsetCm(it, nearSide, scalePxPerCm, thresholds)
+            }
+            if (shoulderOffsets.isEmpty()) {
+                notEval += NotEvaluatedReason("DL-2", "occlusion")
+                notEval += NotEvaluatedReason("DL-3", "occlusion")
+            } else {
+                val medShoulderOffset = median(shoulderOffsets)
+                if (medShoulderOffset > thresholds.dl2ShoulderAheadMaxCm) {
+                    faults += DetectedFault(
+                        faultId = "DL-2",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.SETUP,
+                        startFrameIndex = firstF.frameIndex,
+                        endFrameIndex = lastF.frameIndex,
+                        startTimestampMs = firstF.timestampMs,
+                        endTimestampMs = lastF.timestampMs,
+                        measuredValue = medShoulderOffset,
+                        thresholdUsed = thresholds.dl2ShoulderAheadMaxCm
+                    )
+                } else if (medShoulderOffset < thresholds.dl3ShoulderBehindMinCm) {
+                    faults += DetectedFault(
+                        faultId = "DL-3",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.SETUP,
+                        startFrameIndex = firstF.frameIndex,
+                        endFrameIndex = lastF.frameIndex,
+                        startTimestampMs = firstF.timestampMs,
+                        endTimestampMs = lastF.timestampMs,
+                        measuredValue = medShoulderOffset,
+                        thresholdUsed = thresholds.dl3ShoulderBehindMinCm
+                    )
+                }
             }
         }
 
         // DL-4 & DL-5: Back angle at start
-        val backAngles = window.mapNotNull { Geometry.backAngle(it, nearSide, thresholds)?.degrees }
-        if (backAngles.isEmpty()) {
+        if (medBackAngleOrNull == null) {
             notEval += NotEvaluatedReason("DL-4", "occlusion")
             notEval += NotEvaluatedReason("DL-5", "occlusion")
         } else {
-            val medBackAngle = median(backAngles)
+            val medBackAngle = medBackAngleOrNull
             val minAllowed = if (baseline != null && baseline.liftType == LiftType.DEADLIFT) {
                 baseline.startBackAngleDeg - thresholds.dl4BaselineDeltaDeg
             } else {
@@ -287,7 +372,9 @@ object RulesEngine {
             } else {
                 thresholds.dl5BackAngleMaxDeg
             }
-            if (medBackAngle < minAllowed) {
+            if (isStraightLegHinge) {
+                notEval += NotEvaluatedReason("DL-4", "straight_leg_hinge")
+            } else if (medBackAngle < minAllowed) {
                 faults += DetectedFault(
                     faultId = "DL-4",
                     severity = 2,
@@ -326,19 +413,25 @@ object RulesEngine {
         profileHeightCm: Double,
         baseline: PersonalBaseline?,
         thresholds: ThresholdConfig,
+        variant: LiftVariant?,
         faults: MutableList<DetectedFault>,
         notEval: MutableList<NotEvaluatedReason>
     ) {
+        val setupFramesWindow = rep.setupFrames.ifEmpty { rep.frames.take(3) }
         val (setupFaults, setupNotEval) = evaluateDeadliftSetup(
-            rep.setupFrames.ifEmpty { rep.frames.take(3) },
+            setupFramesWindow,
             nearSide,
             scalePxPerCm,
             profileHeightCm,
             baseline,
-            thresholds
+            thresholds,
+            variant
         )
         faults += setupFaults
         notEval += setupNotEval
+        val suppressHorizontalBarProjection = setupNotEval.any {
+            it.faultId == "DL-1" && it.reason == "stance_or_hinge_projection"
+        }
 
         val ts = rep.phaseTimestamps
         val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }.ifEmpty { rep.frames }
@@ -413,31 +506,36 @@ object RulesEngine {
         }
 
         // DL-8: Bar drifts away from the body (max horizontal distance bar-proxy <-> midfoot vertical > 5 cm forward)
-        val forwardDrifts = concFrames.mapNotNull {
-            Geometry.barToMidfootOffsetCm(it, nearSide, scalePxPerCm, profileHeightCm, thresholds)
-        }
-        if (forwardDrifts.isEmpty()) {
-            notEval += NotEvaluatedReason("DL-8", "occlusion")
+        if (suppressHorizontalBarProjection) {
+            notEval += NotEvaluatedReason("DL-8", "stance_or_hinge_projection")
         } else {
-            val maxForward = forwardDrifts.max()
-            if (maxForward > thresholds.dl8MaxBarForwardDriftCm) {
-                faults += DetectedFault(
-                    faultId = "DL-8",
-                    severity = 2,
-                    confidence = 0.85,
-                    phase = RepPhase.CONCENTRIC,
-                    startFrameIndex = concFrames.first().frameIndex,
-                    endFrameIndex = concFrames.last().frameIndex,
-                    startTimestampMs = concFrames.first().timestampMs,
-                    endTimestampMs = concFrames.last().timestampMs,
-                    measuredValue = maxForward,
-                    thresholdUsed = thresholds.dl8MaxBarForwardDriftCm
-                )
+            val forwardDrifts = concFrames.mapNotNull {
+                Geometry.barToMidfootOffsetCm(it, nearSide, scalePxPerCm, profileHeightCm, thresholds)
+            }
+            if (forwardDrifts.isEmpty()) {
+                notEval += NotEvaluatedReason("DL-8", "occlusion")
+            } else {
+                val maxForward = forwardDrifts.max()
+                if (maxForward > thresholds.dl8MaxBarForwardDriftCm) {
+                    faults += DetectedFault(
+                        faultId = "DL-8",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.CONCENTRIC,
+                        startFrameIndex = concFrames.first().frameIndex,
+                        endFrameIndex = concFrames.last().frameIndex,
+                        startTimestampMs = concFrames.first().timestampMs,
+                        endTimestampMs = concFrames.last().timestampMs,
+                        measuredValue = maxForward,
+                        thresholdUsed = thresholds.dl8MaxBarForwardDriftCm
+                    )
+                }
             }
         }
 
         // DL-9 (Soft lockout) & DL-10 (Hyperextension at lockout)
-        val lockoutWindow = rep.frames.filter { abs(it.timestampMs - ts.lockoutMs) <= 250L }
+        val settledTopTs = if (ts.eccentricStartMs > ts.lockoutMs + 450L) ts.eccentricStartMs - 250L else ts.lockoutMs
+        val lockoutWindow = rep.frames.filter { abs(it.timestampMs - settledTopTs) <= 250L }
             .ifEmpty { listOfNotNull(concFrames.lastOrNull()) }
         val lockoutAngles = lockoutWindow.mapNotNull { f ->
             val h = Geometry.hipAngle(f, nearSide, thresholds)?.degrees
@@ -488,20 +586,27 @@ object RulesEngine {
             }
         }
 
-        // DL-11: Knees-first descent (knee angle decreases > 15 deg before bar-proxy passes below knee height)
+        // DL-11: Knees-first descent (knees flex > 15 deg BEFORE hip hinge while bar is still above kneecaps)
         val eccFrames = rep.frames.filter { it.timestampMs >= ts.eccentricStartMs }.ifEmpty { rep.frames.takeLast(5) }
         val startKneeDeg = lockoutWindow.mapNotNull { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }.maxOrNull()
             ?: eccFrames.firstNotNullOfOrNull { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }
+        val startHipDeg = lockoutWindow.mapNotNull { Geometry.hipAngle(it, nearSide, thresholds)?.degrees }.maxOrNull()
+            ?: 170.0
         if (startKneeDeg == null) {
             notEval += NotEvaluatedReason("DL-11", "occlusion")
         } else {
             val aboveKneeEccFrames = eccFrames.filter { f ->
                 val bp = Geometry.barProxy(f, nearSide, thresholds)
                 val kn = Geometry.effectiveJoint2D(f, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(nearSide.opposite()), thresholds)
-                bp != null && kn != null && bp.pointPx.y < kn.pointPx.y
+                bp != null && kn != null && bp.pointPx.y < kn.pointPx.y - 0.02 * f.frameHeightPx
             }
             val maxKneeDropAboveKnee = aboveKneeEccFrames.mapNotNull { f ->
-                Geometry.kneeAngle(f, nearSide, thresholds)?.degrees?.let { startKneeDeg - it }
+                val curKnee = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees ?: return@mapNotNull null
+                val curHip = Geometry.hipAngle(f, nearSide, thresholds)?.degrees ?: startHipDeg
+                val kneeDrop = startKneeDeg - curKnee
+                val hipDrop = (startHipDeg - curHip).coerceAtLeast(0.0)
+                // Only flag knees-first descent when knee flexion outpaces hip hinge (squatting down instead of hinging)
+                if (kneeDrop > hipDrop * 0.65) kneeDrop else 0.0
             }.maxOrNull() ?: 0.0
             if (maxKneeDropAboveKnee > thresholds.dl11MaxEarlyKneeBendDeg) {
                 faults += DetectedFault(
@@ -520,29 +625,56 @@ object RulesEngine {
         }
     }
 
+    private fun estimateBoxStopDepthFromSet(
+        countedReps: List<SegmentedRep>,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig
+    ): Double? {
+        if (countedReps.isEmpty()) return null
+        val depths = countedReps.mapNotNull { r ->
+            val bTs = r.phaseTimestamps.bottomMs ?: r.phaseTimestamps.midPointMs
+            val bWin = r.frames.filter { abs(it.timestampMs - bTs) <= 180L }.ifEmpty { r.frames }
+            bWin.mapNotNull { Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds) }.maxOrNull()
+        }.sortedDescending()
+        if (depths.isEmpty()) return null
+        val clusterCount = if (depths.size >= 3) ((depths.size * 3 + 3) / 4).coerceAtLeast(2) else depths.size
+        val cluster = depths.take(clusterCount).sorted()
+        return cluster[cluster.size / 2]
+    }
+
     private fun evaluateSquatRep(
         rep: SegmentedRep,
         nearSide: BodySide,
         scalePxPerCm: Double,
         profileHeightCm: Double,
+        baseline: PersonalBaseline?,
         squatDepthMode: SquatDepthMode,
         thresholds: ThresholdConfig,
+        variant: LiftVariant,
+        cameraViewAngle: CameraViewAngle,
+        estimatedBoxDepthBelowKneeCm: Double?,
         faults: MutableList<DetectedFault>,
         notEval: MutableList<NotEvaluatedReason>
     ) {
         val ts = rep.phaseTimestamps
         val bottomTs = ts.bottomMs ?: ts.midPointMs
-        val bottomWindow = rep.frames.filter { abs(it.timestampMs - bottomTs) <= 150L }
+        val bottomWindow = rep.frames.filter { abs(it.timestampMs - bottomTs) <= 180L }
             .ifEmpty { rep.frames }
 
-        // SQ-1: Depth short at bottom
+        // SQ-1: Depth short at bottom (respects Box Squat height when variant.isBoxSquat)
         val depthsBelowKnee = bottomWindow.mapNotNull {
             Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds)
         }
-        val requiredDepthCm = if (squatDepthMode == SquatDepthMode.COMPETITION) {
-            thresholds.sq1DepthBelowKneeCm
-        } else {
-            0.0
+        val requiredDepthCm = when {
+            variant.isBoxSquat && estimatedBoxDepthBelowKneeCm != null ->
+                estimatedBoxDepthBelowKneeCm - thresholds.sqBoxMissedTouchMarginCm
+            variant.isBoxSquat ->
+                -6.0 // Single-rep box squat tolerates parallel / slightly above-parallel boxes
+            squatDepthMode == SquatDepthMode.COMPETITION ->
+                thresholds.sq1DepthBelowKneeCm
+            else ->
+                0.0
         }
         if (depthsBelowKnee.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-1", "occlusion")
@@ -564,7 +696,80 @@ object RulesEngine {
             }
         }
 
-        // SQ-2: Hips shoot up out of the hole ("good-morning squat", concentric first 50%)
+        // SQ-5: Uncontrolled descent (eccentric duration < 0.6 s — valid across Side, Oblique, and Front/Rear views)
+        if (rep.eccentricDurationSec < thresholds.sq5MinEccentricDurationSec) {
+            faults += DetectedFault(
+                faultId = "SQ-5",
+                severity = 1,
+                confidence = 0.90,
+                phase = RepPhase.ECCENTRIC,
+                startFrameIndex = rep.frames.first().frameIndex,
+                endFrameIndex = bottomWindow.first().frameIndex,
+                startTimestampMs = ts.eccentricStartMs,
+                endTimestampMs = bottomTs,
+                measuredValue = rep.eccentricDurationSec,
+                thresholdUsed = thresholds.sq5MinEccentricDurationSec
+            )
+        }
+
+        // SQ-6: Soft lockout / not standing fully (< 165 deg)
+        val topWindow = rep.frames.takeLast(5).ifEmpty { rep.frames }
+        val topMinAngles = topWindow.mapNotNull { f ->
+            val h = Geometry.hipAngle(f, nearSide, thresholds)?.degrees
+            val k = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees
+            if (h != null && k != null) minOf(h, k) else null
+        }
+        if (topMinAngles.isEmpty()) {
+            notEval += NotEvaluatedReason("SQ-6", "occlusion")
+        } else {
+            val maxTopAngle = topMinAngles.max()
+            if (maxTopAngle < thresholds.sq6MinLockoutAngleDeg) {
+                faults += DetectedFault(
+                    faultId = "SQ-6",
+                    severity = 1,
+                    confidence = 0.85,
+                    phase = RepPhase.LOCKOUT,
+                    startFrameIndex = topWindow.first().frameIndex,
+                    endFrameIndex = topWindow.last().frameIndex,
+                    startTimestampMs = topWindow.first().timestampMs,
+                    endTimestampMs = topWindow.last().timestampMs,
+                    measuredValue = maxTopAngle,
+                    thresholdUsed = thresholds.sq6MinLockoutAngleDeg
+                )
+            }
+        }
+
+        // Camera-angle routing (CUE-7 & PRD Section 0 #4):
+        // - In FRONT_REAR view: disable sagittal-only checks (SQ-2, SQ-3, SQ-4, SQ-7) and evaluate true 2D frontal
+        //   knee valgus (SQ-8) and lateral left/right hip shift (SQ-11).
+        // - In OBLIQUE view: disable sagittal-only and frontal-only landmark checks (Gemini evaluates visually).
+        // - In SIDE view: evaluate sagittal checks (SQ-2, SQ-3, SQ-4, SQ-7) and NEVER guess SQ-8/SQ-11 from landmarks.
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR) {
+            listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7").forEach { id ->
+                notEval += NotEvaluatedReason(id, "front_rear_view")
+            }
+            evaluateFrontViewSquatChecks(
+                rep = rep,
+                bottomTs = bottomTs,
+                concentricStartMs = ts.concentricStartMs,
+                scalePxPerCm = scalePxPerCm,
+                thresholds = thresholds,
+                faults = faults,
+                notEval = notEval
+            )
+            return
+        }
+
+        if (cameraViewAngle == CameraViewAngle.OBLIQUE) {
+            listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7").forEach { id ->
+                notEval += NotEvaluatedReason(id, "oblique_view")
+            }
+            return
+        }
+
+        // === SIDE VIEW SAGITTAL CHECKS (SQ-2, SQ-3, SQ-4, SQ-7) ===
+
+        // SQ-2: Hips shoot up out of the hole ("good-morning squat" / rocking off the box, concentric first 50%)
         val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }.ifEmpty { rep.frames }
         val firstHalfConc = concFrames.take(maxOf(2, concFrames.size / 2))
         if (firstHalfConc.size >= 2) {
@@ -574,6 +779,16 @@ object RulesEngine {
             val startInc = Geometry.trunkInclination(startF, nearSide, thresholds)?.degrees
             val midInc = Geometry.trunkInclination(midF, nearSide, thresholds)?.degrees
             val incIncrease = if (startInc != null && midInc != null) midInc - startInc else null
+
+            // BASE-2: If a personal baseline exists for this squat variant, also check excess forward torso collapse
+            val baselineBackMinDeg = if (baseline != null && baseline.liftType == LiftType.BACK_SQUAT &&
+                (baseline.variant == null || baseline.variant == variant)
+            ) {
+                baseline.startBackAngleDeg - thresholds.sqBaselineBackAngleDeltaDeg - 38.0
+            } else {
+                null
+            }
+            val midBackDeg = Geometry.backAngle(midF, nearSide, thresholds)?.degrees
 
             if (riseRatio == null && incIncrease == null) {
                 notEval += NotEvaluatedReason("SQ-2", "occlusion")
@@ -603,14 +818,27 @@ object RulesEngine {
                     measuredValue = incIncrease,
                     thresholdUsed = thresholds.sq2MaxTrunkInclinationIncreaseDeg
                 )
+            } else if (baselineBackMinDeg != null && midBackDeg != null && midBackDeg < baselineBackMinDeg) {
+                faults += DetectedFault(
+                    faultId = "SQ-2",
+                    severity = 3,
+                    confidence = 0.85,
+                    phase = RepPhase.CONCENTRIC,
+                    startFrameIndex = startF.frameIndex,
+                    endFrameIndex = midF.frameIndex,
+                    startTimestampMs = startF.timestampMs,
+                    endTimestampMs = midF.timestampMs,
+                    measuredValue = midBackDeg,
+                    thresholdUsed = baselineBackMinDeg
+                )
             }
         } else {
             notEval += NotEvaluatedReason("SQ-2", "occlusion")
         }
 
-        // SQ-3: Bar drifts forward of midfoot (> 5 cm forward)
+        // SQ-3: Load center drifts forward of midfoot (> 5 cm forward; uses shoulder yoke on SSB/BOX_SSB!)
         val barOffsets = rep.frames.mapNotNull {
-            Geometry.barToMidfootOffsetCm(it, nearSide, scalePxPerCm, profileHeightCm, thresholds)
+            Geometry.squatLoadToMidfootOffsetCm(it, nearSide, variant, scalePxPerCm, profileHeightCm, thresholds)
         }
         if (barOffsets.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-3", "occlusion")
@@ -668,56 +896,17 @@ object RulesEngine {
             }
         }
 
-        // SQ-5: Uncontrolled descent (eccentric duration < 0.6 s)
-        if (rep.eccentricDurationSec < thresholds.sq5MinEccentricDurationSec) {
-            faults += DetectedFault(
-                faultId = "SQ-5",
-                severity = 1,
-                confidence = 0.90,
-                phase = RepPhase.ECCENTRIC,
-                startFrameIndex = rep.frames.first().frameIndex,
-                endFrameIndex = bottomWindow.first().frameIndex,
-                startTimestampMs = ts.eccentricStartMs,
-                endTimestampMs = bottomTs,
-                measuredValue = rep.eccentricDurationSec,
-                thresholdUsed = thresholds.sq5MinEccentricDurationSec
-            )
+        // SQ-7: Load-path straightness (informational, flagged if > 6 cm from start vertical line; yoke-tracked on SSB)
+        val startLoadX = rep.frames.firstNotNullOfOrNull {
+            Geometry.squatLoadProxy(it, nearSide, variant, scalePxPerCm, thresholds)?.pointPx?.x
         }
-
-        // SQ-6: Soft lockout / not standing fully (< 165 deg)
-        val topWindow = rep.frames.takeLast(5).ifEmpty { rep.frames }
-        val topMinAngles = topWindow.mapNotNull { f ->
-            val h = Geometry.hipAngle(f, nearSide, thresholds)?.degrees
-            val k = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees
-            if (h != null && k != null) minOf(h, k) else null
-        }
-        if (topMinAngles.isEmpty()) {
-            notEval += NotEvaluatedReason("SQ-6", "occlusion")
-        } else {
-            val maxTopAngle = topMinAngles.max()
-            if (maxTopAngle < thresholds.sq6MinLockoutAngleDeg) {
-                faults += DetectedFault(
-                    faultId = "SQ-6",
-                    severity = 1,
-                    confidence = 0.85,
-                    phase = RepPhase.LOCKOUT,
-                    startFrameIndex = topWindow.first().frameIndex,
-                    endFrameIndex = topWindow.last().frameIndex,
-                    startTimestampMs = topWindow.first().timestampMs,
-                    endTimestampMs = topWindow.last().timestampMs,
-                    measuredValue = maxTopAngle,
-                    thresholdUsed = thresholds.sq6MinLockoutAngleDeg
-                )
-            }
-        }
-
-        // SQ-7: Bar path straightness (informational, flagged if > 6 cm from start vertical line)
-        val startBarX = rep.frames.firstNotNullOfOrNull { Geometry.barProxy(it, nearSide, thresholds)?.pointPx?.x }
-        if (startBarX == null) {
+        if (startLoadX == null) {
             notEval += NotEvaluatedReason("SQ-7", "occlusion")
         } else {
             val maxDeviationCm = rep.frames.mapNotNull { f ->
-                Geometry.barProxy(f, nearSide, thresholds)?.let { abs(it.pointPx.x - startBarX) / scalePxPerCm }
+                Geometry.squatLoadProxy(f, nearSide, variant, scalePxPerCm, thresholds)?.let {
+                    abs(it.pointPx.x - startLoadX) / scalePxPerCm
+                }
             }.maxOrNull() ?: 0.0
             if (maxDeviationCm > thresholds.sq7BarPathDeviationFlagCm) {
                 faults += DetectedFault(
@@ -736,20 +925,97 @@ object RulesEngine {
         }
     }
 
+    private fun evaluateFrontViewSquatChecks(
+        rep: SegmentedRep,
+        bottomTs: Long,
+        concentricStartMs: Long,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig,
+        faults: MutableList<DetectedFault>,
+        notEval: MutableList<NotEvaluatedReason>
+    ) {
+        val topWindow = rep.frames.take(5).ifEmpty { rep.frames }
+        val bottomAscentWindow = rep.frames.filter {
+            it.timestampMs in (bottomTs - 120L)..(concentricStartMs + 400L)
+        }.ifEmpty { rep.frames }
+
+        // 1. SQ-8 (2D Frontal Knee Valgus / Knees Caving Inward)
+        val topRatio = topWindow.mapNotNull { Geometry.frontKneeToAnkleWidthRatio(it, thresholds) }.average()
+            .takeIf { !it.isNaN() }
+        val minBottomRatio = bottomAscentWindow.mapNotNull { Geometry.frontKneeToAnkleWidthRatio(it, thresholds) }
+            .minOrNull()
+        val maxCollapseCm = bottomAscentWindow.mapNotNull {
+            Geometry.frontKneeMedialCollapseCm(it, scalePxPerCm, thresholds)
+        }.maxOrNull()
+
+        if (topRatio == null || minBottomRatio == null || maxCollapseCm == null) {
+            notEval += NotEvaluatedReason("SQ-8", "occlusion")
+        } else {
+            val ratioDrop = topRatio - minBottomRatio
+            if (ratioDrop > thresholds.sq8FrontKneeValgusDropRatio && maxCollapseCm > 2.0) {
+                faults += DetectedFault(
+                    faultId = "SQ-8",
+                    severity = 3,
+                    confidence = 0.87,
+                    phase = RepPhase.CONCENTRIC,
+                    startFrameIndex = bottomAscentWindow.first().frameIndex,
+                    endFrameIndex = bottomAscentWindow.last().frameIndex,
+                    startTimestampMs = bottomAscentWindow.first().timestampMs,
+                    endTimestampMs = bottomAscentWindow.last().timestampMs,
+                    measuredValue = ratioDrop,
+                    thresholdUsed = thresholds.sq8FrontKneeValgusDropRatio
+                )
+            }
+        }
+
+        // 2. SQ-11 (2D Frontal Lateral Hip Shift Left or Right)
+        val baseStandingShiftCm = topWindow.mapNotNull {
+            Geometry.frontLateralHipShiftCm(it, scalePxPerCm, thresholds)
+        }.average().takeIf { !it.isNaN() } ?: 0.0
+        val signedShiftsCm = bottomAscentWindow.mapNotNull {
+            Geometry.frontLateralHipShiftCm(it, scalePxPerCm, thresholds)?.minus(baseStandingShiftCm)
+        }
+        if (signedShiftsCm.isEmpty()) {
+            notEval += NotEvaluatedReason("SQ-11", "occlusion")
+        } else {
+            val peakSignedShiftCm = signedShiftsCm.maxBy { abs(it) }
+            if (abs(peakSignedShiftCm) > thresholds.sq11MaxLateralHipShiftCm) {
+                faults += DetectedFault(
+                    faultId = "SQ-11",
+                    severity = 2,
+                    confidence = 0.86,
+                    phase = RepPhase.CONCENTRIC,
+                    startFrameIndex = bottomAscentWindow.first().frameIndex,
+                    endFrameIndex = bottomAscentWindow.last().frameIndex,
+                    startTimestampMs = bottomAscentWindow.first().timestampMs,
+                    endTimestampMs = bottomAscentWindow.last().timestampMs,
+                    measuredValue = peakSignedShiftCm,
+                    thresholdUsed = thresholds.sq11MaxLateralHipShiftCm
+                )
+            }
+        }
+    }
+
     private fun evaluateBenchSetup(
         setupFrames: List<PoseFrame>,
         nearSide: BodySide,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
     ): Pair<List<DetectedFault>, List<NotEvaluatedReason>> {
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR) {
+            return emptyList<DetectedFault>() to listOf(
+                NotEvaluatedReason("BP-6", "camera_angle_not_sagittal")
+            )
+        }
         val faults = mutableListOf<DetectedFault>()
         val notEval = mutableListOf<NotEvaluatedReason>()
-        val window = setupFrames.takeLast(10).ifEmpty { setupFrames }
+        val window = setupFrames.takeLast(12).ifEmpty { setupFrames }
         val wristExts = window.mapNotNull { Geometry.wristExtension(it, nearSide, thresholds)?.degrees }
         if (wristExts.isEmpty()) {
             notEval += NotEvaluatedReason("BP-6", "occlusion")
         } else {
-            val maxExt = wristExts.max()
-            if (maxExt > thresholds.bp6MaxWristExtensionDeg) {
+            val peakExt = rollingMedian3Peak(wristExts)
+            if (peakExt > thresholds.bp6MaxWristExtensionDeg) {
                 faults += DetectedFault(
                     faultId = "BP-6",
                     severity = 2,
@@ -759,7 +1025,7 @@ object RulesEngine {
                     endFrameIndex = window.last().frameIndex,
                     startTimestampMs = window.first().timestampMs,
                     endTimestampMs = window.last().timestampMs,
-                    measuredValue = maxExt,
+                    measuredValue = peakExt,
                     thresholdUsed = thresholds.bp6MaxWristExtensionDeg
                 )
             }
@@ -772,6 +1038,8 @@ object RulesEngine {
         nearSide: BodySide,
         scalePxPerCm: Double,
         thresholds: ThresholdConfig,
+        variant: LiftVariant,
+        cameraViewAngle: CameraViewAngle,
         faults: MutableList<DetectedFault>,
         notEval: MutableList<NotEvaluatedReason>
     ) {
@@ -779,21 +1047,118 @@ object RulesEngine {
         val touchTs = ts.bottomMs ?: ts.midPointMs
         val touchWindow = rep.frames.filter { abs(it.timestampMs - touchTs) <= 120L }
             .ifEmpty { rep.frames }
+        val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }
+            .ifEmpty { rep.frames }
+        val lockoutWindow = rep.frames.filter { abs(it.timestampMs - ts.lockoutMs) <= 120L }
+            .ifEmpty { rep.frames.takeLast(5) }
+            .ifEmpty { rep.frames }
         val farSide = nearSide.opposite()
 
-        // BP-1: Touch point too high (< 3 cm caudal of shoulder along body axis H->S)
+        // BP-5: Bouncing off chest (dwell < 80 ms AND high reversal accel) OR blown competition pause on PAUSED_BENCH
+        val dwellMs = rep.bottomDwellSec * 1000.0
+        val peakReversalAccelCmPerS2 = Geometry.benchTouchReversalAccelCmPerS2(
+            repFrames = rep.frames,
+            touchTimestampMs = touchTs,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            thresholds = thresholds
+        )
+        val bounceTriggered = if (variant.isPausedBench) {
+            dwellMs < thresholds.bpPausedBenchMinDwellMs
+        } else {
+            dwellMs < thresholds.bp5MinTouchDwellMs && peakReversalAccelCmPerS2 > thresholds.bp5MaxReversalAccelCmPerS2
+        }
+        if (bounceTriggered) {
+            val dwellThreshold = if (variant.isPausedBench) thresholds.bpPausedBenchMinDwellMs else thresholds.bp5MinTouchDwellMs
+            faults += DetectedFault(
+                faultId = "BP-5",
+                severity = 2,
+                confidence = 0.84,
+                phase = RepPhase.TOUCH,
+                startFrameIndex = touchWindow.first().frameIndex,
+                endFrameIndex = touchWindow.last().frameIndex,
+                startTimestampMs = touchWindow.first().timestampMs,
+                endTimestampMs = touchWindow.last().timestampMs,
+                measuredValue = dwellMs,
+                thresholdUsed = dwellThreshold
+            )
+        }
+
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR) {
+            notEval += NotEvaluatedReason("BP-1", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("BP-2", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("BP-3", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("BP-4", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("BP-6", "camera_angle_not_sagittal")
+
+            // BP-7: Soft lockout (< 165 deg elbow)
+            val frontLockoutElbows = lockoutWindow.mapNotNull { f ->
+                val nearDeg = Geometry.elbowAngle(f, nearSide, thresholds)?.degrees
+                val farDeg = Geometry.elbowAngle(f, farSide, thresholds)?.degrees
+                when {
+                    nearDeg != null && farDeg != null -> minOf(nearDeg, farDeg)
+                    nearDeg != null -> nearDeg
+                    else -> farDeg
+                }
+            }
+            if (frontLockoutElbows.isEmpty()) {
+                notEval += NotEvaluatedReason("BP-7", "occlusion")
+            } else {
+                val maxElbow = frontLockoutElbows.max()
+                if (maxElbow < thresholds.bp7MinLockoutElbowAngleDeg) {
+                    faults += DetectedFault(
+                        faultId = "BP-7",
+                        severity = 1,
+                        confidence = 0.85,
+                        phase = RepPhase.LOCKOUT,
+                        startFrameIndex = lockoutWindow.first().frameIndex,
+                        endFrameIndex = lockoutWindow.last().frameIndex,
+                        startTimestampMs = lockoutWindow.first().timestampMs,
+                        endTimestampMs = lockoutWindow.last().timestampMs,
+                        measuredValue = maxElbow,
+                        thresholdUsed = thresholds.bp7MinLockoutElbowAngleDeg
+                    )
+                }
+            }
+
+            // BP-8: Bilateral bar tilt / uneven lockout asymmetry in head/foot view
+            val upperPressWindow = (concFrames.drop(concFrames.size / 2) + lockoutWindow).distinctBy { it.frameIndex }
+                .ifEmpty { lockoutWindow }
+            val tiltsCm = upperPressWindow.mapNotNull { f ->
+                Geometry.frontPressBarTiltCm(f, scalePxPerCm, thresholds)
+            }
+            if (tiltsCm.isEmpty()) {
+                notEval += NotEvaluatedReason("BP-8", "occlusion")
+            } else {
+                val peakSignedTiltCm = rollingSignedMedian3Peak(tiltsCm)
+                if (abs(peakSignedTiltCm) > thresholds.bp8FrontBarTiltMaxCm) {
+                    faults += DetectedFault(
+                        faultId = "BP-8",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.LOCKOUT,
+                        startFrameIndex = upperPressWindow.first().frameIndex,
+                        endFrameIndex = upperPressWindow.last().frameIndex,
+                        startTimestampMs = upperPressWindow.first().timestampMs,
+                        endTimestampMs = upperPressWindow.last().timestampMs,
+                        measuredValue = peakSignedTiltCm,
+                        thresholdUsed = thresholds.bp8FrontBarTiltMaxCm
+                    )
+                }
+            }
+            return
+        }
+
+        // BP-1: Touch point too high (< 3 cm caudal of shoulder along torso axis on flat bench; < -1.5 cm on incline)
         val caudalOffsetsCm = touchWindow.mapNotNull { f ->
-            val bar = Geometry.barProxy(f, nearSide, thresholds) ?: return@mapNotNull null
-            val shoulder = Geometry.effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds) ?: return@mapNotNull null
-            val hip = Geometry.effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds) ?: return@mapNotNull null
-            val caudalSign = if (hip.pointPx.x >= shoulder.pointPx.x) 1.0 else -1.0
-            ((bar.pointPx.x - shoulder.pointPx.x) * caudalSign) / scalePxPerCm
+            Geometry.benchCaudalOffsetFromShoulderCm(f, nearSide, scalePxPerCm, thresholds)
         }
         if (caudalOffsetsCm.isEmpty()) {
             notEval += NotEvaluatedReason("BP-1", "occlusion")
         } else {
             val medCaudalCm = median(caudalOffsetsCm)
-            if (medCaudalCm < thresholds.bp1MinCaudalTouchCm) {
+            val minCaudalCm = if (variant.isInclineBench) -1.5 else thresholds.bp1MinCaudalTouchCm
+            if (medCaudalCm < minCaudalCm) {
                 faults += DetectedFault(
                     faultId = "BP-1",
                     severity = 3,
@@ -804,7 +1169,7 @@ object RulesEngine {
                     startTimestampMs = touchWindow.first().timestampMs,
                     endTimestampMs = touchWindow.last().timestampMs,
                     measuredValue = medCaudalCm,
-                    thresholdUsed = thresholds.bp1MinCaudalTouchCm
+                    thresholdUsed = minCaudalCm
                 )
             }
         }
@@ -831,27 +1196,25 @@ object RulesEngine {
             }
         }
 
-        // BP-3: No J-curve (< 3 cm cranial travel from touch to lockout)
-        val touchF = touchWindow.firstOrNull()
-        val lockoutF = rep.frames.lastOrNull()
-        if (touchF != null && lockoutF != null) {
-            val touchBar = Geometry.barProxy(touchF, nearSide, thresholds)
-            val lockBar = Geometry.barProxy(lockoutF, nearSide, thresholds)
-            val shoulder = Geometry.effectiveJoint2D(touchF, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
-            val hip = Geometry.effectiveJoint2D(touchF, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
-            if (touchBar != null && lockBar != null && shoulder != null && hip != null) {
-                val cranialSign = if (shoulder.pointPx.x <= hip.pointPx.x) -1.0 else 1.0
-                val cranialTravelCm = ((lockBar.pointPx.x - touchBar.pointPx.x) * cranialSign) / scalePxPerCm
+        // BP-3: No J-curve (< 3 cm cranial travel from touch to lockout; exempted on incline bench where vertical path is expected)
+        if (!variant.isInclineBench) {
+            val lockoutCaudalOffsets = lockoutWindow.mapNotNull { f ->
+                Geometry.benchCaudalOffsetFromShoulderCm(f, nearSide, scalePxPerCm, thresholds)
+            }
+            if (caudalOffsetsCm.isNotEmpty() && lockoutCaudalOffsets.isNotEmpty()) {
+                val touchCaudalCm = median(caudalOffsetsCm)
+                val lockCaudalCm = median(lockoutCaudalOffsets)
+                val cranialTravelCm = touchCaudalCm - lockCaudalCm
                 if (cranialTravelCm < thresholds.bp3MinCranialTravelCm) {
                     faults += DetectedFault(
                         faultId = "BP-3",
                         severity = 1,
                         confidence = 0.80,
                         phase = RepPhase.CONCENTRIC,
-                        startFrameIndex = touchF.frameIndex,
-                        endFrameIndex = lockoutF.frameIndex,
-                        startTimestampMs = touchF.timestampMs,
-                        endTimestampMs = lockoutF.timestampMs,
+                        startFrameIndex = touchWindow.first().frameIndex,
+                        endFrameIndex = lockoutWindow.last().frameIndex,
+                        startTimestampMs = touchWindow.first().timestampMs,
+                        endTimestampMs = lockoutWindow.last().timestampMs,
                         measuredValue = cranialTravelCm,
                         thresholdUsed = thresholds.bp3MinCranialTravelCm
                     )
@@ -861,58 +1224,44 @@ object RulesEngine {
             }
         }
 
-        // BP-4: Hips lifting off the bench (> 3 cm rise during concentric relative to touch)
-        val touchHipY = touchWindow.firstNotNullOfOrNull {
+        // BP-4: Hips lifting off the bench (> 3 cm sustained rise during concentric relative to touch)
+        val touchHipYs = touchWindow.mapNotNull {
             Geometry.effectiveJoint2D(it, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx?.y
         }
-        val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }.ifEmpty { rep.frames }
-        if (touchHipY == null) {
+        if (touchHipYs.isEmpty()) {
             notEval += NotEvaluatedReason("BP-4", "occlusion")
         } else {
-            val maxHipRiseCm = concFrames.mapNotNull { f ->
+            val touchHipY = median(touchHipYs)
+            val hipRisesCm = concFrames.mapNotNull { f ->
                 Geometry.effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
                     ?.let { (touchHipY - it.pointPx.y) / scalePxPerCm }
-            }.maxOrNull() ?: 0.0
-            if (maxHipRiseCm > thresholds.bp4MaxHipRiseCm) {
-                faults += DetectedFault(
-                    faultId = "BP-4",
-                    severity = 3,
-                    confidence = 0.88,
-                    phase = RepPhase.CONCENTRIC,
-                    startFrameIndex = concFrames.first().frameIndex,
-                    endFrameIndex = concFrames.last().frameIndex,
-                    startTimestampMs = concFrames.first().timestampMs,
-                    endTimestampMs = concFrames.last().timestampMs,
-                    measuredValue = maxHipRiseCm,
-                    thresholdUsed = thresholds.bp4MaxHipRiseCm
-                )
+            }
+            if (hipRisesCm.isNotEmpty()) {
+                val peakHipRiseCm = rollingMedian3Peak(hipRisesCm)
+                if (peakHipRiseCm > thresholds.bp4MaxHipRiseCm) {
+                    faults += DetectedFault(
+                        faultId = "BP-4",
+                        severity = 3,
+                        confidence = 0.88,
+                        phase = RepPhase.CONCENTRIC,
+                        startFrameIndex = concFrames.first().frameIndex,
+                        endFrameIndex = concFrames.last().frameIndex,
+                        startTimestampMs = concFrames.first().timestampMs,
+                        endTimestampMs = concFrames.last().timestampMs,
+                        measuredValue = peakHipRiseCm,
+                        thresholdUsed = thresholds.bp4MaxHipRiseCm
+                    )
+                }
             }
         }
 
-        // BP-5: Bouncing off the chest (dwell time < 80 ms)
-        val dwellMs = rep.bottomDwellSec * 1000.0
-        if (dwellMs < thresholds.bp5MinTouchDwellMs) {
-            faults += DetectedFault(
-                faultId = "BP-5",
-                severity = 2,
-                confidence = 0.80,
-                phase = RepPhase.TOUCH,
-                startFrameIndex = touchWindow.first().frameIndex,
-                endFrameIndex = touchWindow.last().frameIndex,
-                startTimestampMs = touchWindow.first().timestampMs,
-                endTimestampMs = touchWindow.last().timestampMs,
-                measuredValue = dwellMs,
-                thresholdUsed = thresholds.bp5MinTouchDwellMs
-            )
-        }
-
-        // BP-6: Wrist extension (> 30 deg)
+        // BP-6: Wrist extension (> 30 deg sustained over rolling window so 1-frame plate occlusion glitches never false-fire)
         val wristExts = rep.frames.mapNotNull { Geometry.wristExtension(it, nearSide, thresholds)?.degrees }
         if (wristExts.isEmpty()) {
             notEval += NotEvaluatedReason("BP-6", "occlusion")
         } else {
-            val maxWristExt = wristExts.max()
-            if (maxWristExt > thresholds.bp6MaxWristExtensionDeg) {
+            val peakWristExt = rollingMedian3Peak(wristExts)
+            if (peakWristExt > thresholds.bp6MaxWristExtensionDeg) {
                 faults += DetectedFault(
                     faultId = "BP-6",
                     severity = 2,
@@ -922,15 +1271,14 @@ object RulesEngine {
                     endFrameIndex = rep.frames.last().frameIndex,
                     startTimestampMs = rep.frames.first().timestampMs,
                     endTimestampMs = rep.frames.last().timestampMs,
-                    measuredValue = maxWristExt,
+                    measuredValue = peakWristExt,
                     thresholdUsed = thresholds.bp6MaxWristExtensionDeg
                 )
             }
         }
 
         // BP-7: Soft lockout (< 165 deg elbow)
-        val topWindow = rep.frames.takeLast(5).ifEmpty { rep.frames }
-        val topElbows = topWindow.mapNotNull { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }
+        val topElbows = lockoutWindow.mapNotNull { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }
         if (topElbows.isEmpty()) {
             notEval += NotEvaluatedReason("BP-7", "occlusion")
         } else {
@@ -941,10 +1289,10 @@ object RulesEngine {
                     severity = 1,
                     confidence = 0.85,
                     phase = RepPhase.LOCKOUT,
-                    startFrameIndex = topWindow.first().frameIndex,
-                    endFrameIndex = topWindow.last().frameIndex,
-                    startTimestampMs = topWindow.first().timestampMs,
-                    endTimestampMs = topWindow.last().timestampMs,
+                    startFrameIndex = lockoutWindow.first().frameIndex,
+                    endFrameIndex = lockoutWindow.last().frameIndex,
+                    startTimestampMs = lockoutWindow.first().timestampMs,
+                    endTimestampMs = lockoutWindow.last().timestampMs,
                     measuredValue = maxElbow,
                     thresholdUsed = thresholds.bp7MinLockoutElbowAngleDeg
                 )
@@ -956,11 +1304,28 @@ object RulesEngine {
         setupFrames: List<PoseFrame>,
         nearSide: BodySide,
         scalePxPerCm: Double,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
     ): Pair<List<DetectedFault>, List<NotEvaluatedReason>> {
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR) {
+            return emptyList<DetectedFault>() to listOf(
+                NotEvaluatedReason("OP-4", "camera_angle_not_sagittal"),
+                NotEvaluatedReason("OP-6", "camera_angle_not_sagittal")
+            )
+        }
         val faults = mutableListOf<DetectedFault>()
         val notEval = mutableListOf<NotEvaluatedReason>()
-        val window = setupFrames.take(15).ifEmpty { setupFrames }
+        val candidateWindow = setupFrames.takeLast(15).ifEmpty { setupFrames }
+        val rackHeights = candidateWindow.mapNotNull { f ->
+            val bp = Geometry.barProxy(f, nearSide, thresholds) ?: return@mapNotNull null
+            f to ((f.frameHeightPx - bp.pointPx.y) / scalePxPerCm)
+        }
+        val window = if (rackHeights.isNotEmpty()) {
+            val minRackH = rackHeights.minOf { it.second }
+            rackHeights.filter { it.second <= minRackH + 2.5 }.map { it.first }.ifEmpty { candidateWindow.take(3) }
+        } else {
+            candidateWindow
+        }
         val farSide = nearSide.opposite()
         val firstF = window.first()
         val lastF = window.last()
@@ -1025,31 +1390,110 @@ object RulesEngine {
         nearSide: BodySide,
         scalePxPerCm: Double,
         profileHeightCm: Double,
+        baseline: PersonalBaseline?,
         thresholds: ThresholdConfig,
+        variant: LiftVariant,
+        cameraViewAngle: CameraViewAngle,
         faults: MutableList<DetectedFault>,
         notEval: MutableList<NotEvaluatedReason>
     ) {
+        val ts = rep.phaseTimestamps
+        val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }.ifEmpty { rep.frames }
+        val lockoutWindow = rep.frames.filter { it.timestampMs in ts.lockoutMs..ts.eccentricStartMs }
+            .ifEmpty { concFrames.takeLast(4) }
+
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR) {
+            notEval += NotEvaluatedReason("OP-1", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("OP-2", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("OP-4", "camera_angle_not_sagittal")
+            notEval += NotEvaluatedReason("OP-6", "camera_angle_not_sagittal")
+            if (variant != LiftVariant.PUSH_PRESS) {
+                notEval += NotEvaluatedReason("OP-5", "camera_angle_not_sagittal")
+            }
+
+            // OP-3: Soft elbow extension at lockout (evaluable in front/rear view)
+            val lockoutElbows = lockoutWindow.mapNotNull { f ->
+                val nearDeg = Geometry.elbowAngle(f, nearSide, thresholds)?.degrees
+                val farDeg = Geometry.elbowAngle(f, nearSide.opposite(), thresholds)?.degrees
+                when {
+                    nearDeg != null && farDeg != null -> minOf(nearDeg, farDeg)
+                    nearDeg != null -> nearDeg
+                    else -> farDeg
+                }
+            }
+            if (lockoutElbows.isEmpty()) {
+                notEval += NotEvaluatedReason("OP-3", "occlusion")
+            } else {
+                val maxElbow = lockoutElbows.max()
+                if (maxElbow < thresholds.op3MinLockoutElbowAngleDeg) {
+                    faults += DetectedFault(
+                        faultId = "OP-3",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.LOCKOUT,
+                        startFrameIndex = lockoutWindow.first().frameIndex,
+                        endFrameIndex = lockoutWindow.last().frameIndex,
+                        startTimestampMs = lockoutWindow.first().timestampMs,
+                        endTimestampMs = lockoutWindow.last().timestampMs,
+                        measuredValue = maxElbow,
+                        thresholdUsed = thresholds.op3MinLockoutElbowAngleDeg
+                    )
+                }
+            }
+
+            // OP-8: Bilateral bar tilt / uneven lockout asymmetry in front/rear view
+            val upperPressWindow = (concFrames.drop(concFrames.size / 2) + lockoutWindow).distinctBy { it.frameIndex }
+                .ifEmpty { lockoutWindow }
+            val tiltsCm = upperPressWindow.mapNotNull { f ->
+                Geometry.frontPressBarTiltCm(f, scalePxPerCm, thresholds)
+            }
+            if (tiltsCm.isEmpty()) {
+                notEval += NotEvaluatedReason("OP-8", "occlusion")
+            } else {
+                val peakSignedTiltCm = rollingSignedMedian3Peak(tiltsCm)
+                if (abs(peakSignedTiltCm) > thresholds.op8FrontBarTiltMaxCm) {
+                    faults += DetectedFault(
+                        faultId = "OP-8",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.LOCKOUT,
+                        startFrameIndex = upperPressWindow.first().frameIndex,
+                        endFrameIndex = upperPressWindow.last().frameIndex,
+                        startTimestampMs = upperPressWindow.first().timestampMs,
+                        endTimestampMs = upperPressWindow.last().timestampMs,
+                        measuredValue = peakSignedTiltCm,
+                        thresholdUsed = thresholds.op8FrontBarTiltMaxCm
+                    )
+                }
+            }
+            return
+        }
+
         val (setupFaults, setupNotEval) = evaluateOverheadPressSetup(
             rep.setupFrames.ifEmpty { rep.frames.take(3) },
             nearSide,
             scalePxPerCm,
-            thresholds
+            thresholds,
+            cameraViewAngle
         )
         faults += setupFaults
         notEval += setupNotEval
 
-        val ts = rep.phaseTimestamps
-        val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }.ifEmpty { rep.frames }
-
-        // OP-1: Excessive layback (trunk inclination behind vertical > 15 deg)
+        // OP-1: Excessive layback (trunk inclination behind vertical > 15 deg, or BASE-2 calibrated ceiling)
+        val effectiveMaxLaybackDeg = if (baseline != null && baseline.liftType == LiftType.OVERHEAD_PRESS) {
+            val baseRackInclinationDeg = (90.0 - baseline.startBackAngleDeg).coerceIn(0.0, 12.0)
+            (baseRackInclinationDeg + thresholds.opBaselineLaybackDeltaDeg).coerceIn(9.5, 22.0)
+        } else {
+            thresholds.op1MaxLaybackDeg
+        }
         val laybacks = concFrames.mapNotNull { f ->
             Geometry.trunkInclination(f, nearSide, thresholds)?.degrees?.let { -it }
         }
         if (laybacks.isEmpty()) {
             notEval += NotEvaluatedReason("OP-1", "occlusion")
         } else {
-            val maxLayback = laybacks.max()
-            if (maxLayback > thresholds.op1MaxLaybackDeg) {
+            val peakLayback = rollingMedian3Peak(laybacks)
+            if (peakLayback > effectiveMaxLaybackDeg) {
                 faults += DetectedFault(
                     faultId = "OP-1",
                     severity = 3,
@@ -1059,15 +1503,33 @@ object RulesEngine {
                     endFrameIndex = concFrames.last().frameIndex,
                     startTimestampMs = concFrames.first().timestampMs,
                     endTimestampMs = concFrames.last().timestampMs,
-                    measuredValue = maxLayback,
-                    thresholdUsed = thresholds.op1MaxLaybackDeg
+                    measuredValue = peakLayback,
+                    thresholdUsed = effectiveMaxLaybackDeg
                 )
             }
         }
 
-        // OP-2: Bar drifts forward / around the face (> 8 cm forward in mid-range)
-        val midRangeFrames = concFrames.subList(concFrames.size / 4, maxOf(1, (concFrames.size * 3) / 4))
-            .ifEmpty { concFrames }
+        // OP-2: Bar drifts forward / loops around the face (> 8 cm forward in head-passage vertical band)
+        val farSide = nearSide.opposite()
+        val headPassageFrames = concFrames.filter { f ->
+            val bar = Geometry.barProxy(f, nearSide, thresholds) ?: return@filter false
+            val shoulder = Geometry.effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
+                ?: return@filter false
+            val barAboveShoulderCm = (shoulder.pointPx.y - bar.pointPx.y) / scalePxPerCm
+            val nose = f.imageLandmark(LandmarkIndex.NOSE)
+            val belowCrownCap = if (nose.visibility >= thresholds.minLandmarkVisibility) {
+                val barAboveNoseCm = (nose.toPixelY(f.frameHeightPx) - bar.pointPx.y) / scalePxPerCm
+                barAboveNoseCm <= 18.0
+            } else {
+                barAboveShoulderCm <= 32.0
+            }
+            barAboveShoulderCm >= 6.0 && belowCrownCap
+        }
+        val midRangeFrames = if (headPassageFrames.size >= 3) {
+            headPassageFrames
+        } else {
+            concFrames.subList(concFrames.size / 4, maxOf(1, (concFrames.size * 3) / 4)).ifEmpty { concFrames }
+        }
         val midOffsets = midRangeFrames.mapNotNull { f ->
             Geometry.barToMidfootOffsetCm(f, nearSide, scalePxPerCm, profileHeightCm, thresholds)
                 ?: Geometry.shoulderToBarOffsetCm(f, nearSide, scalePxPerCm, thresholds)?.let { -it }
@@ -1075,8 +1537,8 @@ object RulesEngine {
         if (midOffsets.isEmpty()) {
             notEval += NotEvaluatedReason("OP-2", "occlusion")
         } else {
-            val maxForward = midOffsets.max()
-            if (maxForward > thresholds.op2MaxBarForwardMidRangeCm) {
+            val peakForward = rollingMedian3Peak(midOffsets)
+            if (peakForward > thresholds.op2MaxBarForwardMidRangeCm) {
                 faults += DetectedFault(
                     faultId = "OP-2",
                     severity = 2,
@@ -1086,15 +1548,13 @@ object RulesEngine {
                     endFrameIndex = midRangeFrames.last().frameIndex,
                     startTimestampMs = midRangeFrames.first().timestampMs,
                     endTimestampMs = midRangeFrames.last().timestampMs,
-                    measuredValue = maxForward,
+                    measuredValue = peakForward,
                     thresholdUsed = thresholds.op2MaxBarForwardMidRangeCm
                 )
             }
         }
 
         // OP-3: Lockout not stacked (horizontal distance bar <-> shoulder > 5 cm or elbow < 165 deg)
-        val lockoutWindow = rep.frames.filter { it.timestampMs in ts.lockoutMs..ts.eccentricStartMs }
-            .ifEmpty { concFrames.takeLast(4) }
         val lockoutOffsets = lockoutWindow.mapNotNull { f ->
             Geometry.shoulderToBarOffsetCm(f, nearSide, scalePxPerCm, thresholds)?.let { abs(it) }
         }
@@ -1124,31 +1584,56 @@ object RulesEngine {
             }
         }
 
-        // OP-5: Knee dip (knee angle decrease before bar leaves rack > 10 deg)
-        val prePressFrames = (rep.setupFrames + concFrames.take(4)).ifEmpty { rep.frames.take(5) }
-        val kneeAngles = prePressFrames.mapNotNull { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }
-        if (kneeAngles.isEmpty()) {
-            notEval += NotEvaluatedReason("OP-5", "occlusion")
-        } else {
-            val maxKnee = kneeAngles.max()
-            val minKnee = kneeAngles.min()
-            val dipDeg = maxKnee - minKnee
-            if (dipDeg > thresholds.op5MaxKneeDipDeg) {
-                faults += DetectedFault(
-                    faultId = "OP-5",
-                    severity = 1,
-                    confidence = 0.85,
-                    phase = RepPhase.CONCENTRIC,
-                    startFrameIndex = prePressFrames.first().frameIndex,
-                    endFrameIndex = prePressFrames.last().frameIndex,
-                    startTimestampMs = prePressFrames.first().timestampMs,
-                    endTimestampMs = prePressFrames.last().timestampMs,
-                    measuredValue = dipDeg,
-                    thresholdUsed = thresholds.op5MaxKneeDipDeg
-                )
+        // OP-5: Knee dip (knee angle decrease before bar leaves rack > 10 deg) — exempted on Push Press!
+        if (variant != LiftVariant.PUSH_PRESS) {
+            val prePressFrames = (rep.setupFrames + concFrames.take(4)).ifEmpty { rep.frames.take(5) }
+            val kneeAngles = prePressFrames.mapNotNull { Geometry.kneeAngle(it, nearSide, thresholds)?.degrees }
+            if (kneeAngles.isEmpty()) {
+                notEval += NotEvaluatedReason("OP-5", "occlusion")
+            } else {
+                val maxKnee = kneeAngles.max()
+                val minKnee = kneeAngles.min()
+                val dipDeg = maxKnee - minKnee
+                if (dipDeg > thresholds.op5MaxKneeDipDeg) {
+                    faults += DetectedFault(
+                        faultId = "OP-5",
+                        severity = 1,
+                        confidence = 0.85,
+                        phase = RepPhase.CONCENTRIC,
+                        startFrameIndex = prePressFrames.first().frameIndex,
+                        endFrameIndex = prePressFrames.last().frameIndex,
+                        startTimestampMs = prePressFrames.first().timestampMs,
+                        endTimestampMs = prePressFrames.last().timestampMs,
+                        measuredValue = dipDeg,
+                        thresholdUsed = thresholds.op5MaxKneeDipDeg
+                    )
+                }
             }
         }
     }
+
+    private fun rollingMedian3Peak(values: List<Double>): Double {
+        if (values.size < 3) return values.max()
+        var best = Double.NEGATIVE_INFINITY
+        for (i in 1 until values.lastIndex) {
+            val m = medianOf3(values[i - 1], values[i], values[i + 1])
+            if (m > best) best = m
+        }
+        return best
+    }
+
+    private fun rollingSignedMedian3Peak(values: List<Double>): Double {
+        if (values.size < 3) return values.maxBy { abs(it) }
+        var best = 0.0
+        for (i in 1 until values.lastIndex) {
+            val m = medianOf3(values[i - 1], values[i], values[i + 1])
+            if (abs(m) > abs(best)) best = m
+        }
+        return best
+    }
+
+    private fun medianOf3(a: Double, b: Double, c: Double): Double =
+        maxOf(minOf(a, b), minOf(maxOf(a, b), c))
 
     private fun median(values: List<Double>): Double {
         val sorted = values.sorted()

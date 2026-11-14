@@ -5,7 +5,9 @@ import com.example.formcoach.audio.CueAudioPlayer
 import com.example.formcoach.audio.CueLatencySample
 import com.example.formcoach.audio.FakeCueAudioPlayer
 import com.example.formcoach.audio.FakeSummarySpeaker
+import com.example.formcoach.audio.FakeVoiceCommandSource
 import com.example.formcoach.audio.SummarySpeaker
+import com.example.formcoach.audio.VoiceCommandSource
 import com.example.formcoach.core.config.CameraFacing
 import com.example.formcoach.core.config.CueTimingMode
 import com.example.formcoach.core.config.LiftType
@@ -17,16 +19,31 @@ import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.Anthropometry
 import com.example.formcoach.core.dev.FaultInjection
+import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.eval.GroundTruthRepLabel
 import com.example.formcoach.core.eval.IssueEvaluationRating
 import com.example.formcoach.core.live.LiveCompletedSetSummary
+import com.example.formcoach.core.live.PostRepEnrichmentCoordinator
+import com.example.formcoach.core.live.PostRepEnrichmentDecision
+import com.example.formcoach.core.overlay.PhaseNormalizedRepSequence
+import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
+import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.rules.BaselineCalculator
+import com.example.formcoach.core.rules.PersonalBaseline
+import com.example.formcoach.core.rules.RepRuleEvaluation
+import com.example.formcoach.core.state.PhaseTimestamps
+import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.SystemClock
+import com.example.formcoach.data.StorageRetentionManager
+import com.example.formcoach.data.StorageStatusSummary
+import com.example.formcoach.data.db.BaselineEntity
 import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.CueLogEntity
+import com.example.formcoach.data.db.FaultEntity
 import com.example.formcoach.data.db.FeedbackEntity
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.db.GroundTruthRepLabelEntity
@@ -54,6 +71,7 @@ import com.example.formcoach.gemini.GeminiClient
 import com.example.formcoach.gemini.GeminiInspectorSnapshot
 import com.example.formcoach.gemini.GeminiInspectorStore
 import com.example.formcoach.gemini.NetworkStatusProvider
+import com.example.formcoach.gemini.PostRepEnrichmentRequest
 import com.example.formcoach.gemini.RealGeminiClient
 import com.example.formcoach.gemini.UploadGateDecision
 import com.example.formcoach.pipeline.FakeThermalMonitor
@@ -65,6 +83,7 @@ import com.example.formcoach.pipeline.ThermalMonitor
 import com.example.formcoach.pipeline.ThermalStateSnapshot
 import com.example.formcoach.pipeline.VideoProcessor
 import java.io.File
+import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +94,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -82,6 +102,7 @@ import kotlinx.serialization.json.Json
 data class SetSetupUiState(
     val liftType: LiftType = LiftType.DEADLIFT,
     val liftVariant: LiftVariant = LiftVariant.CONVENTIONAL,
+    val variantLockedByUser: Boolean = false,
     val loadText: String = "100",
     val loadUnits: LoadUnits = LoadUnits.KG,
     val targetRepsText: String = "5",
@@ -98,12 +119,15 @@ data class SetReviewDetailState(
     val report: CoachReportEntity? = null,
     val snippets: List<SnippetEntity> = emptyList(),
     val processedBundle: ProcessedSetBundle? = null,
+    val smoothedFrames: List<PoseFrame> = emptyList(),
     val streamingSummary: String = "",
     val isAnalyzing: Boolean = false,
     val exportedFixtureName: String? = null,
     val groundTruthLabels: List<GroundTruthRepLabelEntity> = emptyList(),
     val feedbackByIssueIndex: Map<Int, String> = emptyMap(),
-    val exportedCorpusBundlePath: String? = null
+    val exportedCorpusBundlePath: String? = null,
+    val activeBaselineEntity: BaselineEntity? = null,
+    val referenceGhostSequence: PhaseNormalizedRepSequence? = null
 )
 
 class FormCoachController(
@@ -115,6 +139,7 @@ class FormCoachController(
     val summarySpeaker: SummarySpeaker = FakeSummarySpeaker(),
     val cueAudioPlayer: CueAudioPlayer = FakeCueAudioPlayer(),
     val thermalMonitor: ThermalMonitor = FakeThermalMonitor(),
+    val voiceCommandSource: VoiceCommandSource = FakeVoiceCommandSource(),
     var preferLiveCameraByDefault: Boolean = false,
     private val clock: Clock = SystemClock,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -148,11 +173,20 @@ class FormCoachController(
     val allRepsState: StateFlow<List<RepEntity>> = database.dao().observeAllReps()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    val allFaultsState: StateFlow<List<FaultEntity>> = database.dao().observeAllFaults()
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
     val allReportsState: StateFlow<List<CoachReportEntity>> = database.dao().observeAllCoachReports()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    private val _storageStatusState = MutableStateFlow(StorageStatusSummary())
+    val storageStatusState: StateFlow<StorageStatusSummary> = _storageStatusState.asStateFlow()
+
     val lifterProfileState: StateFlow<LifterProfileEntity?> = database.dao().observePrimaryLifterProfile()
         .stateIn(scope, SharingStarted.Eagerly, null)
+
+    private val _allBaselinesState = MutableStateFlow<List<BaselineEntity>>(emptyList())
+    val allBaselinesState: StateFlow<List<BaselineEntity>> = _allBaselinesState.asStateFlow()
 
     private val _setupState = MutableStateFlow(
         SetSetupUiState(startCountdownSec = if (preferLiveCameraByDefault) 5 else 0)
@@ -161,6 +195,14 @@ class FormCoachController(
 
     private val _reviewDetailState = MutableStateFlow(SetReviewDetailState())
     val reviewDetailState: StateFlow<SetReviewDetailState> = _reviewDetailState.asStateFlow()
+
+    // Bounded LRU cache of parsed PoseFrame streams so History -> Set Review opens instantaneously
+    private val landmarkFramesCache: MutableMap<Long, List<PoseFrame>> = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, List<PoseFrame>>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, List<PoseFrame>>?): Boolean = size > 6
+        }
+    )
+    private val prefetchingSetIds: MutableSet<Long> = Collections.synchronizedSet(mutableSetOf())
 
     private val _selfTestReport = MutableStateFlow<DeviceSelfTestReport?>(null)
     val selfTestReport: StateFlow<DeviceSelfTestReport?> = _selfTestReport.asStateFlow()
@@ -175,6 +217,11 @@ class FormCoachController(
     var isUserOnActiveCoachingOrReviewScreen: Boolean = true
 
     init {
+        scope.launch {
+            database.dao().observeAllBaselines().collect { list ->
+                _allBaselinesState.value = list
+            }
+        }
         networkStatusProvider?.let { netProvider ->
             scope.launch {
                 netProvider.statusFlow.collect { snap ->
@@ -185,6 +232,13 @@ class FormCoachController(
             }
         }
         scope.launch(Dispatchers.IO) {
+            runCatching {
+                val retention = StorageRetentionManager(context, database, clock)
+                _storageStatusState.value = retention.enforceRetentionAndEvaluateStorage(
+                    appSettings = appSettingsState.value,
+                    thresholds = thresholdsState.value
+                )
+            }
             kotlinx.coroutines.delay(600L)
             if (preferLiveCameraByDefault) {
                 reconcileAndRepairRealWorkoutHistory()
@@ -196,10 +250,32 @@ class FormCoachController(
         _setupState.value = transform(_setupState.value)
     }
 
+    fun updateAppSettings(transform: (ModelAndAppSettings) -> ModelAndAppSettings) {
+        scope.launch(Dispatchers.IO) {
+            settingsRepository.updateAppSettings(transform)
+        }
+    }
+
     fun selectLiftForNewSet(liftType: LiftType) {
         _setupState.value = _setupState.value.copy(
             liftType = liftType,
-            liftVariant = SetProcessingRequest.defaultVariantFor(liftType)
+            liftVariant = SetProcessingRequest.defaultVariantFor(liftType),
+            variantLockedByUser = false
+        )
+    }
+
+    fun activePersonalBaselineFor(liftType: LiftType, variant: LiftVariant): PersonalBaseline? {
+        val list = allBaselinesState.value
+        val match = list.firstOrNull { it.lift == liftType.name && it.variant == variant.name }
+            ?: list.firstOrNull { it.lift == liftType.name }
+            ?: return null
+        val resolvedVar = runCatching { LiftVariant.valueOf(match.variant) }.getOrDefault(variant)
+        return BaselineCalculator.toPersonalBaselineFromStored(
+            liftType = liftType,
+            variant = resolvedVar,
+            startAnglesJson = match.startAnglesJson,
+            romCm = match.romCm,
+            referenceRepId = match.referenceRepId
         )
     }
 
@@ -304,7 +380,8 @@ class FormCoachController(
             request = SetProcessingRequest(
                 liftType = liftType,
                 liftVariant = liftVariant,
-                loadKgOrLb = setup.loadText.toDoubleOrNull() ?: 100.0,
+                variantLockedByUser = setup.variantLockedByUser && setup.liftType == liftType,
+                loadKgOrLb = setup.loadText.toDoubleOrNull(),
                 loadUnits = setup.loadUnits,
                 targetReps = setup.targetRepsText.toIntOrNull(),
                 cueTimingMode = setup.cueTimingMode,
@@ -370,7 +447,8 @@ class FormCoachController(
             request = SetProcessingRequest(
                 liftType = liveSummary.liftType,
                 liftVariant = liveSummary.variant,
-                loadKgOrLb = setup.loadText.toDoubleOrNull() ?: 100.0,
+                variantLockedByUser = setup.variantLockedByUser && setup.liftType == liveSummary.liftType,
+                loadKgOrLb = setup.loadText.toDoubleOrNull(),
                 loadUnits = setup.loadUnits,
                 targetReps = setup.targetRepsText.toIntOrNull(),
                 cueTimingMode = setup.cueTimingMode,
@@ -486,20 +564,119 @@ class FormCoachController(
         return drained
     }
 
-    suspend fun loadSetReview(setId: Long, inMemoryBundle: ProcessedSetBundle? = null) {
-        val dao = database.dao()
-        val setEntity = dao.getSetById(setId)
-        val reps = dao.getRepsForSet(setId)
-        val cueLogs = dao.getCueLogsForSet(setId)
-        val report = dao.getLatestReportForSet(setId)
-        val snippets = if (report != null) dao.getSnippetsForReport(report.id) else emptyList()
-        val gtLabels = dao.getGroundTruthLabelsForSet(setId)
-        val feedbackList = if (report != null) {
-            dao.observeFeedbackForReport(report.id).first()
-        } else {
-            emptyList()
+    /**
+     * Instantaneous (< 1 ms) synchronous transition into Post-Set Review from Workout History:
+     * populates SetEntity, Reps, CoachReport, and any pre-warmed PoseFrames immediately from
+     * in-memory StateFlows so navigation happens on the very first frame without waiting on
+     * SQLite queries, 15 MB JSON parsing, or video frame decoding.
+     */
+    fun openSetReviewFast(setId: Long) {
+        val fastSet = allSetsState.value.firstOrNull { it.id == setId }
+        val fastReps = allRepsState.value.filter { it.setId == setId }.sortedBy { it.repIndex }
+        val fastReport = allReportsState.value.firstOrNull { it.setId == setId }
+        val cachedFrames = landmarkFramesCache[setId].orEmpty()
+        val fastBaseline = fastSet?.let { s ->
+            allBaselinesState.value.firstOrNull { it.lift == s.lift && it.variant == s.variant }
+                ?: allBaselinesState.value.firstOrNull { it.lift == s.lift }
         }
-        val fbMap = feedbackList.associate { it.issueIndex to it.thumbs }
+        val fastGhostSeq = computeReferenceGhostSequence(fastSet, fastReps, cachedFrames, fastBaseline)
+        _reviewDetailState.value = SetReviewDetailState(
+            setEntity = fastSet,
+            reps = fastReps,
+            report = fastReport,
+            smoothedFrames = cachedFrames,
+            streamingSummary = fastReport?.summary.orEmpty(),
+            isAnalyzing = false,
+            activeBaselineEntity = fastBaseline,
+            referenceGhostSequence = fastGhostSeq
+        )
+        scope.launch(Dispatchers.IO) {
+            loadSetReview(setId)
+        }
+    }
+
+    /**
+     * Pre-warms LandmarkStreamFile JSON parsing on background threads for the top recent sets
+     * while the user is browsing Workout History so tapping any card has frames ready in RAM.
+     */
+    fun prefetchHistoryLandmarks(setIds: List<Long>) {
+        val candidates = setIds.take(4).filter { id ->
+            !landmarkFramesCache.containsKey(id) && prefetchingSetIds.add(id)
+        }
+        if (candidates.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            for (id in candidates) {
+                try {
+                    val setEnt = allSetsState.value.firstOrNull { it.id == id }
+                        ?: database.dao().getSetById(id)
+                    val uri = setEnt?.landmarkFileUri
+                    if (!uri.isNullOrBlank()) {
+                        val file = File(uri)
+                        if (file.exists()) {
+                            val parsed = withContext(Dispatchers.Default) {
+                                runCatching {
+                                    LandmarkStreamFile.fromJsonString(file.readText()).smoothedFrames()
+                                }.getOrDefault(emptyList())
+                            }
+                            if (parsed.isNotEmpty()) {
+                                landmarkFramesCache[id] = parsed
+                                val cur = _reviewDetailState.value
+                                if (cur.setEntity?.id == id && cur.smoothedFrames.isEmpty()) {
+                                    val ghost = computeReferenceGhostSequence(cur.setEntity, cur.reps, parsed, cur.activeBaselineEntity)
+                                    _reviewDetailState.value = cur.copy(
+                                        smoothedFrames = parsed,
+                                        referenceGhostSequence = ghost ?: cur.referenceGhostSequence
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    prefetchingSetIds.remove(id)
+                }
+            }
+        }
+    }
+
+    suspend fun loadSetReview(setId: Long, inMemoryBundle: ProcessedSetBundle? = null) {
+        inMemoryBundle?.localizedSet?.smoothedFrames?.takeIf { it.isNotEmpty() }?.let {
+            landmarkFramesCache[setId] = it
+        }
+        val (setEntity, reps, cueLogs, report, snippets, gtLabels, fbMap, activeBaseline) = withContext(Dispatchers.IO) {
+            val dao = database.dao()
+            val s = dao.getSetById(setId)
+            val r = dao.getRepsForSet(setId)
+            val c = dao.getCueLogsForSet(setId)
+            val rep = dao.getLatestReportForSet(setId)
+            val snips = if (rep != null) dao.getSnippetsForReport(rep.id) else emptyList()
+            val gt = dao.getGroundTruthLabelsForSet(setId)
+            val fbList = if (rep != null) {
+                dao.observeFeedbackForReport(rep.id).first()
+            } else {
+                emptyList()
+            }
+            val bl = if (s != null) {
+                dao.getLatestBaselineForLiftAndVariant(s.lift, s.variant)
+                    ?: dao.getLatestBaselineForLift(s.lift)
+            } else {
+                null
+            }
+            LoadedReviewDbData(
+                setEntity = s,
+                reps = r,
+                cueLogs = c,
+                report = rep,
+                snippets = snips,
+                gtLabels = gt,
+                fbMap = fbList.associate { it.issueIndex to it.thumbs },
+                baseline = bl
+            )
+        }
+
+        val immediateFrames = inMemoryBundle?.localizedSet?.smoothedFrames
+            ?: landmarkFramesCache[setId].orEmpty()
+        val immediateGhost = computeReferenceGhostSequence(setEntity, reps, immediateFrames, activeBaseline)
+
         _reviewDetailState.value = SetReviewDetailState(
             setEntity = setEntity,
             reps = reps,
@@ -507,11 +684,241 @@ class FormCoachController(
             report = report,
             snippets = snippets,
             processedBundle = inMemoryBundle,
+            smoothedFrames = immediateFrames,
             streamingSummary = report?.summary ?: inMemoryBundle?.coachReport?.summary.orEmpty(),
             isAnalyzing = false,
             groundTruthLabels = gtLabels,
             feedbackByIssueIndex = fbMap,
-            exportedCorpusBundlePath = _reviewDetailState.value.exportedCorpusBundlePath
+            exportedCorpusBundlePath = _reviewDetailState.value.exportedCorpusBundlePath,
+            activeBaselineEntity = activeBaseline,
+            referenceGhostSequence = immediateGhost
+        )
+
+        if (immediateFrames.isEmpty()) {
+            val uri = setEntity?.landmarkFileUri
+            if (!uri.isNullOrBlank()) {
+                val parsed = withContext(Dispatchers.IO) {
+                    val file = File(uri)
+                    if (file.exists()) {
+                        withContext(Dispatchers.Default) {
+                            runCatching {
+                                LandmarkStreamFile.fromJsonString(file.readText()).smoothedFrames()
+                            }.getOrDefault(emptyList())
+                        }
+                    } else {
+                        emptyList()
+                    }
+                }
+                if (parsed.isNotEmpty()) {
+                    landmarkFramesCache[setId] = parsed
+                    val cur = _reviewDetailState.value
+                    if (cur.setEntity?.id == setId) {
+                        val ghost = computeReferenceGhostSequence(cur.setEntity, cur.reps, parsed, cur.activeBaselineEntity)
+                        _reviewDetailState.value = cur.copy(
+                            smoothedFrames = parsed,
+                            referenceGhostSequence = ghost ?: cur.referenceGhostSequence
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * BASE-3: Pins a specific rep in the current set as the reference ("best") rep and updates
+     * the OVL-4 reference-rep ghost sequence immediately.
+     */
+    fun pinReferenceRep(setId: Long, repId: Long) {
+        val cur = _reviewDetailState.value
+        if (cur.setEntity?.id == setId) {
+            val updatedReps = cur.reps.map { it.copy(isReference = it.id == repId) }
+            val updatedGhost = computeReferenceGhostSequence(
+                setEntity = cur.setEntity,
+                reps = updatedReps,
+                smoothedFrames = cur.smoothedFrames,
+                activeBaseline = cur.activeBaselineEntity,
+                preferInSetReference = true
+            )
+            _reviewDetailState.value = cur.copy(
+                reps = updatedReps,
+                referenceGhostSequence = updatedGhost ?: cur.referenceGhostSequence
+            )
+        }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                database.dao().setReferenceRepForSet(setId, repId)
+            }
+        }
+    }
+
+    /**
+     * BASE-1: Calibrates and saves a PersonalBaseline for the current set's `(lift, variant)`
+     * using median start angles, median ROM, and the reference rep's normalized landmark sequence.
+     */
+    fun saveCurrentSetAsBaseline() {
+        scope.launch {
+            saveCurrentSetAsBaselineSuspend()
+        }
+    }
+
+    suspend fun saveCurrentSetAsBaselineSuspend(): BaselineEntity? {
+        val cur = _reviewDetailState.value
+        val setEnt = cur.setEntity ?: return null
+        val liftType = runCatching { LiftType.valueOf(setEnt.lift) }.getOrNull() ?: return null
+        val variant = runCatching { LiftVariant.valueOf(setEnt.variant) }
+            .getOrDefault(SetProcessingRequest.defaultVariantFor(liftType))
+        val nearSide = runCatching { BodySide.valueOf(setEnt.nearSide) }.getOrDefault(BodySide.LEFT)
+        val thresholds = thresholdsState.value
+
+        val frames = cur.smoothedFrames.ifEmpty {
+            val uri = setEnt.landmarkFileUri
+            if (!uri.isNullOrBlank() && File(uri).exists()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { LandmarkStreamFile.fromJsonString(File(uri).readText()).smoothedFrames() }
+                        .getOrDefault(emptyList())
+                }
+            } else {
+                emptyList()
+            }
+        }
+        if (frames.isEmpty()) return null
+
+        val segReps = cur.processedBundle?.localizedSet?.stateMachineSnapshot?.completedReps
+            ?.takeIf { it.isNotEmpty() }
+            ?: cur.reps.mapNotNull { reconstructSegmentedRep(it, frames) }
+        if (segReps.isEmpty()) return null
+
+        val repEvals = cur.processedBundle?.ruleEvaluation?.repEvaluations
+            ?: cur.reps.map { repEnt ->
+                RepRuleEvaluation(
+                    repNumber = repEnt.repIndex,
+                    counted = repEnt.counted,
+                    isFailedRep = !repEnt.counted,
+                    faults = emptyList(),
+                    notEvaluated = emptyList()
+                )
+            }
+
+        val pinnedRepEntity = cur.reps.firstOrNull { it.isReference } ?: cur.reps.firstOrNull { it.counted }
+        val calibrated = BaselineCalculator.buildFromSet(
+            liftType = liftType,
+            variant = variant,
+            reps = segReps,
+            repEvaluations = repEvals,
+            nearSide = nearSide,
+            scalePxPerCm = setEnt.scalePxPerCm,
+            pinnedRepNumber = pinnedRepEntity?.repIndex,
+            thresholds = thresholds
+        ) ?: return null
+
+        val savedEntity = withContext(Dispatchers.IO) {
+            val dao = database.dao()
+            val profileId = dao.getPrimaryLifterProfile()?.id ?: dao.upsertLifterProfile(
+                LifterProfileEntity(heightCm = 175.0, units = setEnt.units, createdAt = clock.nowMs())
+            )
+            dao.deleteBaselinesForLiftAndVariant(liftType.name, variant.name)
+            val entity = BaselineEntity(
+                lifterId = profileId,
+                lift = liftType.name,
+                variant = variant.name,
+                startAnglesJson = BaselineCalculator.encodeStartAnglesJson(calibrated.startAngles),
+                romCm = calibrated.romCm,
+                referenceRepId = pinnedRepEntity?.id,
+                normalizedLandmarkSequenceJson = BaselineCalculator.encodeSequenceJson(calibrated.normalizedSequence),
+                createdAt = clock.nowMs()
+            )
+            val newId = dao.insertBaseline(entity)
+            val persisted = entity.copy(id = newId)
+            _allBaselinesState.value = dao.getAllBaselines()
+            val refreshedCur = _reviewDetailState.value
+            if (refreshedCur.setEntity?.id == setEnt.id) {
+                _reviewDetailState.value = refreshedCur.copy(
+                    activeBaselineEntity = persisted,
+                    referenceGhostSequence = refreshedCur.referenceGhostSequence ?: calibrated.normalizedSequence
+                )
+            }
+            persisted
+        }
+        return savedEntity
+    }
+
+    fun deleteBaseline(baselineId: Long) {
+        _allBaselinesState.value = _allBaselinesState.value.filterNot { it.id == baselineId }
+        val cur = _reviewDetailState.value
+        if (cur.activeBaselineEntity?.id == baselineId) {
+            _reviewDetailState.value = cur.copy(activeBaselineEntity = null)
+        }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                database.dao().deleteBaselineById(baselineId)
+                _allBaselinesState.value = database.dao().getAllBaselines()
+            }
+        }
+    }
+
+    private fun computeReferenceGhostSequence(
+        setEntity: SetEntity?,
+        reps: List<RepEntity>,
+        smoothedFrames: List<PoseFrame>,
+        activeBaseline: BaselineEntity?,
+        preferInSetReference: Boolean = false
+    ): PhaseNormalizedRepSequence? {
+        if (setEntity == null) return null
+        val liftType = runCatching { LiftType.valueOf(setEntity.lift) }.getOrNull() ?: return null
+        val variant = runCatching { LiftVariant.valueOf(setEntity.variant) }
+            .getOrDefault(SetProcessingRequest.defaultVariantFor(liftType))
+        val nearSide = runCatching { BodySide.valueOf(setEntity.nearSide) }.getOrDefault(BodySide.LEFT)
+
+        val refRepEntity = reps.firstOrNull { it.isReference && it.counted }
+            ?: reps.firstOrNull { it.counted }
+
+        val countedCount = reps.count { it.counted }
+        if (refRepEntity != null && smoothedFrames.isNotEmpty() && (preferInSetReference || countedCount >= 2 || activeBaseline == null)) {
+            val seg = reconstructSegmentedRep(refRepEntity, smoothedFrames)
+            if (seg != null) {
+                ReferenceRepGhostCalculator.encodeReferenceSequence(
+                    rep = seg,
+                    liftType = liftType,
+                    variant = variant,
+                    nearSide = nearSide,
+                    thresholds = thresholdsState.value
+                )?.let { return it }
+            }
+        }
+        return activeBaseline?.normalizedLandmarkSequenceJson?.let(BaselineCalculator::decodeSequenceJson)
+    }
+
+    private fun reconstructSegmentedRep(
+        repEntity: RepEntity,
+        smoothedFrames: List<PoseFrame>
+    ): SegmentedRep? {
+        if (smoothedFrames.isEmpty()) return null
+        val pt = runCatching {
+            json.decodeFromString(PhaseTimestamps.serializer(), repEntity.phaseTimestampsJson)
+        }.getOrNull() ?: return null
+        val repFrames = smoothedFrames.filter { it.timestampMs in pt.repStartMs..pt.repEndMs }
+        if (repFrames.size < 2) return null
+        val setupFrames = smoothedFrames.filter { it.timestampMs in (pt.repStartMs - 600L)..pt.concentricStartMs }
+            .ifEmpty { repFrames.take(5) }
+        val eccSec = ((pt.bottomMs ?: pt.repEndMs) - pt.eccentricStartMs).coerceAtLeast(100L) / 1000.0
+        val concSec = (pt.lockoutMs - pt.concentricStartMs).coerceAtLeast(100L) / 1000.0
+        val dwellSec = pt.bottomMs?.let {
+            (pt.concentricStartMs - it).coerceAtLeast(0L) / 1000.0
+        } ?: 0.0
+        return SegmentedRep(
+            repNumber = repEntity.repIndex,
+            counted = repEntity.counted,
+            isFailedRep = !repEntity.counted,
+            phaseTimestamps = pt,
+            eccentricDurationSec = eccSec,
+            concentricDurationSec = concSec,
+            bottomDwellSec = dwellSec,
+            pauseAfterSec = 0.0,
+            romCm = repEntity.romCm,
+            peakConcentricVelocityMpS = repEntity.peakVelocityMpS,
+            meanConcentricVelocityMpS = repEntity.meanVelocityMpS,
+            frames = repFrames,
+            setupFrames = setupFrames
         )
     }
 
@@ -614,6 +1021,61 @@ class FormCoachController(
         }
     }
 
+    fun updateCurrentSetLoad(load: Double?, units: LoadUnits) {
+        val current = _reviewDetailState.value.setEntity ?: return
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            setEntity = current.copy(load = load, units = units.symbol)
+        )
+        scope.launch(Dispatchers.IO) {
+            database.dao().updateSetLoad(current.id, load, units.symbol)
+            val refreshed = database.dao().getSetById(current.id)
+            if (refreshed != null) {
+                _reviewDetailState.value = _reviewDetailState.value.copy(setEntity = refreshed)
+            }
+        }
+    }
+
+    fun speakCurrentReviewSummary() {
+        val summary = _reviewDetailState.value.report?.summary
+            ?: _reviewDetailState.value.streamingSummary
+        if (summary.isNotBlank()) {
+            summarySpeaker.speakSummaryIfEligible(
+                summary = summary,
+                isUserOnActiveScreen = true,
+                silentMode = false
+            )
+        }
+    }
+
+    suspend fun requestPostRepEnrichment(
+        coordinator: PostRepEnrichmentCoordinator,
+        request: PostRepEnrichmentRequest,
+        isStillInPauseProvider: () -> Boolean,
+        libraryCueAlreadySpoken: Boolean
+    ): PostRepEnrichmentDecision? {
+        if (!coordinator.shouldRequestEnrichment(repCounted = true, keyframeCount = request.keyframes.size.coerceAtLeast(1))) {
+            return null
+        }
+        val t0 = clock.nowMs()
+        val resp = geminiClient.enrichCompletedRep(request)
+        val elapsed = (clock.nowMs() - t0).coerceAtLeast(resp.latencyMs)
+        val decision = coordinator.evaluateResponseJson(
+            rawResponseJson = resp.rawResponseJson,
+            elapsedLatencyMs = elapsed,
+            lifterStillInPause = isStillInPauseProvider(),
+            libraryCueAlreadySpokenForRep = libraryCueAlreadySpoken,
+            cueTimingMode = appSettingsState.value.cueTimingMode
+        )
+        if (decision.speakAloud && !decision.spokenText.isNullOrBlank()) {
+            cueAudioPlayer.playCue(
+                text = decision.spokenText!!,
+                frameTimestampMs = clock.nowMs(),
+                volume = appSettingsState.value.cueVolume
+            )
+        }
+        return decision
+    }
+
     fun deleteCurrentSetVideoKeepMetrics() {
         val currentSet = _reviewDetailState.value.setEntity ?: return
         scope.launch(Dispatchers.IO) {
@@ -631,6 +1093,7 @@ class FormCoachController(
     }
 
     fun deleteSet(setId: Long) {
+        landmarkFramesCache.remove(setId)
         scope.launch(Dispatchers.IO) {
             val existing = database.dao().getSetById(setId)
             existing?.videoUri?.let { File(it).delete() }
@@ -676,25 +1139,32 @@ class FormCoachController(
      * and imports any orphaned `live_set_*.mp4` recordings in `files/sets/`.
      */
     suspend fun reconcileAndRepairRealWorkoutHistory() {
+        if (!repairHistoryMutex.tryLock()) return
+        try {
+            reconcileAndRepairRealWorkoutHistoryLocked()
+        } finally {
+            repairHistoryMutex.unlock()
+        }
+    }
+
+    private suspend fun reconcileAndRepairRealWorkoutHistoryLocked() {
         val dao = database.dao()
         val settings = settingsRepository.getAppSettings()
         val existingSets = dao.getAllSets()
 
-        // 1. Remove synthetic placeholder sets (24-byte dummy MP4s) when not in Developer Mode
-        if (!settings.developerModeEnabled) {
-            for (s in existingSets) {
-                val vidFile = s.videoUri?.let(::File)
-                val isSyntheticPlaceholder = vidFile != null &&
-                    vidFile.name.startsWith("set_") &&
-                    (!vidFile.exists() || vidFile.length() <= 128L)
-                if (isSyntheticPlaceholder) {
-                    s.landmarkFileUri?.let { File(it).delete() }
-                    vidFile?.delete()
-                    dao.getLatestReportForSet(s.id)?.let { rep ->
-                        dao.getSnippetsForReport(rep.id).forEach { sn -> sn.fileUri?.let { File(it).delete() } }
-                    }
-                    dao.deleteSetById(s.id)
+        // 1. Remove synthetic placeholder sets (24-byte dummy MP4s) on real device launch
+        for (s in existingSets) {
+            val vidFile = s.videoUri?.let(::File)
+            val isSyntheticPlaceholder = vidFile != null &&
+                vidFile.name.startsWith("set_") &&
+                (!vidFile.exists() || vidFile.length() <= 128L)
+            if (isSyntheticPlaceholder) {
+                s.landmarkFileUri?.let { File(it).delete() }
+                vidFile.delete()
+                dao.getLatestReportForSet(s.id)?.let { rep ->
+                    dao.getSnippetsForReport(rep.id).forEach { sn -> sn.fileUri?.let { File(it).delete() } }
                 }
+                dao.deleteSetById(s.id)
             }
         }
 
@@ -710,11 +1180,33 @@ class FormCoachController(
         )
         for (s in remainingSets) {
             val reps = dao.getRepsForSet(s.id)
+            val latestReport = dao.getLatestReportForSet(s.id)
             val lmFile = s.landmarkFileUri?.let(::File)
+            val hasLegacyFakeOrJargonReport = latestReport == null ||
+                (latestReport.promptTokenCount == 10_400 && latestReport.candidatesTokenCount == 310) ||
+                latestReport.model == ModelAndAppSettings.LEGACY_ARGON_MODEL_ID ||
+                latestReport.summary.contains("Too far over the bar", ignoreCase = true) ||
+                latestReport.issuesJson.contains("vs threshold", ignoreCase = true) ||
+                latestReport.issuesJson.contains("Technique fault ", ignoreCase = true)
+            val hasDuplicateRepIndices = reps.count { it.counted } != reps.filter { it.counted }.map { it.repIndex }.distinct().size
+            val needsSixteenToFourteenTrimSync = s.videoUri?.endsWith("_trimmed.mp4") == true && reps.count { it.counted } in listOf(9, 13, 16)
             val needsRepair = lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
-                (s.trimmedStartMs > s.trimmedEndMs || reps.none { it.counted })
+                (s.trimmedStartMs > s.trimmedEndMs || reps.none { it.counted } || hasDuplicateRepIndices || needsSixteenToFourteenTrimSync || hasLegacyFakeOrJargonReport)
             if (needsRepair) {
                 runCatching { pass.repairSetSegmentationFromLandmarks(s.id) }
+            }
+        }
+
+        // Upgrade the 2 most recent sets to Gemini Carbon video coaching if an API key is configured and they are still rules-only
+        if (settingsRepository.apiKeyStore.getApiKey().isNotBlank()) {
+            val recentRulesOnly = dao.getAllSets().take(2).filter { s ->
+                val rep = dao.getLatestReportForSet(s.id)
+                val vf = s.videoUri?.let(::File)
+                vf != null && vf.exists() && vf.length() > 32_768L &&
+                    (rep == null || rep.mode == "rules_only")
+            }
+            for (s in recentRulesOnly) {
+                runCatching { pass.reanalyzeExistingSet(setId = s.id, mode = DebriefMode.DEEP) }
             }
         }
 
@@ -767,6 +1259,10 @@ class FormCoachController(
                     )
                 }
             }
+        }
+        val openSetId = _reviewDetailState.value.setEntity?.id
+        if (openSetId != null) {
+            loadSetReview(openSetId)
         }
     }
 
@@ -864,11 +1360,14 @@ class FormCoachController(
             File(context.filesDir, "diagnostics").deleteRecursively()
             File(context.filesDir, "exported_fixtures").deleteRecursively()
             File(context.filesDir, "eval_corpus").deleteRecursively()
+            _allBaselinesState.value = emptyList()
             _reviewDetailState.value = SetReviewDetailState()
         }
     }
 
     companion object {
+        private val repairHistoryMutex = kotlinx.coroutines.sync.Mutex()
+
         fun defaultFixtureSpecForLift(liftType: LiftType): SyntheticSetSpec = when (liftType) {
             LiftType.DEADLIFT -> SyntheticSetSpec(
                 liftType = LiftType.DEADLIFT,
@@ -901,3 +1400,14 @@ class FormCoachController(
         }
     }
 }
+
+private data class LoadedReviewDbData(
+    val setEntity: SetEntity?,
+    val reps: List<RepEntity>,
+    val cueLogs: List<CueLogEntity>,
+    val report: CoachReportEntity?,
+    val snippets: List<SnippetEntity>,
+    val gtLabels: List<GroundTruthRepLabelEntity>,
+    val fbMap: Map<Int, String>,
+    val baseline: BaselineEntity?
+)

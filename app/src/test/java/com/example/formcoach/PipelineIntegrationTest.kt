@@ -15,8 +15,11 @@ import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.eval.EvaluationScorer
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.time.FakeClock
+import com.example.formcoach.data.db.BaselineEntity
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.db.GroundTruthRepLabelEntity
 import com.example.formcoach.data.settings.InMemoryApiKeyStore
@@ -431,4 +434,557 @@ class PipelineIntegrationTest {
 
         dsScope.cancel()
     }
+
+    @Test
+    fun `M3 Section 15_3 Squat single high rep flags SQ-1 strictly on that rep across 0s 15s 90s walkouts and persists BASE-3 reference rep`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val clock = FakeClock(1_770_000_000_000L)
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini, clock = clock)
+
+        val leadIns = listOf(0.0, 15.0, 90.0)
+        val bundles = leadIns.map { leadSec ->
+            val spec = SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = LiftVariant.HIGH_BAR,
+                repCount = 5,
+                fps = 30,
+                leadInSec = leadSec,
+                leadOutSec = 6.0,
+                includeUnrackWalkoutInLeadIn = leadSec >= 15.0,
+                includeTorsoCloseUpInLeadIn = leadSec >= 15.0,
+                injectedFaults = listOf(FaultInjection("SQ-1", 0.5, setOf(3)))
+            )
+            val rawVideo = File(tempDir, "squat_lead_${leadSec.toInt()}s.mp4")
+            VideoProcessor.writeSyntheticTestMp4IfNeeded(rawVideo)
+            val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+            pass.processRecordedSet(
+                SetProcessingRequest(
+                    liftType = LiftType.BACK_SQUAT,
+                    liftVariant = LiftVariant.HIGH_BAR,
+                    rawVideoFile = rawVideo,
+                    preRecordedFrames = frames,
+                    overrideScalePxPerCm = spec.scalePxPerCm,
+                    appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+                )
+            )
+        }
+
+        val base = bundles.first()
+        for ((idx, b) in bundles.withIndex()) {
+            assertEquals("Expected 5 squat reps for leadIn=${leadIns[idx]}s", 5, b.localizedSet.stateMachineSnapshot.repCount)
+            val sq1Reps = b.ruleEvaluation.repEvaluations
+                .filter { r -> r.faults.any { it.faultId == "SQ-1" } }
+                .map { it.repNumber }
+            assertEquals("Section 15.3 #1: SQ-1 must fire strictly on rep 3 with 0 false positives on clean reps", listOf(3), sq1Reps)
+
+            val dbReps = database.dao().getRepsForSet(b.setId)
+            assertEquals(5, dbReps.size)
+            val refReps = dbReps.filter { it.isReference }
+            assertEquals("BASE-3: Exactly one rep must be persisted with isReference=true", 1, refReps.size)
+            assertFalse("BASE-3: Faulted rep 3 must never be selected as reference rep", refReps.first().repIndex == 3)
+
+            if (idx > 0) {
+                val baseStart = base.localizedSet.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+                val curStart = b.localizedSet.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+                for (r in 0 until 5) {
+                    val rel0 = base.localizedSet.stateMachineSnapshot.completedReps[r].phaseTimestamps.repEndMs - baseStart
+                    val rel1 = b.localizedSet.stateMachineSnapshot.completedReps[r].phaseTimestamps.repEndMs - curStart
+                    assertTrue("Squat rep ${r + 1} relative timestamp drift ${abs(rel0 - rel1)}ms > 68ms", abs(rel0 - rel1) <= 68L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `M3 Squat auto-detects SSB Box Barbell Box SSB reconciles Gemini detected_variant and evaluates FRONT_REAR SQ-8 and SQ-11`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini)
+
+        // 1. Auto-detect SSB, BOX_BARBELL, and BOX_SSB even when request starts at default HIGH_BAR (variantLockedByUser = false)
+        for (targetVariant in listOf(LiftVariant.SSB, LiftVariant.BOX_BARBELL, LiftVariant.BOX_SSB)) {
+            val spec = SyntheticSetSpec(
+                liftType = LiftType.BACK_SQUAT,
+                variant = targetVariant,
+                repCount = 3
+            )
+            val rawVideo = File(tempDir, "auto_${targetVariant.name.lowercase()}.mp4")
+            VideoProcessor.writeSyntheticTestMp4IfNeeded(rawVideo)
+            val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+            val bundle = pass.processRecordedSet(
+                SetProcessingRequest(
+                    liftType = LiftType.BACK_SQUAT,
+                    liftVariant = LiftVariant.HIGH_BAR,
+                    variantLockedByUser = false,
+                    rawVideoFile = rawVideo,
+                    preRecordedFrames = frames,
+                    overrideScalePxPerCm = spec.scalePxPerCm
+                )
+            )
+            val savedSet = database.dao().getSetById(bundle.setId)!!
+            assertEquals("Expected auto-detected $targetVariant", targetVariant.name, savedSet.variant)
+            val sq3Faults = bundle.ruleEvaluation.repEvaluations.flatMap { it.faults }.filter { it.faultId == "SQ-3" }
+            assertTrue("Clean $targetVariant must not false-flag SQ-3 forward shift, got $sq3Faults", sq3Faults.isEmpty())
+        }
+
+        // 2. Reconcile kinematic SSB + visual Gemini BOX_BARBELL -> BOX_SSB when unlocked; keep locked variant when variantLockedByUser=true
+        fakeGemini.simulatedDetectedVariant = "BOX_BARBELL"
+        val ssbSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 3)
+        val ssbFrames = SyntheticLiftGenerator.generateRawFrames(ssbSpec)
+
+        val unlockedVideo = File(tempDir, "reconcile_unlocked.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val reconciledBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                variantLockedByUser = false,
+                rawVideoFile = unlockedVideo,
+                preRecordedFrames = ssbFrames,
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+            )
+        )
+        assertEquals("BOX_SSB", database.dao().getSetById(reconciledBundle.setId)?.variant)
+
+        val lockedVideo = File(tempDir, "reconcile_locked.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val lockedBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.LOW_BAR,
+                variantLockedByUser = true,
+                rawVideoFile = lockedVideo,
+                preRecordedFrames = ssbFrames,
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+            )
+        )
+        assertEquals("LOW_BAR", database.dao().getSetById(lockedBundle.setId)?.variant)
+        fakeGemini.simulatedDetectedVariant = null
+
+        // 3. FRONT_REAR camera view detects SQ-8 (knee cave) & SQ-11 (left hip shift) with directional plain-English coaching + OVL-7 specs
+        val frontSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.HIGH_BAR,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3,
+            injectedFaults = listOf(
+                FaultInjection("SQ-8", 1.0, setOf(2)),
+                FaultInjection("SQ-11", 6.0, setOf(3))
+            )
+        )
+        val frontVideo = File(tempDir, "front_squat.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val frontBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                rawVideoFile = frontVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(frontSpec),
+                overrideScalePxPerCm = frontSpec.scalePxPerCm
+            )
+        )
+        val frontFaultIds = frontBundle.ruleEvaluation.repEvaluations.flatMap { it.faults.map { f -> f.faultId } }.toSet()
+        assertTrue("Expected SQ-8 in FRONT_REAR squat, got $frontFaultIds", frontFaultIds.contains("SQ-8"))
+        assertTrue("Expected SQ-11 in FRONT_REAR squat, got $frontFaultIds", frontFaultIds.contains("SQ-11"))
+        val sq11Issue = frontBundle.coachReport.issues.firstOrNull { it.id == "SQ-11" }
+        assertNotNull(sq11Issue)
+        assertTrue("Expected directional left-shift title/observation, got ${sq11Issue!!.title} / ${sq11Issue.whatISee}",
+            sq11Issue.title.contains("Left", ignoreCase = true) || sq11Issue.whatISee.contains("left", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun `M3 BASE-1 BASE-2 persisted BaselineEntity calibrates subsequent sets in OfflinePosePass`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini)
+
+        // 1. Record a clean Low-Bar Squat set and calibrate a PersonalBaseline in Room
+        val calSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.LOW_BAR, repCount = 3)
+        val calVideo = File(tempDir, "cal_lowbar.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val calBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.LOW_BAR,
+                variantLockedByUser = true,
+                rawVideoFile = calVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(calSpec),
+                overrideScalePxPerCm = calSpec.scalePxPerCm
+            )
+        )
+        val calibrated = BaselineCalculator.buildFromSet(
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.LOW_BAR,
+            reps = calBundle.localizedSet.stateMachineSnapshot.completedReps,
+            repEvaluations = calBundle.ruleEvaluation.repEvaluations,
+            nearSide = calBundle.localizedSet.nearSide,
+            scalePxPerCm = calBundle.localizedSet.scalePxPerCm
+        )
+        assertNotNull(calibrated)
+        database.dao().insertBaseline(
+            BaselineEntity(
+                lifterId = 1L,
+                lift = LiftType.BACK_SQUAT.name,
+                variant = LiftVariant.LOW_BAR.name,
+                startAnglesJson = BaselineCalculator.encodeStartAnglesJson(calibrated!!.startAngles),
+                romCm = calibrated.romCm,
+                referenceRepId = database.dao().getRepsForSet(calBundle.setId).first { it.isReference }.id,
+                normalizedLandmarkSequenceJson = BaselineCalculator.encodeSequenceJson(calibrated.normalizedSequence),
+                createdAt = 1_770_000_100_000L
+            )
+        )
+
+        // 2. Subsequent clean Low-Bar set automatically loads stored BaselineEntity from Room without passing request.personalBaseline
+        val nextVideo = File(tempDir, "next_lowbar.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val nextBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.LOW_BAR,
+                variantLockedByUser = true,
+                rawVideoFile = nextVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(calSpec),
+                overrideScalePxPerCm = calSpec.scalePxPerCm
+            )
+        )
+        assertEquals(3, nextBundle.localizedSet.stateMachineSnapshot.repCount)
+        assertTrue(nextBundle.ruleEvaluation.repEvaluations.all { it.faults.isEmpty() })
+    }
+
+    @Test
+    fun `M4 Section 15_3_4 Overhead Press single layback rep flags OP-1 strictly on that rep across 0s 15s 90s lead-ins and persists BASE-3 reference rep`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val clock = FakeClock(1_780_000_000_000L)
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini, clock = clock)
+
+        val leadIns = listOf(0.0, 15.0, 90.0)
+        val bundles = leadIns.map { leadSec ->
+            val spec = SyntheticSetSpec(
+                liftType = LiftType.OVERHEAD_PRESS,
+                variant = LiftVariant.STRICT_PRESS,
+                repCount = 5,
+                fps = 30,
+                leadInSec = leadSec,
+                leadOutSec = 6.0,
+                includeUnrackWalkoutInLeadIn = leadSec >= 15.0,
+                includeTorsoCloseUpInLeadIn = leadSec >= 15.0,
+                injectedFaults = listOf(FaultInjection("OP-1", 21.0, setOf(3)))
+            )
+            val rawVideo = File(tempDir, "ohp_lead_${leadSec.toInt()}s.mp4")
+            VideoProcessor.writeSyntheticTestMp4IfNeeded(rawVideo)
+            val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+            pass.processRecordedSet(
+                SetProcessingRequest(
+                    liftType = LiftType.OVERHEAD_PRESS,
+                    liftVariant = LiftVariant.STRICT_PRESS,
+                    rawVideoFile = rawVideo,
+                    preRecordedFrames = frames,
+                    overrideScalePxPerCm = spec.scalePxPerCm,
+                    appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+                )
+            )
+        }
+
+        val base = bundles.first()
+        for ((idx, b) in bundles.withIndex()) {
+            assertEquals("Expected 5 OHP reps for leadIn=${leadIns[idx]}s", 5, b.localizedSet.stateMachineSnapshot.repCount)
+            val op1Reps = b.ruleEvaluation.repEvaluations
+                .filter { r -> r.faults.any { it.faultId == "OP-1" } }
+                .map { it.repNumber }
+            assertEquals("Section 15.3 #4: OP-1 must fire strictly on rep 3 with 0 false positives on clean reps", listOf(3), op1Reps)
+            val otherFaults = b.ruleEvaluation.repEvaluations
+                .filter { it.repNumber != 3 }
+                .flatMap { it.faults }
+            assertTrue("Expected 0 false positives on clean OHP reps, got $otherFaults", otherFaults.isEmpty())
+
+            val dbReps = database.dao().getRepsForSet(b.setId)
+            assertEquals(5, dbReps.size)
+            val refReps = dbReps.filter { it.isReference }
+            assertEquals("BASE-3: Exactly one rep must be persisted with isReference=true", 1, refReps.size)
+            assertFalse("BASE-3: Faulted rep 3 must never be selected as reference rep", refReps.first().repIndex == 3)
+
+            val snippets = database.dao().getSnippetsForReport(b.reportId)
+            assertTrue(snippets.isNotEmpty())
+            val op1Overlay = json.decodeFromString(FaultEvidenceOverlaySpec.serializer(), snippets.first().overlayConfigJson)
+            assertEquals("OP-1", op1Overlay.faultId)
+            assertFalse(op1Overlay.isVisualOnly)
+
+            if (idx > 0) {
+                val baseStart = base.localizedSet.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+                val curStart = b.localizedSet.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+                for (r in 0 until 5) {
+                    val rel0 = base.localizedSet.stateMachineSnapshot.completedReps[r].phaseTimestamps.repEndMs - baseStart
+                    val rel1 = b.localizedSet.stateMachineSnapshot.completedReps[r].phaseTimestamps.repEndMs - curStart
+                    assertTrue("OHP rep ${r + 1} relative timestamp drift ${abs(rel0 - rel1)}ms > 68ms", abs(rel0 - rel1) <= 68L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `M4 Overhead Press auto-detects Push Press vs Strict Press reconciles Gemini detected_variant and evaluates FRONT_REAR OP-8`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini)
+
+        // 1. Auto-detect PUSH_PRESS when unlocked -> exempts OP-5 leg drive with 0 false positives
+        val pushSpec = SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, variant = LiftVariant.PUSH_PRESS, repCount = 3)
+        val pushVideo = File(tempDir, "auto_push_press.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val pushBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                variantLockedByUser = false,
+                rawVideoFile = pushVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(pushSpec),
+                overrideScalePxPerCm = pushSpec.scalePxPerCm
+            )
+        )
+        assertEquals("PUSH_PRESS", database.dao().getSetById(pushBundle.setId)?.variant)
+        assertTrue(pushBundle.ruleEvaluation.repEvaluations.all { it.faults.isEmpty() })
+
+        // 2. Gemini reconciliation: rejects PUSH_PRESS on 0-dip strict set, accepts on moderate-dip set, honors user pin
+        fakeGemini.simulatedDetectedVariant = "PUSH_PRESS"
+        val strictSpec = SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, variant = LiftVariant.STRICT_PRESS, repCount = 3)
+        val strictVideo = File(tempDir, "strict_no_dip.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val strictBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                variantLockedByUser = false,
+                rawVideoFile = strictVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(strictSpec),
+                overrideScalePxPerCm = strictSpec.scalePxPerCm
+            )
+        )
+        assertEquals("STRICT_PRESS", database.dao().getSetById(strictBundle.setId)?.variant)
+
+        val pinnedStrictVideo = File(tempDir, "pinned_strict.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val pinnedBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                variantLockedByUser = true,
+                rawVideoFile = pinnedVideo(pinnedStrictVideo),
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(pushSpec),
+                overrideScalePxPerCm = pushSpec.scalePxPerCm
+            )
+        )
+        assertEquals("STRICT_PRESS", database.dao().getSetById(pinnedBundle.setId)?.variant)
+        assertTrue("Pinned STRICT_PRESS must flag OP-5 when lifter uses 26 deg push-press dip",
+            pinnedBundle.ruleEvaluation.repEvaluations.all { r -> r.faults.any { it.faultId == "OP-5" } }
+        )
+        fakeGemini.simulatedDetectedVariant = null
+
+        // 3. FRONT_REAR Overhead Press detects OP-8 bar tilt with directional arm-lag coaching + geometric OVL-7 overlay
+        val frontOhpSpec = SyntheticSetSpec(
+            liftType = LiftType.OVERHEAD_PRESS,
+            variant = LiftVariant.STRICT_PRESS,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3,
+            injectedFaults = listOf(FaultInjection("OP-8", 6.5, setOf(2)))
+        )
+        val frontVideo = File(tempDir, "front_ohp.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val frontBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                rawVideoFile = frontVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(frontOhpSpec),
+                overrideScalePxPerCm = frontOhpSpec.scalePxPerCm
+            )
+        )
+        val frontFaultIds = frontBundle.ruleEvaluation.repEvaluations.flatMap { it.faults.map { f -> f.faultId } }.toSet()
+        assertTrue("Expected OP-8 in FRONT_REAR overhead press, got $frontFaultIds", frontFaultIds.contains("OP-8"))
+        val op8Issue = frontBundle.coachReport.issues.firstOrNull { it.id == "OP-8" }
+        assertNotNull(op8Issue)
+        assertTrue(
+            "Expected directional Right Arm Lagged title/cue, got ${op8Issue!!.title} / ${op8Issue.whatISee}",
+            op8Issue.title.contains("Right", ignoreCase = true) || op8Issue.whatISee.contains("right", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun `M5 Section 15_3_5 Bench Press single flared-touch rep flags BP-1 strictly on that rep across 0s 15s 90s lead-ins and persists BASE-3 reference rep`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val clock = FakeClock(1_790_000_000_000L)
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini, clock = clock)
+
+        val leadIns = listOf(0.0, 15.0, 90.0)
+        val bundles = leadIns.map { leadSec ->
+            val spec = SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.FLAT_BENCH,
+                repCount = 5,
+                fps = 30,
+                leadInSec = leadSec,
+                leadOutSec = 6.0,
+                includeUnrackWalkoutInLeadIn = leadSec >= 15.0,
+                includeTorsoCloseUpInLeadIn = leadSec >= 15.0,
+                includePasserByInLeadIn = leadSec >= 15.0,
+                injectedFaults = listOf(FaultInjection("BP-1", 0.5, setOf(3)))
+            )
+            val rawVideo = File(tempDir, "bp_lead_${leadSec.toInt()}s.mp4")
+            VideoProcessor.writeSyntheticTestMp4IfNeeded(rawVideo)
+            val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+            pass.processRecordedSet(
+                SetProcessingRequest(
+                    liftType = LiftType.BENCH_PRESS,
+                    liftVariant = LiftVariant.FLAT_BENCH,
+                    lifterHeightCm = spec.anthropometry.heightCm,
+                    rawVideoFile = rawVideo,
+                    preRecordedFrames = frames,
+                    overrideScalePxPerCm = if (leadSec == 0.0) null else spec.scalePxPerCm,
+                    appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+                )
+            )
+        }
+
+        val base = bundles.first()
+        for ((idx, b) in bundles.withIndex()) {
+            assertEquals("Expected 5 Bench reps for leadIn=${leadIns[idx]}s", 5, b.localizedSet.stateMachineSnapshot.repCount)
+            val bp1Reps = b.ruleEvaluation.repEvaluations
+                .filter { r -> r.faults.any { it.faultId == "BP-1" } }
+                .map { it.repNumber }
+            assertEquals("Section 15.3 #5: BP-1 must fire strictly on rep 3 with 0 false positives on clean reps", listOf(3), bp1Reps)
+            val otherFaults = b.ruleEvaluation.repEvaluations
+                .filter { it.repNumber != 3 }
+                .flatMap { it.faults }
+            assertTrue("Expected 0 false positives on clean Bench reps, got $otherFaults", otherFaults.isEmpty())
+
+            val dbReps = database.dao().getRepsForSet(b.setId)
+            assertEquals(5, dbReps.size)
+            val refReps = dbReps.filter { it.isReference }
+            assertEquals("BASE-3: Exactly one rep must be persisted with isReference=true", 1, refReps.size)
+            assertFalse("BASE-3: Faulted rep 3 must never be selected as reference rep", refReps.first().repIndex == 3)
+
+            val snippets = database.dao().getSnippetsForReport(b.reportId)
+            assertTrue(snippets.isNotEmpty())
+            val bp1Overlay = json.decodeFromString(FaultEvidenceOverlaySpec.serializer(), snippets.first().overlayConfigJson)
+            assertEquals("BP-1", bp1Overlay.faultId)
+            assertFalse(bp1Overlay.isVisualOnly)
+
+            if (idx > 0) {
+                val baseStart = base.localizedSet.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+                val curStart = b.localizedSet.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+                for (r in 0 until 5) {
+                    val rel0 = base.localizedSet.stateMachineSnapshot.completedReps[r].phaseTimestamps.repEndMs - baseStart
+                    val rel1 = b.localizedSet.stateMachineSnapshot.completedReps[r].phaseTimestamps.repEndMs - curStart
+                    assertTrue("Bench rep ${r + 1} relative timestamp drift ${abs(rel0 - rel1)}ms > 68ms", abs(rel0 - rel1) <= 68L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `M5 Bench Press auto-detects Paused and Incline Bench reconciles Gemini detected_variant and evaluates FRONT_REAR BP-8`() = runBlocking {
+        val fakeGemini = FakeGeminiClient()
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini)
+
+        // 1. Auto-detect PAUSED_BENCH and INCLINE_BENCH when unlocked -> 0 false positives
+        val pausedSpec = SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, variant = LiftVariant.PAUSED_BENCH, repCount = 3)
+        val pausedVideo = File(tempDir, "auto_paused_bench.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val pausedBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BENCH_PRESS,
+                liftVariant = LiftVariant.FLAT_BENCH,
+                variantLockedByUser = false,
+                lifterHeightCm = pausedSpec.anthropometry.heightCm,
+                rawVideoFile = pausedVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(pausedSpec),
+                overrideScalePxPerCm = null
+            )
+        )
+        assertEquals("PAUSED_BENCH", database.dao().getSetById(pausedBundle.setId)?.variant)
+        assertTrue(pausedBundle.ruleEvaluation.repEvaluations.all { it.faults.isEmpty() })
+
+        val inclineSpec = SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, variant = LiftVariant.INCLINE_BENCH, repCount = 3)
+        val inclineVideo = File(tempDir, "auto_incline_bench.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val inclineBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BENCH_PRESS,
+                liftVariant = LiftVariant.FLAT_BENCH,
+                variantLockedByUser = false,
+                lifterHeightCm = inclineSpec.anthropometry.heightCm,
+                rawVideoFile = inclineVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(inclineSpec),
+                overrideScalePxPerCm = null
+            )
+        )
+        assertEquals("INCLINE_BENCH", database.dao().getSetById(inclineBundle.setId)?.variant)
+        assertTrue(inclineBundle.ruleEvaluation.repEvaluations.all { it.faults.isEmpty() })
+
+        // 2. Gemini reconciliation: accepts CLOSE_GRIP_BENCH on sagittal flat set, rejects PAUSED_BENCH on touch-and-go set, honors user pin
+        fakeGemini.simulatedDetectedVariant = "CLOSE_GRIP_BENCH"
+        val flatSpec = SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, variant = LiftVariant.FLAT_BENCH, repCount = 3)
+        val closeGripVideo = File(tempDir, "gemini_close_grip.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val closeGripBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BENCH_PRESS,
+                liftVariant = LiftVariant.FLAT_BENCH,
+                variantLockedByUser = false,
+                lifterHeightCm = flatSpec.anthropometry.heightCm,
+                rawVideoFile = closeGripVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(flatSpec),
+                overrideScalePxPerCm = flatSpec.scalePxPerCm
+            )
+        )
+        assertEquals("CLOSE_GRIP_BENCH", database.dao().getSetById(closeGripBundle.setId)?.variant)
+
+        fakeGemini.simulatedDetectedVariant = "PAUSED_BENCH"
+        val tngVideo = File(tempDir, "tng_reject_paused.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val tngBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BENCH_PRESS,
+                liftVariant = LiftVariant.FLAT_BENCH,
+                variantLockedByUser = false,
+                lifterHeightCm = flatSpec.anthropometry.heightCm,
+                rawVideoFile = tngVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(flatSpec),
+                overrideScalePxPerCm = flatSpec.scalePxPerCm
+            )
+        )
+        assertEquals("FLAT_BENCH", database.dao().getSetById(tngBundle.setId)?.variant)
+
+        val pinnedPausedVideo = File(tempDir, "pinned_paused.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val pinnedPausedBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BENCH_PRESS,
+                liftVariant = LiftVariant.PAUSED_BENCH,
+                variantLockedByUser = true,
+                lifterHeightCm = flatSpec.anthropometry.heightCm,
+                rawVideoFile = pinnedVideo(pinnedPausedVideo),
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(flatSpec),
+                overrideScalePxPerCm = flatSpec.scalePxPerCm
+            )
+        )
+        assertEquals("PAUSED_BENCH", database.dao().getSetById(pinnedPausedBundle.setId)?.variant)
+        assertTrue(
+            "Pinned PAUSED_BENCH must flag BP-5 when lifter skips chest pause",
+            pinnedPausedBundle.ruleEvaluation.repEvaluations.all { r -> r.faults.any { it.faultId == "BP-5" } }
+        )
+        fakeGemini.simulatedDetectedVariant = null
+
+        // 3. FRONT_REAR Bench Press detects BP-8 bar tilt with directional arm-lag coaching + geometric OVL-7 overlay
+        val frontBenchSpec = SyntheticSetSpec(
+            liftType = LiftType.BENCH_PRESS,
+            variant = LiftVariant.FLAT_BENCH,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3,
+            injectedFaults = listOf(FaultInjection("BP-8", 6.5, setOf(2)))
+        )
+        val frontBenchVideo = File(tempDir, "front_bench.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val frontBenchBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BENCH_PRESS,
+                liftVariant = LiftVariant.FLAT_BENCH,
+                rawVideoFile = frontBenchVideo,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(frontBenchSpec),
+                overrideScalePxPerCm = frontBenchSpec.scalePxPerCm
+            )
+        )
+        val frontFaultIds = frontBenchBundle.ruleEvaluation.repEvaluations.flatMap { it.faults.map { f -> f.faultId } }.toSet()
+        assertTrue("Expected BP-8 in FRONT_REAR bench press, got $frontFaultIds", frontFaultIds.contains("BP-8"))
+        val bp8Issue = frontBenchBundle.coachReport.issues.firstOrNull { it.id == "BP-8" }
+        assertNotNull(bp8Issue)
+        assertTrue(
+            "Expected directional Right Arm Lagged title/cue, got ${bp8Issue!!.title} / ${bp8Issue.whatISee}",
+            bp8Issue.title.contains("Right", ignoreCase = true) || bp8Issue.whatISee.contains("right", ignoreCase = true)
+        )
+    }
+
+    private fun pinnedVideo(file: File): File = file
 }

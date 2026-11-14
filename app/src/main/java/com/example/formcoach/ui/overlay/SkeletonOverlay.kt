@@ -30,12 +30,17 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.SquatDepthMode
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
+import com.example.formcoach.core.overlay.ReferenceRepGhostSpec
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.FramingStatus
 import com.example.formcoach.core.pose.Geometry
@@ -69,8 +74,12 @@ fun SkeletonOverlay(
     lowConfidence: Boolean,
     isRecording: Boolean,
     setupGhostSpec: CorrectedPoseGhostSpec? = null,
+    referenceGhostSpec: ReferenceRepGhostSpec? = null,
+    liftVariant: LiftVariant? = null,
+    squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
     currentSetState: SetState? = null,
     elapsedSetSec: Int? = null,
+    showHudBadges: Boolean = true,
     thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     modifier: Modifier = Modifier
 ) {
@@ -88,9 +97,14 @@ fun SkeletonOverlay(
                 return Offset((lm.x * w).toFloat(), (lm.y * h).toFloat())
             }
 
-            // 1. Vertical reference plumb line through midfoot (or shoulder for bench)
+            // 1. Vertical reference plumb line through midfoot (or shoulder for bench, with far-side fallback under plate occlusion)
             val plumbX: Float? = if (liftType == LiftType.BENCH_PRESS) {
-                lmOffset(SideLandmarkIndices.shoulder(nearSide))?.x
+                Geometry.effectiveJoint2D(
+                    currentFrame,
+                    SideLandmarkIndices.shoulder(nearSide),
+                    SideLandmarkIndices.shoulder(nearSide.opposite()),
+                    thresholds
+                )?.let { ((it.pointPx.x / currentFrame.frameWidthPx.coerceAtLeast(1)) * w).toFloat() }
             } else {
                 val mf = Geometry.midfoot(currentFrame, nearSide, scalePxPerCm, thresholds = thresholds)
                 mf?.let { ((it.pointPx.x / currentFrame.frameWidthPx) * w).toFloat() }
@@ -105,17 +119,24 @@ fun SkeletonOverlay(
                 )
             }
 
-            // 2. Squat depth line at knee height (turns green when hip is below knee)
+            // 2. Squat depth line at target hip-crease depth (turns green when target depth is met)
             if (liftType == LiftType.BACK_SQUAT) {
                 val kneeOff = lmOffset(SideLandmarkIndices.knee(nearSide))
                 val hipOff = lmOffset(SideLandmarkIndices.hip(nearSide))
                 if (kneeOff != null && hipOff != null) {
-                    val depthMet = hipOff.y >= kneeOff.y
+                    val marginPx = if (squatDepthMode == SquatDepthMode.COMPETITION) {
+                        ((thresholds.sq1DepthBelowKneeCm * scalePxPerCm.coerceAtLeast(1.0)) /
+                            currentFrame.frameHeightPx.coerceAtLeast(1)) * h
+                    } else {
+                        0.0
+                    }
+                    val targetDepthY = (kneeOff.y + marginPx.toFloat()).coerceIn(0f, h)
+                    val depthMet = hipOff.y >= targetDepthY - 1f
                     val depthColor = if (depthMet) Color(0xFF00E676) else Color(0xFFFFB300)
                     drawLine(
                         color = depthColor,
-                        start = Offset(0f, kneeOff.y),
-                        end = Offset(w, kneeOff.y),
+                        start = Offset(0f, targetDepthY),
+                        end = Offset(w, targetDepthY),
                         strokeWidth = 4f,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 8f))
                     )
@@ -169,12 +190,17 @@ fun SkeletonOverlay(
                 }
             }
 
-            // 4. Bar-proxy 2-second trail + current dot + phase color ring
+            // 4. Bar-proxy 2-second trail + current dot + phase color ring (SSB tracks upper-trap yoke)
+            fun loadProxyFor(pf: PoseFrame) = if (liftType == LiftType.BACK_SQUAT && liftVariant != null) {
+                Geometry.squatLoadProxy(pf, nearSide, liftVariant, scalePxPerCm, thresholds)
+            } else {
+                Geometry.barProxy(pf, nearSide, thresholds)
+            }
             val cutoffTs = currentFrame.timestampMs - 2_000L
             val trailPoints = recentFramesForTrail
                 .filter { it.timestampMs in cutoffTs..currentFrame.timestampMs }
                 .mapNotNull { pf ->
-                    val bp = Geometry.barProxy(pf, nearSide, thresholds) ?: return@mapNotNull null
+                    val bp = loadProxyFor(pf) ?: return@mapNotNull null
                     Offset(
                         ((bp.pointPx.x / pf.frameWidthPx) * w).toFloat(),
                         ((bp.pointPx.y / pf.frameHeightPx) * h).toFloat()
@@ -190,7 +216,7 @@ fun SkeletonOverlay(
                 )
             }
 
-            val currentBp = Geometry.barProxy(currentFrame, nearSide, thresholds)
+            val currentBp = loadProxyFor(currentFrame)
             if (currentBp != null) {
                 val bpOffset = Offset(
                     ((currentBp.pointPx.x / currentFrame.frameWidthPx) * w).toFloat(),
@@ -245,6 +271,69 @@ fun SkeletonOverlay(
                     )
                 }
             }
+
+            // 6. OVL-4: Phase-normalized Reference-Rep Ghost Overlay (aligned at hip, scaled by torso length)
+            if (referenceGhostSpec != null) {
+                val ghostDash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                for (bone in referenceGhostSpec.bones) {
+                    val sOff = Offset((bone.start.x * w).toFloat(), (bone.start.y * h).toFloat())
+                    val eOff = Offset((bone.end.x * w).toFloat(), (bone.end.y * h).toFloat())
+                    drawLine(
+                        color = if (bone.exceedsMargin) Color(0xEEFF9100) else Color(0x9938BDF8),
+                        start = sOff,
+                        end = eOff,
+                        strokeWidth = if (bone.exceedsMargin) 8f else 6f,
+                        cap = StrokeCap.Round,
+                        pathEffect = ghostDash
+                    )
+                }
+                for (j in referenceGhostSpec.joints) {
+                    val jOff = Offset((j.position.x * w).toFloat(), (j.position.y * h).toFloat())
+                    if (j.exceedsMargin) {
+                        drawCircle(
+                            color = Color(0xFFFF5252),
+                            radius = 12f,
+                            center = jOff,
+                            style = Stroke(width = 3.5f)
+                        )
+                        drawCircle(
+                            color = Color(0xFFFFAB40),
+                            radius = 5.5f,
+                            center = jOff
+                        )
+                    } else {
+                        drawCircle(
+                            color = Color(0xBB38BDF8),
+                            radius = 5.5f,
+                            center = jOff
+                        )
+                    }
+                }
+            }
+        }
+
+        if (referenceGhostSpec != null) {
+            val hasDiff = referenceGhostSpec.maxAngleDiffDeg > thresholds.ghostAngleDiffMarginDeg
+            Surface(
+                color = Color(0xCC0D1117),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .testTag("ovl4_reference_ghost_badge")
+            ) {
+                Text(
+                    text = if (hasDiff) {
+                        "Ghost Rep • Δ ${referenceGhostSpec.maxAngleDiffDeg.toInt()}°"
+                    } else {
+                        "Ghost Rep • Aligned"
+                    },
+                    color = if (hasDiff) Color(0xFFFFAB40) else Color(0xFF38BDF8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
 
         // Subtle camera-style red border around viewport when actively recording
@@ -256,7 +345,7 @@ fun SkeletonOverlay(
             )
         }
 
-        val showRepHud = isRecording || setupGhostSpec != null || currentSetState == null
+        val showRepHud = showHudBadges && (isRecording || setupGhostSpec != null || currentSetState == null)
         if (showRepHud) {
             Row(
                 modifier = Modifier
@@ -276,10 +365,12 @@ fun SkeletonOverlay(
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text(
                             text = "REPS: $repCount",
-                            fontSize = if (currentSetState != null) 42.sp else 28.sp,
+                            fontSize = if (currentSetState != null) 48.sp else 28.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
-                            modifier = Modifier.testTag("hud_rep_counter")
+                            modifier = Modifier
+                                .testTag("hud_rep_counter")
+                                .semantics { contentDescription = "Completed reps: $repCount" }
                         )
                         if (setupGhostSpec != null) {
                             Text(
@@ -311,8 +402,8 @@ fun SkeletonOverlay(
             }
         }
 
-        // Active coaching cue banner — ONLY shown during active recording (or post-set playback)
-        val allowCueBanner = (isRecording || currentSetState == null) && !lastCueText.isNullOrBlank()
+        // Active coaching cue banner — ONLY shown during active recording (or post-set playback when HUD badges enabled)
+        val allowCueBanner = showHudBadges && (isRecording || currentSetState == null) && !lastCueText.isNullOrBlank()
         if (allowCueBanner) {
             Surface(
                 color = Color(0xE610161F),
@@ -328,13 +419,14 @@ fun SkeletonOverlay(
             ) {
                 Text(
                     text = lastCueText!!,
-                    fontSize = 28.sp,
-                    lineHeight = 34.sp,
+                    fontSize = 32.sp,
+                    lineHeight = 38.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     modifier = Modifier
                         .padding(horizontal = 18.dp, vertical = 14.dp)
                         .testTag("hud_last_cue")
+                        .semantics { contentDescription = "Coaching cue: $lastCueText" }
                 )
             }
         }
@@ -398,6 +490,30 @@ fun PlaybackOverlayControls(
             }
 
             if (totalFrames > 1) {
+                if (faultFrameIndices.isNotEmpty()) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .testTag("playback_fault_markers_bar")
+                    ) {
+                        val denom = (totalFrames - 1).coerceAtLeast(1).toFloat()
+                        drawLine(
+                            color = Color(0x33FFFFFF),
+                            start = Offset(0f, size.height / 2f),
+                            end = Offset(size.width, size.height / 2f),
+                            strokeWidth = 3f
+                        )
+                        for ((fIdx, _) in faultFrameIndices) {
+                            val x = ((fIdx.coerceIn(0, totalFrames - 1) / denom) * size.width)
+                            drawCircle(
+                                color = Color(0xFFFF5252),
+                                radius = 4.5f,
+                                center = Offset(x, size.height / 2f)
+                            )
+                        }
+                    }
+                }
                 Slider(
                     value = currentFrameIndex.toFloat(),
                     onValueChange = { onScrubToFrame(it.toInt().coerceIn(0, totalFrames - 1)) },

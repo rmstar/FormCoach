@@ -40,7 +40,8 @@ data class KeyAnglesAtInstants(
     @SerialName("elbow_angle_start_deg") val elbowAngleStartDeg: Double?,
     @SerialName("elbow_angle_bottom_deg") val elbowAngleBottomDeg: Double?,
     @SerialName("elbow_angle_lockout_deg") val elbowAngleLockoutDeg: Double?,
-    @SerialName("trunk_inclination_max_deg") val trunkInclinationMaxDeg: Double?
+    @SerialName("trunk_inclination_max_deg") val trunkInclinationMaxDeg: Double?,
+    @SerialName("squat_depth_relative_to_knee_cm") val squatDepthRelativeToKneeCm: Double? = null
 )
 
 @Serializable
@@ -149,6 +150,8 @@ object KinematicJsonBuilder {
             val eval = evalByRep[rep.repNumber]
             buildRepPayload(
                 rep = rep,
+                liftType = liftType,
+                variant = variant,
                 faults = eval?.faults ?: emptyList(),
                 notEvaluated = eval?.notEvaluated ?: emptyList(),
                 nearSide = nearSide,
@@ -183,6 +186,8 @@ object KinematicJsonBuilder {
 
     private fun buildRepPayload(
         rep: SegmentedRep,
+        liftType: LiftType,
+        variant: LiftVariant,
         faults: List<DetectedFault>,
         notEvaluated: List<NotEvaluatedReason>,
         nearSide: BodySide,
@@ -208,7 +213,7 @@ object KinematicJsonBuilder {
             pauseAfterSec = round2(rep.pauseAfterSec)
         )
 
-        val (barPath, maxDevCm) = downsampleBarPath20Hz(rep.frames, nearSide, scalePxPerCm, timeMapping, thresholds)
+        val (barPath, maxDevCm) = downsampleBarPath20Hz(rep.frames, variant, nearSide, scalePxPerCm, timeMapping, thresholds)
 
         val startFrame = rep.frames.firstOrNull()
         val midFrame = findClosestFrame(rep.frames, ts.midPointMs)
@@ -218,6 +223,12 @@ object KinematicJsonBuilder {
         val trunkMax = rep.frames.mapNotNull {
             Geometry.trunkInclination(it, nearSide, thresholds)?.degrees
         }.maxByOrNull { abs(it) }
+
+        val squatDepthRelKneeCm = if (liftType == LiftType.BACK_SQUAT) {
+            bottomFrame?.let { Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds) }?.let { round2(-it) }
+        } else {
+            null
+        }
 
         val keyAngles = KeyAnglesAtInstants(
             backAngleStartDeg = startFrame?.let { Geometry.backAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),
@@ -232,7 +243,8 @@ object KinematicJsonBuilder {
             elbowAngleStartDeg = startFrame?.let { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),
             elbowAngleBottomDeg = bottomFrame?.let { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),
             elbowAngleLockoutDeg = lockoutFrame?.let { Geometry.elbowAngle(it, nearSide, thresholds)?.degrees }?.let(::round2),
-            trunkInclinationMaxDeg = trunkMax?.let(::round2)
+            trunkInclinationMaxDeg = trunkMax?.let(::round2),
+            squatDepthRelativeToKneeCm = squatDepthRelKneeCm
         )
 
         val concFrames = rep.frames.filter { it.timestampMs in ts.concentricStartMs..ts.lockoutMs }
@@ -270,13 +282,19 @@ object KinematicJsonBuilder {
 
     private fun downsampleBarPath20Hz(
         frames: List<PoseFrame>,
+        variant: LiftVariant,
         nearSide: BodySide,
         scalePxPerCm: Double,
         timeMapping: RecordingTimeMapping,
         thresholds: ThresholdConfig
     ): Pair<List<BarPathSampleCm>, Double> {
         if (frames.isEmpty() || scalePxPerCm <= 0.0) return emptyList<BarPathSampleCm>() to 0.0
-        val startBar = frames.firstNotNullOfOrNull { Geometry.barProxy(it, nearSide, thresholds)?.pointPx }
+        fun loadPoint(f: PoseFrame) = if (variant.isSsb) {
+            Geometry.squatLoadProxy(f, nearSide, variant, scalePxPerCm, thresholds)?.pointPx
+        } else {
+            Geometry.barProxy(f, nearSide, thresholds)?.pointPx
+        }
+        val startBar = frames.firstNotNullOfOrNull { loadPoint(it) }
             ?: return emptyList<BarPathSampleCm>() to 0.0
         val toeSign = Geometry.toeDirectionSign(frames.first(), nearSide, thresholds)
 
@@ -285,7 +303,7 @@ object KinematicJsonBuilder {
         var maxHorizDevCm = 0.0
 
         for (f in frames) {
-            val bp = Geometry.barProxy(f, nearSide, thresholds)?.pointPx ?: continue
+            val bp = loadPoint(f) ?: continue
             val dxCm = ((bp.x - startBar.x) * toeSign) / scalePxPerCm
             val dyCm = (startBar.y - bp.y) / scalePxPerCm
             maxHorizDevCm = maxOf(maxHorizDevCm, abs(dxCm))

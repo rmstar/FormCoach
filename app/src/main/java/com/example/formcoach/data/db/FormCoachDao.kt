@@ -25,6 +25,21 @@ interface FormCoachDao {
     @Query("SELECT * FROM baselines WHERE lift = :lift ORDER BY created_at DESC LIMIT 1")
     suspend fun getLatestBaselineForLift(lift: String): BaselineEntity?
 
+    @Query("SELECT * FROM baselines WHERE lift = :lift AND variant = :variant ORDER BY created_at DESC LIMIT 1")
+    suspend fun getLatestBaselineForLiftAndVariant(lift: String, variant: String): BaselineEntity?
+
+    @Query("SELECT * FROM baselines ORDER BY created_at DESC")
+    fun observeAllBaselines(): Flow<List<BaselineEntity>>
+
+    @Query("SELECT * FROM baselines ORDER BY created_at DESC")
+    suspend fun getAllBaselines(): List<BaselineEntity>
+
+    @Query("DELETE FROM baselines WHERE id = :baselineId")
+    suspend fun deleteBaselineById(baselineId: Long)
+
+    @Query("DELETE FROM baselines WHERE lift = :lift AND variant = :variant")
+    suspend fun deleteBaselinesForLiftAndVariant(lift: String, variant: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSession(session: SessionEntity): Long
 
@@ -39,6 +54,12 @@ interface FormCoachDao {
 
     @Query("UPDATE sets SET notes = :notes WHERE id = :setId")
     suspend fun updateSetNotes(setId: Long, notes: String)
+
+    @Query("UPDATE sets SET variant = :variant WHERE id = :setId")
+    suspend fun updateSetVariant(setId: Long, variant: String)
+
+    @Query("UPDATE sets SET load = :load, units = :units WHERE id = :setId")
+    suspend fun updateSetLoad(setId: Long, load: Double?, units: String)
 
     @Query("UPDATE sets SET video_uri = NULL, proxy_video_uri = NULL WHERE id = :setId")
     suspend fun clearSetVideoKeepMetrics(setId: Long)
@@ -79,7 +100,7 @@ interface FormCoachDao {
     @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
     fun observeRepsForSet(setId: Long): Flow<List<RepEntity>>
 
-    @Query("UPDATE reps SET is_reference = (:repId == id) WHERE set_id = :setId")
+    @Query("UPDATE reps SET is_reference = CASE WHEN id = :repId THEN 1 ELSE 0 END WHERE set_id = :setId")
     suspend fun setReferenceRepForSet(setId: Long, repId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -87,6 +108,9 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM faults WHERE rep_id = :repId")
     suspend fun getFaultsForRep(repId: Long): List<FaultEntity>
+
+    @Query("SELECT * FROM faults")
+    fun observeAllFaults(): Flow<List<FaultEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCueLogs(logs: List<CueLogEntity>): List<Long>

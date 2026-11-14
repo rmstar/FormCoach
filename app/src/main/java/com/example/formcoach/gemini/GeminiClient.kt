@@ -15,11 +15,14 @@ import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.KinematicSetPayload
 import com.example.formcoach.core.gemini.OverallQuality
+import com.example.formcoach.core.gemini.PostRepEnrichmentContract
+import com.example.formcoach.core.gemini.PostRepEnrichmentDto
 import com.example.formcoach.core.gemini.PreviousDebriefContext
 import com.example.formcoach.core.gemini.SseStreamChunkParser
 import com.example.formcoach.core.gemini.StreamingSummaryExtractor
 import com.example.formcoach.core.gemini.UsageMetadata
 import com.example.formcoach.core.gemini.ValidatedIssue
+import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.SetRuleEvaluation
 import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
@@ -136,11 +139,36 @@ object GeminiInspectorStore {
  * 2) RecordingGeminiClient (wraps RealGeminiClient and records fixtures)
  * 3) FakeGeminiClient (deterministic test/emulator implementation with failure injection)
  */
+data class PostRepEnrichmentRequest(
+    val setId: Long,
+    val repNumber: Int,
+    val liftType: LiftType,
+    val variantDisplayName: String,
+    val modelId: String = ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID,
+    val keyframeMediaResolution: MediaResolution = MediaResolution.MEDIUM,
+    val repMetricsJson: String,
+    val faultFlagsSummary: String,
+    val keyframes: List<ExtractedPhaseStill>
+)
+
+data class PostRepEnrichmentResponse(
+    val rawResponseJson: String,
+    val enrichment: PostRepEnrichmentDto?,
+    val isValid: Boolean,
+    val latencyMs: Long,
+    val usageMetadata: UsageMetadata = UsageMetadata(0, 0),
+    val validationErrors: List<String> = emptyList()
+)
+
 interface GeminiClient {
     suspend fun generateDebrief(
         request: DebriefRequest,
         onSummaryReady: (String) -> Unit = {}
     ): GeminiDebriefResponse
+
+    suspend fun enrichCompletedRep(
+        request: PostRepEnrichmentRequest
+    ): PostRepEnrichmentResponse
 
     suspend fun checkApiKeyValidity(
         apiKey: String,
@@ -156,13 +184,15 @@ object RulesOnlyReportBuilder {
         liftType: LiftType,
         ruleEvaluation: SetRuleEvaluation,
         segmentedReps: List<SegmentedRep>,
-        timeMapping: RecordingTimeMapping
+        timeMapping: RecordingTimeMapping,
+        detectedVariant: String? = null
     ): CoachReportDto {
         val countedReps = segmentedReps.filter { it.counted && !it.isFailedRep }
         val repCount = countedReps.size
+        val lastRepNum = countedReps.lastOrNull()?.repNumber ?: 1
         val allFaultsByRep = ruleEvaluation.repEvaluations.flatMap { repEval ->
             repEval.faults.map { repEval.repNumber to it }
-        }
+        } + ruleEvaluation.setLevelFaults.map { lastRepNum to it }
         val groupedByFaultId = allFaultsByRep.groupBy { it.second.faultId }
 
         val topFaultGroups = groupedByFaultId.entries
@@ -189,9 +219,24 @@ object RulesOnlyReportBuilder {
                 )
             }.take(3)
 
+            val plainTitle = FaultDisplayNames.directionalTitleFor(
+                faultIdOrTitle = faultId,
+                measuredValue = sampleFault.measuredValue
+            ).take(60)
+            val plainCue = FaultDisplayNames.directionalCueFor(
+                faultId = faultId,
+                measuredValue = sampleFault.measuredValue,
+                fallbackCue = cueEntry?.betweenRepCue ?: cueEntry?.liveCue
+            )
+            val plainObservation = FaultDisplayNames.plainEnglishObservation(
+                faultId = faultId,
+                measuredValue = sampleFault.measuredValue,
+                affectedReps = affectedReps.ifEmpty { listOf(1) }
+            )
+
             CoachReportIssueDto(
                 id = faultId,
-                title = (cueEntry?.betweenRepCue ?: "Technique fault $faultId").take(60),
+                title = plainTitle,
                 severity = sampleFault.severity.coerceIn(1, 3),
                 source = IssueSource.MEASURED,
                 confidence = sampleFault.confidence.coerceIn(0.0, 1.0),
@@ -199,18 +244,19 @@ object RulesOnlyReportBuilder {
                 timestamps = timestampRanges.ifEmpty {
                     listOf(IssueTimestampRangeDto(0.5, 2.0))
                 },
-                whatISee = "Measured $faultId (${String.format(Locale.US, "%.1f", sampleFault.measuredValue)} vs threshold ${String.format(Locale.US, "%.1f", sampleFault.thresholdUsed)}) on rep(s) ${affectedReps.joinToString(", ")}.",
-                whyItMatters = (cueEntry?.tip ?: "Maintaining consistent leverage improves bar speed and joint alignment.").take(240),
-                correctionCue = cueEntry?.betweenRepCue ?: cueEntry?.liveCue ?: "Stay tight and balanced.",
-                drill = (cueEntry?.drill ?: "Tempo paused reps at 70% working load.").take(120)
+                whatISee = plainObservation,
+                whyItMatters = (cueEntry?.tip ?: "Staying balanced over your feet improves leverage and protects your joints.").take(240),
+                correctionCue = plainCue,
+                drill = (cueEntry?.drill ?: "Controlled tempo reps at 70% working weight.").take(120)
             )
         }
 
+        val repWord = if (repCount == 1) "rep" else "reps"
         val summary = if (issues.isEmpty()) {
-            "Completed $repCount clean ${liftType.displayName.lowercase()} rep(s) with consistent bar path and solid lockout."
+            "Completed $repCount strong ${liftType.displayName.lowercase()} $repWord with clean alignment, steady tempo, and solid lockout."
         } else {
             val primaryCue = issues.first().correctionCue
-            "Completed $repCount ${liftType.displayName.lowercase()} rep(s). Primary focus: $primaryCue"
+            "Completed $repCount ${liftType.displayName.lowercase()} $repWord with solid effort. Next set cue: $primaryCue"
         }.take(240)
 
         val overallQuality = when {
@@ -219,16 +265,16 @@ object RulesOnlyReportBuilder {
             else -> OverallQuality.MINOR_ISSUES
         }
 
-        val positives = buildList {
-            add("Completed $repCount working rep(s) with full range of motion.")
-            if (ruleEvaluation.setLevelFaults.isEmpty()) {
-                add("Maintained consistent concentric bar speed across the set.")
-            }
-        }
+        val allDetectedFaultIds = (groupedByFaultId.keys + ruleEvaluation.setLevelFaults.map { it.faultId }).toSet()
+        val positives = FaultDisplayNames.positiveHighlightsForSet(
+            liftType = liftType,
+            repCount = repCount,
+            detectedFaultIds = allDetectedFaultIds
+        )
 
         val nextFocus = issues.firstOrNull()?.let {
-            "On the next set, focus on: ${it.correctionCue}"
-        } ?: "Maintain the same setup tension and bar path on the next set."
+            "On your next set, focus on: ${it.correctionCue}"
+        } ?: "Keep the same controlled setup, bar path, and tall lockout on your next set."
 
         return CoachReportDto(
             summary = summary,
@@ -240,7 +286,8 @@ object RulesOnlyReportBuilder {
             disagreementWithMeasurements = null,
             cameraFeedback = null,
             safetyFlag = false,
-            safetyReason = null
+            safetyReason = null,
+            detectedVariant = detectedVariant
         )
     }
 }
@@ -258,6 +305,19 @@ object GeminiRequestPayloadBuilder {
         repairInstruction: String? = null,
         forceTemperatureZero: Boolean = false
     ): JsonObject {
+        val videoByteLen = if (request.trimmedVideoFile.exists()) request.trimmedVideoFile.length() else 0L
+        val effectiveStills = when {
+            videoByteLen > 12L * 1024L * 1024L -> emptyList()
+            videoByteLen > 6L * 1024L * 1024L && request.phaseStills.size > 12 -> {
+                // Keep first rep (4), mid-set rep (4), and last rep (4) stills on medium-large sets
+                val first4 = request.phaseStills.take(4)
+                val midStart = ((request.phaseStills.size / 2) / 4) * 4
+                val mid4 = request.phaseStills.drop(midStart).take(4)
+                val last4 = request.phaseStills.takeLast(4)
+                (first4 + mid4 + last4).distinct()
+            }
+            else -> request.phaseStills
+        }
         val videoBytes = if (request.trimmedVideoFile.exists()) {
             request.trimmedVideoFile.readBytes()
         } else {
@@ -361,10 +421,11 @@ object GeminiRequestPayloadBuilder {
                                                 buildJsonObject {
                                                     if (!request.agenticVideoMode) {
                                                         // GEM-3 / AGENTS.md Rule 5: ALWAYS set fps explicitly in static mode!
+                                                        // (v1beta forbids startOffset/endOffset when mediaProcessing == AGENTIC)
                                                         put("fps", request.samplingFps)
+                                                        put("startOffset", "0s")
+                                                        put("endOffset", "${String.format(Locale.US, "%.2f", clipDurationSec)}s")
                                                     }
-                                                    put("startOffset", "0s")
-                                                    put("endOffset", "${String.format(Locale.US, "%.2f", clipDurationSec)}s")
                                                 }
                                             )
                                             if (request.agenticVideoMode) {
@@ -383,7 +444,7 @@ object GeminiRequestPayloadBuilder {
                                     )
 
                                     // 4. Per-rep phase stills at MEDIUM resolution (GEM-3)
-                                    for (still in request.phaseStills) {
+                                    for (still in effectiveStills) {
                                         val sentSec = request.timeMapping.rawToSentMs(still.rawTimestampMs) / 1000.0
                                         add(
                                             buildJsonObject {
@@ -508,7 +569,8 @@ class RealGeminiClient(
     private val apiKeyProvider: () -> String,
     private val clock: Clock = SystemClock,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .build(),
     private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta"
@@ -521,8 +583,6 @@ class RealGeminiClient(
         onSummaryReady: (String) -> Unit
     ): GeminiDebriefResponse = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
-        val requestJsonObj = GeminiRequestPayloadBuilder.buildGenerateContentJson(request)
-        val requestBodyString = requestJsonObj.toString()
 
         if (apiKey.isBlank()) {
             val fallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
@@ -540,13 +600,20 @@ class RealGeminiClient(
                 report = fallback,
                 validatedIssues = validated.validatedIssues,
                 rawResponseJson = json.encodeToString(CoachReportDto.serializer(), fallback),
-                requestBodyJson = requestBodyString,
+                requestBodyJson = "{}",
                 usedGemini = false,
                 modelUsed = "rules-only",
                 timeToSummaryMs = 0L,
                 totalLatencyMs = 0L,
                 usageMetadata = UsageMetadata(0, 0)
             )
+        }
+
+        val requestBodyString = GeminiRequestPayloadBuilder.buildGenerateContentJson(request).toString()
+        val retainedRequestJson = if (requestBodyString.length > 256_000) {
+            """{"omittedInlineVideoRequestChars":${requestBodyString.length}}"""
+        } else {
+            requestBodyString
         }
 
         val startMs = clock.nowMs()
@@ -590,6 +657,8 @@ class RealGeminiClient(
                         }
                     }
                     if (!response.isSuccessful) {
+                        val errSnippet = runCatching { response.body?.string()?.take(500) }.getOrNull().orEmpty()
+                        lastFailedCandidateText = "HTTP ${response.code}: $errSnippet"
                         break
                     }
 
@@ -650,7 +719,7 @@ class RealGeminiClient(
                             report = validReport,
                             validatedIssues = validation.validatedIssues,
                             rawResponseJson = candidateText,
-                            requestBodyJson = currentPayload,
+                            requestBodyJson = retainedRequestJson,
                             usedGemini = true,
                             modelUsed = request.modelId,
                             timeToSummaryMs = summaryEmittedAtMs,
@@ -665,7 +734,8 @@ class RealGeminiClient(
                         repairNote = "Previous JSON failed validation: ${validation.errors.joinToString("; ")}"
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastFailedCandidateText = "${e::class.java.simpleName}: ${e.message}"
                 if (attempt < maxAttempts) {
                     delay(300L)
                 }
@@ -688,7 +758,7 @@ class RealGeminiClient(
             report = fallback,
             validatedIssues = validatedFallback.validatedIssues,
             rawResponseJson = fallbackJson,
-            requestBodyJson = requestBodyString,
+            requestBodyJson = retainedRequestJson,
             usedGemini = false,
             modelUsed = "rules-only",
             timeToSummaryMs = clock.nowMs() - startMs,
@@ -699,6 +769,121 @@ class RealGeminiClient(
         )
         recordInspectorSnapshot(request, fallbackResp, clock.nowMs())
         fallbackResp
+    }
+
+    override suspend fun enrichCompletedRep(
+        request: PostRepEnrichmentRequest
+    ): PostRepEnrichmentResponse = withContext(Dispatchers.IO) {
+        val cleanKey = apiKeyProvider().trim()
+        val startMs = clock.nowMs()
+        if (cleanKey.isBlank()) {
+            return@withContext PostRepEnrichmentResponse(
+                rawResponseJson = "",
+                enrichment = null,
+                isValid = false,
+                latencyMs = 0L,
+                validationErrors = listOf("No API key configured")
+            )
+        }
+        return@withContext try {
+            val promptText = PostRepEnrichmentContract.buildPrompt(
+                liftDisplayName = request.liftType.displayName,
+                variantDisplayName = request.variantDisplayName,
+                repNumber = request.repNumber,
+                repMetricsJson = request.repMetricsJson,
+                faultFlagsSummary = request.faultFlagsSummary
+            )
+            val payloadObj = buildJsonObject {
+                put(
+                    "contents",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put(
+                                    "parts",
+                                    buildJsonArray {
+                                        add(buildJsonObject { put("text", promptText) })
+                                        for (still in request.keyframes.take(5)) {
+                                            if (still.jpegBytes.isNotEmpty()) {
+                                                val b64 = Base64.getEncoder().encodeToString(still.jpegBytes)
+                                                add(
+                                                    buildJsonObject {
+                                                        put(
+                                                            "inlineData",
+                                                            buildJsonObject {
+                                                                put("mimeType", "image/jpeg")
+                                                                put("data", b64)
+                                                            }
+                                                        )
+                                                        put(
+                                                            "mediaResolution",
+                                                            buildJsonObject {
+                                                                put("level", request.keyframeMediaResolution.apiValue)
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "generationConfig",
+                    buildJsonObject {
+                        put("temperature", 0.1)
+                        put("responseMimeType", "application/json")
+                        put("responseSchema", PostRepEnrichmentContract.buildResponseSchema())
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject {
+                                put("thinkingLevel", ThinkingLevel.LOW.apiValue)
+                            }
+                        )
+                    }
+                )
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/models/${request.modelId}:generateContent")
+                .header("x-goog-api-key", cleanKey)
+                .post(payloadObj.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val elapsed = (clock.nowMs() - startMs).coerceAtLeast(1L)
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@use PostRepEnrichmentResponse(
+                        rawResponseJson = body,
+                        enrichment = null,
+                        isValid = false,
+                        latencyMs = elapsed,
+                        validationErrors = listOf("HTTP ${resp.code}")
+                    )
+                }
+                val (candidateText, usage) = extractCandidateTextAndUsage(body)
+                val parsed = PostRepEnrichmentContract.validateAndParse(candidateText)
+                PostRepEnrichmentResponse(
+                    rawResponseJson = candidateText,
+                    enrichment = parsed.enrichment,
+                    isValid = parsed.isValid,
+                    latencyMs = elapsed,
+                    usageMetadata = usage,
+                    validationErrors = parsed.errors
+                )
+            }
+        } catch (e: Exception) {
+            PostRepEnrichmentResponse(
+                rawResponseJson = "",
+                enrichment = null,
+                isValid = false,
+                latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                validationErrors = listOf("Network error: ${e.message}")
+            )
+        }
     }
 
     override suspend fun checkApiKeyValidity(apiKey: String, modelId: String): Boolean = withContext(Dispatchers.IO) {
@@ -822,6 +1007,9 @@ class RecordingGeminiClient(
         return resp
     }
 
+    override suspend fun enrichCompletedRep(request: PostRepEnrichmentRequest): PostRepEnrichmentResponse =
+        delegate.enrichCompletedRep(request)
+
     override suspend fun checkApiKeyValidity(apiKey: String, modelId: String): Boolean =
         delegate.checkApiKeyValidity(apiKey, modelId)
 }
@@ -847,12 +1035,16 @@ enum class FakeGeminiBehavior {
  */
 class FakeGeminiClient(
     var behavior: FakeGeminiBehavior = FakeGeminiBehavior.VALID_FROM_KINEMATICS,
+    var simulatedDetectedVariant: String? = null,
     private val clock: Clock = SystemClock
 ) : GeminiClient {
 
     private val json = Json { prettyPrint = false; encodeDefaults = true }
     val recordedRequests = mutableListOf<DebriefRequest>()
     val recordedRequestJsons = mutableListOf<JsonObject>()
+    val recordedEnrichmentRequests = mutableListOf<PostRepEnrichmentRequest>()
+    var simulatedEnrichmentLatencyMs: Long = 850L
+    var simulatedEnrichmentOverrideJson: String? = null
     var callCount: Int = 0
         private set
 
@@ -870,7 +1062,8 @@ class FakeGeminiClient(
             liftType = request.liftType,
             ruleEvaluation = request.ruleEvaluation,
             segmentedReps = request.segmentedReps,
-            timeMapping = request.timeMapping
+            timeMapping = request.timeMapping,
+            detectedVariant = simulatedDetectedVariant ?: request.kinematicPayload.variant
         )
 
         return when (behavior) {
@@ -1067,6 +1260,35 @@ class FakeGeminiClient(
         }.also { resp ->
             recordInspectorSnapshot(request, resp, clock.nowMs())
         }
+    }
+
+    override suspend fun enrichCompletedRep(request: PostRepEnrichmentRequest): PostRepEnrichmentResponse {
+        recordedEnrichmentRequests += request
+        if (clock is com.example.formcoach.core.time.FakeClock && simulatedEnrichmentLatencyMs > 0L) {
+            clock.advanceByMs(simulatedEnrichmentLatencyMs)
+        }
+        val primaryFault = request.faultFlagsSummary
+            .split(",")
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?: "clean"
+        val defaultDto = PostRepEnrichmentDto(
+            id = primaryFault,
+            confidence = 0.89,
+            correctionCue = FaultDisplayNames.directionalCueFor(primaryFault, null, "Drive smoothly off the bottom."),
+            tip = "Stay tight through the transition and drive smoothly on the next rep."
+        )
+        val raw = simulatedEnrichmentOverrideJson
+            ?: json.encodeToString(PostRepEnrichmentDto.serializer(), defaultDto)
+        val parsed = PostRepEnrichmentContract.validateAndParse(raw)
+        return PostRepEnrichmentResponse(
+            rawResponseJson = raw,
+            enrichment = parsed.enrichment,
+            isValid = parsed.isValid,
+            latencyMs = simulatedEnrichmentLatencyMs,
+            usageMetadata = UsageMetadata(promptTokenCount = 1900, candidatesTokenCount = 85),
+            validationErrors = parsed.errors
+        )
     }
 
     override suspend fun checkApiKeyValidity(apiKey: String, modelId: String): Boolean {

@@ -69,10 +69,10 @@ object CueLibrary {
             faultId = "DL-1",
             liftType = LiftType.DEADLIFT,
             priorityRank = 5,
-            liveCue = "Bar over midfoot.",
-            betweenRepCue = null,
-            tip = "Start with the bar about an inch from your shins, over the middle of your foot.",
-            drill = null
+            liveCue = "Bring bar closer to shins.",
+            betweenRepCue = "Start bar closer to your shins.",
+            tip = "Roll the bar back until it sits about an inch from your shins over mid-foot.",
+            drill = "Paused setup checks before each pull"
         ),
         CueEntry(
             faultId = "DL-4",
@@ -153,7 +153,7 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 2,
             liveCue = null,
-            betweenRepCue = null,
+            betweenRepCue = "Push your knees out over toes.",
             tip = "Spread the floor and keep your knees tracking over your toes.",
             drill = "Banded squats; tempo squats"
         ),
@@ -171,7 +171,7 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 4,
             liveCue = null,
-            betweenRepCue = "Bar over midfoot.",
+            betweenRepCue = "Keep weight centered — bar drifted forward.",
             tip = "Keep the weight through your whole foot; don't let the bar drift over your toes.",
             drill = "Tempo squats"
         ),
@@ -210,6 +210,24 @@ object CueLibrary {
             betweenRepCue = "Stand all the way up.",
             tip = null,
             drill = null
+        ),
+        CueEntry(
+            faultId = "SQ-11",
+            liftType = LiftType.BACK_SQUAT,
+            priorityRank = 9,
+            liveCue = null,
+            betweenRepCue = "Drive up evenly — hips shifted sideways.",
+            tip = "Keep equal pressure through both feet coming out of the bottom so your hips stay centered.",
+            drill = "Paused squats focusing on centered drive"
+        ),
+        CueEntry(
+            faultId = "SQ-12",
+            liftType = LiftType.BACK_SQUAT,
+            priorityRank = 10,
+            liveCue = null,
+            betweenRepCue = null,
+            tip = "Drive your upper back and elbows up into the bar or pad so your chest stays proud.",
+            drill = "Paused SSB or front squats"
         ),
 
         // Bench press (priority order from Appendix B)
@@ -281,9 +299,18 @@ object CueLibrary {
             liftType = LiftType.BENCH_PRESS,
             priorityRank = 8,
             liveCue = null,
-            betweenRepCue = null,
+            betweenRepCue = "Press evenly with both arms.",
             tip = "Press evenly; check grip symmetry on the knurl.",
             drill = "Light-load even pressing"
+        ),
+        CueEntry(
+            faultId = "BP-ECC",
+            liftType = LiftType.BENCH_PRESS,
+            priorityRank = 9,
+            liveCue = "Control the descent.",
+            betweenRepCue = null,
+            tip = "Lower the bar smoothly onto your lower chest under control.",
+            drill = "3-second tempo bench press"
         ),
 
         // Overhead press (priority order from Appendix B)
@@ -340,6 +367,24 @@ object CueLibrary {
             betweenRepCue = "Strict press — no knee dip.",
             tip = "Lock your knees and squeeze your glutes before you press.",
             drill = "Seated press"
+        ),
+        CueEntry(
+            faultId = "OP-8",
+            liftType = LiftType.OVERHEAD_PRESS,
+            priorityRank = 7,
+            liveCue = null,
+            betweenRepCue = "Press evenly with both arms.",
+            tip = "Drive both hands up at the same speed so the bar stays level.",
+            drill = "Single-arm dumbbell overhead press; tempo strict press"
+        ),
+        CueEntry(
+            faultId = "OP-ECC",
+            liftType = LiftType.OVERHEAD_PRESS,
+            priorityRank = 8,
+            liveCue = "Control the descent.",
+            betweenRepCue = null,
+            tip = "Lower the bar smoothly back to your shoulders under control.",
+            drill = "3-second eccentric strict press"
         )
     )
 

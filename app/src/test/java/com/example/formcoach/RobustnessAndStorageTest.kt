@@ -317,8 +317,9 @@ class RobustnessAndStorageTest {
         val selfTest = DeviceSelfTest(context, settingsRepository, fakeGemini, clock)
         val report = selfTest.runFullSelfTest()
 
-        assertEquals(8, report.items.size)
-        assertTrue("Expected all 8 self-test items to pass, got: ${report.items}", report.allPassed)
+        assertEquals(9, report.items.size)
+        assertTrue("Expected all 9 self-test items (including MICROPHONE) to pass, got: ${report.items}", report.allPassed)
+        assertTrue(report.items.any { it.checkId == "MICROPHONE" })
         assertTrue(File(context.filesDir, "self_test_latest.json").exists())
 
         val exporter = DiagnosticsBundleExporter(
@@ -337,7 +338,7 @@ class RobustnessAndStorageTest {
 
         val decoded = lenientJson.decodeFromString(DiagnosticsBundle.serializer(), rawExportText)
         assertFalse(decoded.apiKeyIncluded)
-        assertEquals(8, decoded.selfTestReport.items.size)
+        assertEquals(9, decoded.selfTestReport.items.size)
     }
 
     @Test
@@ -599,5 +600,97 @@ class RobustnessAndStorageTest {
 
         controllerScope.cancel()
         dsScope.cancel()
+    }
+
+    @Test
+    fun `M6 NFR-5 StorageRetentionManager deletes expired unpinned raw videos keeps snippets metrics and baseline sets and warns below 2GB`() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val dayMs = 86_400_000L
+        val clock = FakeClock(nowMs)
+        val dao = database.dao()
+
+        val sessionId = dao.insertSession(com.example.formcoach.data.db.SessionEntity(lifterId = 1L, startedAt = nowMs - 25 * dayMs, endedAt = nowMs))
+
+        // 1. Expired unpinned set (20 days old > 14-day retention): video deleted, metrics & snippet kept!
+        val expiredVideo = File(tempDir, "expired_20d.mp4").apply { writeBytes(ByteArray(512) { 0x11 }) }
+        val keptSnippet = File(tempDir, "kept_snippet.mp4").apply { writeBytes(ByteArray(256) { 0x22 }) }
+        val expiredSetId = dao.insertSet(
+            com.example.formcoach.data.db.SetEntity(
+                sessionId = sessionId, lift = "DEADLIFT", variant = "CONVENTIONAL",
+                load = 120.0, units = "kg", targetReps = 3, cueMode = "MODE_A", cameraFacing = "REAR",
+                nearSide = "LEFT", framingStatus = "GREEN", scalePxPerCm = 3.5,
+                videoUri = expiredVideo.absolutePath, videoDurationMs = 12_000L, trimmedStartMs = 0L, trimmedEndMs = 12_000L,
+                recordingFps = 30, poseFpsStatsJson = "{}", status = "analyzed", createdAt = nowMs - 20 * dayMs
+            )
+        )
+        dao.insertRep(
+            com.example.formcoach.data.db.RepEntity(
+                setId = expiredSetId, repIndex = 1, counted = true, phaseTimestampsJson = "{}", durationsJson = "{}",
+                romCm = 52.0, barPathJson = "[]", maxBarDeviationCm = 2.0, peakVelocityMpS = 0.72, meanVelocityMpS = 0.54,
+                anglesAtKeyInstantsJson = "{}", hipShoulderRiseRatio = 1.1, faultsSummaryJson = "[]", notEvaluatedJson = "[]"
+            )
+        )
+        val reportId = dao.insertCoachReport(
+            com.example.formcoach.data.db.CoachReportEntity(
+                setId = expiredSetId, model = "gemini-4-carbon", mode = "deep", requestTokenEstimate = 5000,
+                latencyMs = 1000L, timeToSummaryMs = 300L, rawJson = "{}", summary = "Clean set.", issuesJson = "[]",
+                positivesJson = "[]", nextSetFocus = "Stay tight", safetyFlag = false, disagreementNotes = null,
+                cameraFeedback = null, createdAt = nowMs - 20 * dayMs
+            )
+        )
+        dao.insertSnippets(
+            listOf(
+                com.example.formcoach.data.db.SnippetEntity(
+                    reportId = reportId, issueFaultId = "DL-7", repIndicesJson = "[1]", startTsRawMs = 1000L, endTsRawMs = 4000L,
+                    fileUri = keptSnippet.absolutePath, overlayConfigJson = "{}"
+                )
+            )
+        )
+
+        // 2. Expired Personal-Baseline-pinned set (30 days old, referenced by BaselineEntity): video MUST survive!
+        val pinnedVideo = File(tempDir, "pinned_baseline_30d.mp4").apply { writeBytes(ByteArray(512) { 0x33 }) }
+        val pinnedSetId = dao.insertSet(
+            com.example.formcoach.data.db.SetEntity(
+                sessionId = sessionId, lift = "BACK_SQUAT", variant = "HIGH_BAR",
+                load = 100.0, units = "kg", targetReps = 3, cueMode = "MODE_A", cameraFacing = "REAR",
+                nearSide = "LEFT", framingStatus = "GREEN", scalePxPerCm = 3.5,
+                videoUri = pinnedVideo.absolutePath, videoDurationMs = 12_000L, trimmedStartMs = 0L, trimmedEndMs = 12_000L,
+                recordingFps = 30, poseFpsStatsJson = "{}", status = "analyzed", createdAt = nowMs - 30 * dayMs
+            )
+        )
+        val pinnedRepId = dao.insertRep(
+            com.example.formcoach.data.db.RepEntity(
+                setId = pinnedSetId, repIndex = 1, counted = true, phaseTimestampsJson = "{}", durationsJson = "{}",
+                romCm = 58.0, barPathJson = "[]", maxBarDeviationCm = 2.0, peakVelocityMpS = 0.80, meanVelocityMpS = 0.60,
+                anglesAtKeyInstantsJson = "{}", hipShoulderRiseRatio = 1.0, faultsSummaryJson = "[]", notEvaluatedJson = "[]",
+                isReference = true
+            )
+        )
+        dao.insertBaseline(
+            com.example.formcoach.data.db.BaselineEntity(
+                lifterId = 1L, lift = "BACK_SQUAT", variant = "HIGH_BAR", startAnglesJson = "{}",
+                romCm = 58.0, referenceRepId = pinnedRepId, normalizedLandmarkSequenceJson = "{}", createdAt = nowMs - 30 * dayMs
+            )
+        )
+
+        // Simulate 1.2 GB free (< 2.0 GB NFR-5 threshold)
+        val manager = com.example.formcoach.data.StorageRetentionManager(
+            context = context,
+            database = database,
+            clock = clock,
+            freeBytesProvider = { (1.2 * 1024 * 1024 * 1024).toLong() }
+        )
+        val status = manager.enforceRetentionAndEvaluateStorage(
+            appSettings = com.example.formcoach.core.config.ModelAndAppSettings(rawVideoRetentionDays = 14)
+        )
+
+        assertEquals(1, status.deletedExpiredSetVideosCount)
+        assertTrue(status.isLowStorageWarning)
+        assertFalse("Expired unpinned video file must be deleted", expiredVideo.exists())
+        assertNull(dao.getSetById(expiredSetId)?.videoUri)
+        assertEquals("Metrics/reps must be retained after video auto-deletion", 1, dao.getRepsForSet(expiredSetId).size)
+        assertTrue("Snippet clip must be retained after full-video auto-deletion", keptSnippet.exists())
+        assertTrue("Pinned Personal Baseline set video must be retained", pinnedVideo.exists())
+        assertNotNull(dao.getSetById(pinnedSetId)?.videoUri)
     }
 }

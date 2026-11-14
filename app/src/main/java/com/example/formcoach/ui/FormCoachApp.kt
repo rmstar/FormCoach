@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +84,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -102,6 +106,7 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.MediaResolution
 import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.SquatDepthMode
 import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.config.UploadPolicy
@@ -120,15 +125,30 @@ import com.example.formcoach.core.live.LiveFrameOutcome
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.RepPhase
+import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.state.SetState
+import com.example.formcoach.core.trends.LongitudinalTrendsCalculator
+import com.example.formcoach.core.trends.TrendDateRange
+import com.example.formcoach.core.trends.TrendRepInput
+import com.example.formcoach.core.trends.TrendSetInput
+import com.example.formcoach.core.voice.VoiceCommand
+import com.example.formcoach.core.voice.VoiceCommandContextState
+import com.example.formcoach.audio.VoiceCommandSource
+import com.example.formcoach.data.StorageStatusSummary
+import com.example.formcoach.data.db.BaselineEntity
+import com.example.formcoach.data.db.FaultEntity
 import com.example.formcoach.data.db.LifterProfileEntity
+import com.example.formcoach.data.db.RepEntity
 import com.example.formcoach.data.db.SetEntity
 import com.example.formcoach.data.settings.UsageSummary
 import com.example.formcoach.dev.DeviceSelfTestReport
@@ -149,6 +169,7 @@ import com.example.formcoach.ui.overlay.DebugOverlayCard
 import com.example.formcoach.ui.overlay.IssueBeforeAndFaultComparisonCard
 import com.example.formcoach.ui.overlay.PlaybackOverlayControls
 import com.example.formcoach.ui.overlay.SkeletonOverlay
+import com.example.formcoach.ui.overlay.VideoFrameBitmapCache
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import java.io.File
 import java.text.SimpleDateFormat
@@ -178,25 +199,28 @@ private fun VideoFrameThumbnail(
     modifier: Modifier = Modifier
 ) {
     val isRobolectric = remember { android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
-    var bitmap by remember(videoFile?.absolutePath, sampleAtMs) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(videoFile?.absolutePath, sampleAtMs) {
-        if (!isRobolectric && videoFile != null && videoFile.exists() && videoFile.length() > 1024L) {
-            bitmap = withContext(Dispatchers.IO) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(videoFile.absolutePath)
-                    retriever.getScaledFrameAtTime(
-                        sampleAtMs.coerceAtLeast(0L) * 1000L,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                        240,
-                        240
-                    ) ?: retriever.getFrameAtTime(sampleAtMs.coerceAtLeast(0L) * 1000L)
-                } catch (_: Throwable) {
-                    null
-                } finally {
-                    runCatching { retriever.release() }
-                }
+    var imageBitmap by remember(videoFile?.absolutePath, sampleAtMs) {
+        mutableStateOf(
+            if (isRobolectric) {
+                null
+            } else {
+                VideoFrameBitmapCache.getCached(
+                    file = videoFile,
+                    sampleAtMs = sampleAtMs,
+                    option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    maxDimPx = 240
+                )
             }
+        )
+    }
+    LaunchedEffect(videoFile?.absolutePath, sampleAtMs) {
+        if (!isRobolectric && imageBitmap == null && videoFile != null) {
+            imageBitmap = VideoFrameBitmapCache.decodeAsync(
+                file = videoFile,
+                sampleAtMs = sampleAtMs,
+                option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxDimPx = 240
+            )
         }
     }
     Box(
@@ -206,10 +230,10 @@ private fun VideoFrameThumbnail(
             .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp)),
         contentAlignment = Alignment.Center
     ) {
-        val bmp = bitmap
+        val bmp = imageBitmap
         if (bmp != null) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = bmp,
                 contentDescription = "Set video preview",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -273,8 +297,11 @@ fun FormCoachApp(
     val inspectorSnapshot by controller.inspectorSnapshotState.collectAsState()
     val allSets by controller.allSetsState.collectAsState()
     val allReps by controller.allRepsState.collectAsState()
+    val allFaults by controller.allFaultsState.collectAsState()
     val allReports by controller.allReportsState.collectAsState()
+    val storageStatus by controller.storageStatusState.collectAsState()
     val lifterProfile by controller.lifterProfileState.collectAsState()
+    val allBaselines by controller.allBaselinesState.collectAsState()
     val setupState by controller.setupState.collectAsState()
     val reviewState by controller.reviewDetailState.collectAsState()
     val selfTestReport by controller.selfTestReport.collectAsState()
@@ -297,6 +324,52 @@ fun FormCoachApp(
     }
     val repCountsBySetId = remember(allReps) {
         allReps.groupBy { it.setId }.mapValues { (_, reps) -> reps.count { it.counted } }
+    }
+    val trendSetInputs = remember(visibleHistorySets, allReps, allFaults) {
+        val repsBySet = allReps.groupBy { it.setId }
+        val faultsByRep = allFaults.groupBy { it.repId }
+        val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+        visibleHistorySets.mapNotNull { se ->
+            val lt = runCatching { LiftType.valueOf(se.lift) }.getOrNull() ?: return@mapNotNull null
+            val lv = runCatching { LiftVariant.valueOf(se.variant) }
+                .getOrDefault(SetProcessingRequest.defaultVariantFor(lt))
+            val units = if (se.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+            val repInputs = repsBySet[se.id].orEmpty().map { re ->
+                val (ecc, dwell, conc) = LongitudinalTrendsCalculator.parseDurationsJson(re.durationsJson)
+                val depthCm = LongitudinalTrendsCalculator.parseSquatDepthFromAnglesJson(re.anglesAtKeyInstantsJson)
+                val dbFaults = faultsByRep[re.id].orEmpty().map { it.faultId to it.severity }
+                val effectiveFaults = dbFaults.ifEmpty {
+                    val summaryIds = runCatching {
+                        lenientJson.decodeFromString(ListSerializer(String.serializer()), re.faultsSummaryJson)
+                    }.getOrDefault(emptyList())
+                    summaryIds.map { fid -> fid to 2 }
+                }
+                TrendRepInput(
+                    repIndex = re.repIndex,
+                    counted = re.counted,
+                    isReference = re.isReference,
+                    meanVelocityMpS = re.meanVelocityMpS,
+                    peakVelocityMpS = re.peakVelocityMpS,
+                    romCm = re.romCm,
+                    maxBarDeviationCm = re.maxBarDeviationCm,
+                    eccentricSec = ecc,
+                    bottomDwellSec = dwell,
+                    concentricSec = conc,
+                    squatDepthRelativeToKneeCm = depthCm,
+                    faultIdsWithSeverities = effectiveFaults
+                )
+            }
+            TrendSetInput(
+                setId = se.id,
+                sessionId = se.sessionId,
+                createdAtMs = se.createdAt,
+                liftType = lt,
+                variant = lv,
+                load = se.load,
+                units = units,
+                reps = repInputs
+            )
+        }
     }
     val summariesBySetId = remember(allReports) {
         val map = mutableMapOf<Long, String>()
@@ -326,10 +399,18 @@ fun FormCoachApp(
         }
     }
 
+    var reviewBackTargetName by rememberSaveable { mutableStateOf(AppScreen.HOME.name) }
+    val reviewBackTarget = runCatching { AppScreen.valueOf(reviewBackTargetName) }.getOrDefault(AppScreen.HOME)
     val currentScreen = runCatching { AppScreen.valueOf(savedScreenName) }.getOrDefault(AppScreen.HOME)
-    LaunchedEffect(currentScreen) {
+    LaunchedEffect(currentScreen, appSettings.voiceCommandsEnabled) {
         controller.isUserOnActiveCoachingOrReviewScreen =
             currentScreen == AppScreen.FRAMING_AND_ACTIVE_SET || currentScreen == AppScreen.POST_SET_REVIEW
+        if (currentScreen != AppScreen.FRAMING_AND_ACTIVE_SET && currentScreen != AppScreen.POST_SET_REVIEW) {
+            controller.voiceCommandSource.updateListeningState(
+                voiceCommandsEnabled = appSettings.voiceCommandsEnabled,
+                contextState = VoiceCommandContextState.INACTIVE_SCREEN
+            )
+        }
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -339,10 +420,10 @@ fun FormCoachApp(
     // System Back gesture support so the user is never trapped on any sub-screen
     BackHandler(enabled = currentScreen != AppScreen.HOME && currentScreen != AppScreen.FIRST_LAUNCH) {
         val target = when (currentScreen) {
+            AppScreen.POST_SET_REVIEW -> reviewBackTarget
             AppScreen.LIFTER_PROFILE,
             AppScreen.SET_SETUP,
             AppScreen.FRAMING_AND_ACTIVE_SET,
-            AppScreen.POST_SET_REVIEW,
             AppScreen.HISTORY,
             AppScreen.REPLAYER,
             AppScreen.SETTINGS -> AppScreen.HOME
@@ -388,6 +469,7 @@ fun FormCoachApp(
                     AppScreen.HOME -> HomeScreen(
                         recentSetsCount = visibleHistorySets.size,
                         lifterProfile = lifterProfile,
+                        storageStatus = storageStatus,
                         developerModeEnabled = appSettings.developerModeEnabled,
                         onStartLift = { lift ->
                             controller.selectLiftForNewSet(lift)
@@ -399,6 +481,7 @@ fun FormCoachApp(
                                 val spec = FormCoachController.defaultFixtureSpecForLift(lift)
                                 controller.executeSetAnalysisFromSpec(spec)
                                 initialReviewTab = 0
+                                reviewBackTargetName = AppScreen.HOME.name
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             }
                         },
@@ -412,6 +495,8 @@ fun FormCoachApp(
                     AppScreen.LIFTER_PROFILE -> LifterProfileScreen(
                         profile = lifterProfile,
                         defaultUnits = appSettings.defaultUnits,
+                        baselines = allBaselines,
+                        onDeleteBaseline = { baselineId -> controller.deleteBaseline(baselineId) },
                         onSave = { heightCm, units, expLevel, notes ->
                             controller.saveLifterProfile(heightCm, units, expLevel, notes)
                             navigateTo(AppScreen.HOME)
@@ -432,11 +517,16 @@ fun FormCoachApp(
                         appSettings = appSettings,
                         thresholds = thresholds,
                         lifterHeightCm = lifterProfile?.heightCm ?: 175.0,
+                        personalBaseline = controller.activePersonalBaselineFor(setupState.liftType, setupState.liftVariant),
                         preferLiveCameraByDefault = controller.preferLiveCameraByDefault,
                         cueAudioPlayer = controller.cueAudioPlayer,
+                        voiceCommandSource = controller.voiceCommandSource,
                         thermalState = thermalState,
                         lastCueLatencySample = lastCueLatency,
                         onUpdateSetup = { transform -> controller.updateSetupState(transform) },
+                        onUpdateAppSettings = { transform ->
+                            scope.launch { controller.settingsRepository.updateAppSettings(transform) }
+                        },
                         onToggleDimPreview = { enabled ->
                             scope.launch {
                                 controller.settingsRepository.updateAppSettings {
@@ -446,6 +536,7 @@ fun FormCoachApp(
                         },
                         onFinishLiveSummary = { liveSummary, recordedVideoFile ->
                             initialReviewTab = 0
+                            reviewBackTargetName = AppScreen.HOME.name
                             if (controller.preferLiveCameraByDefault) {
                                 // Navigate immediately & analyze on controller SupervisorJob scope so sets are never orphaned
                                 controller.startBackgroundLiveSetAnalysis(
@@ -465,6 +556,7 @@ fun FormCoachApp(
                         },
                         onFinishAndAnalyzeSet = { liveFrames, recordedVideoFile ->
                             initialReviewTab = 0
+                            reviewBackTargetName = AppScreen.HOME.name
                             scope.launch {
                                 if (liveFrames.isNotEmpty() && recordedVideoFile != null) {
                                     controller.executeSetAnalysisFromFrames(
@@ -489,7 +581,9 @@ fun FormCoachApp(
                         reviewState = reviewState,
                         appSettings = appSettings,
                         thresholds = thresholds,
+                        hasApiKey = hasApiKey,
                         initialTab = initialReviewTab,
+                        onNavigateBack = { navigateTo(reviewBackTarget) },
                         onFeedback = { reportId, thumbs ->
                             controller.submitFeedback(reportId, thumbs)
                         },
@@ -506,6 +600,11 @@ fun FormCoachApp(
                             scope.launch { controller.reanalyzeSet(setId, mode = DebriefMode.DEEP, deepHighDetail = true) }
                         },
                         onSaveNotes = { notes -> controller.updateCurrentSetNotes(notes) },
+                        onSaveLoad = { load, units -> controller.updateCurrentSetLoad(load, units) },
+                        onSpeakSummary = { controller.speakCurrentReviewSummary() },
+                        voiceCommandSource = controller.voiceCommandSource,
+                        onSaveAsBaseline = { controller.saveCurrentSetAsBaseline() },
+                        onPinReferenceRep = { setId, repId -> controller.pinReferenceRep(setId, repId) },
                         onDeleteVideoKeepMetrics = { controller.deleteCurrentSetVideoKeepMetrics() },
                         onOpenGroundTruth = { navigateTo(AppScreen.GROUND_TRUTH_LABEL) },
                         onOpenInspector = { navigateTo(AppScreen.REQUEST_INSPECTOR) },
@@ -514,28 +613,33 @@ fun FormCoachApp(
                         onGoToHistory = { navigateTo(AppScreen.HISTORY) }
                     )
 
-                    AppScreen.HISTORY -> HistoryScreen(
-                        sets = visibleHistorySets,
-                        repCountsBySetId = repCountsBySetId,
-                        summariesBySetId = summariesBySetId,
-                        onSelectSet = { setId ->
-                            scope.launch {
-                                initialReviewTab = 0
-                                controller.loadSetReview(setId)
-                                navigateTo(AppScreen.POST_SET_REVIEW)
-                            }
-                        },
-                        onWatchSetVideo = { setId ->
-                            scope.launch {
-                                initialReviewTab = 2
-                                controller.loadSetReview(setId)
-                                navigateTo(AppScreen.POST_SET_REVIEW)
-                            }
-                        },
-                        onDeleteSet = { setId ->
-                            controller.deleteSet(setId)
+                    AppScreen.HISTORY -> {
+                        LaunchedEffect(visibleHistorySets) {
+                            controller.prefetchHistoryLandmarks(visibleHistorySets.map { it.id })
                         }
-                    )
+                        HistoryScreen(
+                            sets = visibleHistorySets,
+                            trendSetInputs = trendSetInputs,
+                            thresholds = thresholds,
+                            repCountsBySetId = repCountsBySetId,
+                            summariesBySetId = summariesBySetId,
+                            onSelectSet = { setId ->
+                                initialReviewTab = 0
+                                reviewBackTargetName = AppScreen.HISTORY.name
+                                controller.openSetReviewFast(setId)
+                                navigateTo(AppScreen.POST_SET_REVIEW)
+                            },
+                            onWatchSetVideo = { setId ->
+                                initialReviewTab = 2
+                                reviewBackTargetName = AppScreen.HISTORY.name
+                                controller.openSetReviewFast(setId)
+                                navigateTo(AppScreen.POST_SET_REVIEW)
+                            },
+                            onDeleteSet = { setId ->
+                                controller.deleteSet(setId)
+                            }
+                        )
+                    }
 
                     AppScreen.REPLAYER -> ReplayerScreen(
                         replayResult = replayResult,
@@ -561,10 +665,11 @@ fun FormCoachApp(
                         appSettings = appSettings,
                         usageSummary = usageSummary,
                         hasApiKey = hasApiKey,
+                        requireHardwarePermissions = controller.preferLiveCameraByDefault,
                         exportedDiagnosticsFile = exportedDiagnosticsFile,
                         onSaveApiKey = { key -> controller.settingsRepository.apiKeyStore.setApiKey(key) },
                         onUpdateSettings = { transform ->
-                            scope.launch { controller.settingsRepository.updateAppSettings(transform) }
+                            controller.updateAppSettings(transform)
                         },
                         onOpenThresholdEditor = { navigateTo(AppScreen.THRESHOLD_EDITOR) },
                         onOpenUsageScreen = { navigateTo(AppScreen.USAGE) },
@@ -587,6 +692,7 @@ fun FormCoachApp(
 
                     AppScreen.THRESHOLD_EDITOR -> ThresholdEditorScreen(
                         thresholds = thresholds,
+                        baselines = allBaselines,
                         onUpdateThreshold = { key, value ->
                             scope.launch {
                                 controller.settingsRepository.updateThreshold(key, value)
@@ -803,6 +909,8 @@ fun FirstLaunchScreen(
 fun LifterProfileScreen(
     profile: LifterProfileEntity?,
     defaultUnits: LoadUnits,
+    baselines: List<BaselineEntity> = emptyList(),
+    onDeleteBaseline: (Long) -> Unit = {},
     onSave: (Double, LoadUnits, String, String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -869,6 +977,67 @@ fun LifterProfileScreen(
                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().testTag("input_profile_notes")
             )
+
+            HorizontalDivider(color = Color(0xFF334155))
+            Text(
+                text = "Personal Baselines",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            if (baselines.isEmpty()) {
+                Text(
+                    text = "No personal baselines saved yet. Open any clean set in Workout History and tap \"Save Set as Personal Baseline\" to calibrate your natural proportions.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    modifier = Modifier.testTag("profile_no_baselines")
+                )
+            } else {
+                for (bl in baselines) {
+                    val liftName = runCatching { LiftType.valueOf(bl.lift).displayName }.getOrDefault(bl.lift)
+                    val variantName = runCatching { LiftVariant.valueOf(bl.variant).displayName }.getOrDefault(bl.variant)
+                    val angles = BaselineCalculator.decodeStartAnglesJson(bl.startAnglesJson)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+                        modifier = Modifier.fillMaxWidth().testTag("profile_baseline_card_${bl.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "$liftName • $variantName",
+                                    color = Color(0xFF00E676),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Start back %.0f° • Calibrated ROM %.0f cm",
+                                        angles?.backAngleDeg ?: 0.0,
+                                        bl.romCm
+                                    ),
+                                    color = Color(0xFFB0BEC5),
+                                    fontSize = 12.sp
+                                )
+                                val dateStr = formatWorkoutTimestamp(bl.createdAt)
+                                if (dateStr.isNotBlank()) {
+                                    Text(text = dateStr, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onDeleteBaseline(bl.id) },
+                                modifier = Modifier.testTag("btn_clear_baseline_${bl.id}")
+                            ) {
+                                Text("Clear", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
         Spacer(modifier = Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -901,6 +1070,7 @@ fun LifterProfileScreen(
 fun HomeScreen(
     recentSetsCount: Int,
     lifterProfile: LifterProfileEntity?,
+    storageStatus: StorageStatusSummary = StorageStatusSummary(),
     developerModeEnabled: Boolean = false,
     onStartLift: (LiftType) -> Unit,
     onQuickImportFixtureAndAnalyze: (LiftType) -> Unit,
@@ -947,12 +1117,32 @@ fun HomeScreen(
             }
         }
 
+        if (storageStatus.isLowStorageWarning) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF4A1D1D)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("banner_low_storage")
+            ) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Low phone storage (%.2f GB free). Free up space or delete old set videos in History so recordings don't stop early.",
+                        storageStatus.freeStorageGb
+                    ),
+                    color = Color(0xFFFFCA28),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
         for (lift in LiftType.entries) {
             val setupHint = when (lift) {
                 LiftType.DEADLIFT -> "Side view • Place phone at hip-to-knee height (2.5–4 m away)"
-                LiftType.BACK_SQUAT -> "Side view • Place phone at hip height (2.5–4 m away)"
-                LiftType.BENCH_PRESS -> "Side view • Place phone at bench height showing shoulder & bar"
-                LiftType.OVERHEAD_PRESS -> "Side view • Leave room above head for full lockout"
+                LiftType.BACK_SQUAT -> "Side or front view • Barbell, SSB & Box Squat auto-detected (2.5–4 m away)"
+                LiftType.BENCH_PRESS -> "Side or foot-end view • Flat, Paused, Close-Grip & Incline auto-detected"
+                LiftType.OVERHEAD_PRESS -> "Side or front view • Strict & Push Press auto-detected • Leave overhead room"
             }
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1A222D)),
@@ -1247,11 +1437,14 @@ fun FramingAndActiveSetScreen(
     appSettings: ModelAndAppSettings,
     thresholds: ThresholdConfig,
     lifterHeightCm: Double = 175.0,
+    personalBaseline: PersonalBaseline? = null,
     preferLiveCameraByDefault: Boolean = false,
     cueAudioPlayer: CueAudioPlayer = remember { FakeCueAudioPlayer() },
+    voiceCommandSource: VoiceCommandSource? = null,
     thermalState: ThermalStateSnapshot = ThermalStateSnapshot(),
     lastCueLatencySample: CueLatencySample? = null,
     onUpdateSetup: ((SetSetupUiState) -> SetSetupUiState) -> Unit = {},
+    onUpdateAppSettings: ((ModelAndAppSettings) -> ModelAndAppSettings) -> Unit = {},
     onToggleDimPreview: (Boolean) -> Unit = {},
     onFinishLiveSummary: ((LiveCompletedSetSummary, File?) -> Unit)? = null,
     onFinishAndAnalyzeSet: (List<PoseFrame>, File?) -> Unit,
@@ -1358,7 +1551,9 @@ fun FramingAndActiveSetScreen(
         setupState.cueTimingMode,
         appSettings.positiveReinforcementEnabled,
         appSettings.countRepsAloud,
+        appSettings.squatDepthMode,
         lifterHeightCm,
+        personalBaseline,
         thresholds,
         useLiveCameraSource
     ) {
@@ -1369,6 +1564,8 @@ fun FramingAndActiveSetScreen(
             positiveReinforcementEnabled = appSettings.positiveReinforcementEnabled,
             countRepsAloud = appSettings.countRepsAloud,
             profileHeightCm = lifterHeightCm,
+            baseline = personalBaseline,
+            squatDepthMode = appSettings.squatDepthMode,
             thresholds = thresholds
         )
     }
@@ -1449,6 +1646,36 @@ fun FramingAndActiveSetScreen(
     }
 
     // Spoken voice countdown ("5 ... 4 ... 3 ... 2 ... 1 ... Recording.")
+    val activeVoiceContext = when {
+        !isRecordingSessionActive -> VoiceCommandContextState.FRAMING
+        latestOutcome?.stateSnapshot?.state == SetState.PAUSE -> VoiceCommandContextState.PAUSE
+        else -> VoiceCommandContextState.ACTIVE_REP
+    }
+    LaunchedEffect(voiceCommandSource, appSettings.voiceCommandsEnabled, activeVoiceContext) {
+        voiceCommandSource?.updateListeningState(appSettings.voiceCommandsEnabled, activeVoiceContext)
+    }
+    LaunchedEffect(voiceCommandSource) {
+        voiceCommandSource?.commandsFlow?.collect { cmd ->
+            when (cmd) {
+                VoiceCommand.START_SET -> {
+                    if (!isRecordingSessionActive && voiceCountdownRemaining == 0) {
+                        if (latestSetupState.startCountdownSec > 0) {
+                            voiceCountdownRemaining = latestSetupState.startCountdownSec
+                        } else {
+                            startRecordingNow()
+                        }
+                    }
+                }
+                VoiceCommand.END_SET -> {
+                    if (isRecordingSessionActive || voiceCountdownRemaining > 0) {
+                        stopRecordingAndAnalyze()
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+
     LaunchedEffect(voiceCountdownRemaining) {
         if (voiceCountdownRemaining > 0) {
             speakSystemCueIfAudible(voiceCountdownRemaining.toString())
@@ -1694,6 +1921,8 @@ fun FramingAndActiveSetScreen(
             lowConfidence = isRecordingSessionActive && (latestOutcome?.lowConfidenceActive == true),
             isRecording = recordingVisualActive,
             setupGhostSpec = activeSetupGhost,
+            liftVariant = setupState.liftVariant,
+            squatDepthMode = appSettings.squatDepthMode,
             currentSetState = if (isRecordingSessionActive) (latestOutcome?.stateSnapshot?.state ?: SetState.SETUP) else SetState.FRAMING,
             elapsedSetSec = if (recordingVisualActive) recordingElapsedSec else null,
             thresholds = thresholds,
@@ -2093,14 +2322,56 @@ fun FramingAndActiveSetScreen(
                         )
 
                         if (variantsForLift.size > 1) {
-                            Text("Style", color = Color(0xFFB0BEC5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Style / Bar Variation", color = Color(0xFFB0BEC5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = !setupState.variantLockedByUser,
+                                    onClick = {
+                                        onUpdateSetup {
+                                            it.copy(
+                                                liftVariant = SetProcessingRequest.defaultVariantFor(setupState.liftType),
+                                                variantLockedByUser = false
+                                            )
+                                        }
+                                    },
+                                    label = { Text("Auto-detect") },
+                                    modifier = Modifier.testTag("chip_setup_variant_auto")
+                                )
                                 for (v in variantsForLift) {
                                     FilterChip(
-                                        selected = setupState.liftVariant == v,
-                                        onClick = { onUpdateSetup { it.copy(liftVariant = v) } },
+                                        selected = setupState.variantLockedByUser && setupState.liftVariant == v,
+                                        onClick = {
+                                            onUpdateSetup {
+                                                it.copy(liftVariant = v, variantLockedByUser = true)
+                                            }
+                                        },
                                         label = { Text(v.displayName) },
                                         modifier = Modifier.testTag("chip_setup_variant_${v.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (setupState.liftType == LiftType.BACK_SQUAT) {
+                            Text("Squat Depth Standard", color = Color(0xFFB0BEC5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                for (depthMode in SquatDepthMode.entries) {
+                                    val label = if (depthMode == SquatDepthMode.COMPETITION) {
+                                        "Competition (Below Parallel)"
+                                    } else {
+                                        "Parallel"
+                                    }
+                                    FilterChip(
+                                        selected = appSettings.squatDepthMode == depthMode,
+                                        onClick = { onUpdateAppSettings { it.copy(squatDepthMode = depthMode) } },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("chip_squat_depth_${depthMode.name.lowercase()}")
                                     )
                                 }
                             }
@@ -2184,13 +2455,20 @@ fun PostSetReviewScreen(
     reviewState: SetReviewDetailState,
     appSettings: ModelAndAppSettings,
     thresholds: ThresholdConfig,
+    hasApiKey: Boolean = false,
     initialTab: Int = 0,
+    onNavigateBack: () -> Unit = {},
     onFeedback: (Long, String) -> Unit,
     onIssueFeedback: (Long, Int, String, String) -> Unit = { _, _, _, _ -> },
     onAnalyzeNow: (Long) -> Unit = {},
     onQuickFlashDebrief: (Long) -> Unit = {},
     onReanalyzeDeep: (Long) -> Unit = {},
     onSaveNotes: (String) -> Unit = {},
+    onSaveLoad: (Double?, LoadUnits) -> Unit = { _, _ -> },
+    onSpeakSummary: () -> Unit = {},
+    voiceCommandSource: VoiceCommandSource? = null,
+    onSaveAsBaseline: () -> Unit = {},
+    onPinReferenceRep: (Long, Long) -> Unit = { _, _ -> },
     onDeleteVideoKeepMetrics: () -> Unit = {},
     onOpenGroundTruth: () -> Unit = {},
     onOpenInspector: () -> Unit = {},
@@ -2205,10 +2483,19 @@ fun PostSetReviewScreen(
     var selectedOverlayIdx by rememberSaveable { mutableIntStateOf(0) }
     var activeSnippetStartRawMs by rememberSaveable { mutableStateOf<Long?>(null) }
     var activeSnippetEndRawMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedRepClipNumber by rememberSaveable { mutableStateOf<Int?>(null) }
+    var playingIssueSnippetMode by rememberSaveable { mutableStateOf(false) }
+    var videoSelectionNonce by rememberSaveable { mutableIntStateOf(0) }
+    var externalSeekOffsetMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var externalSeekNonce by rememberSaveable { mutableIntStateOf(0) }
     var notesInput by rememberSaveable(reviewState.setEntity?.id, reviewState.setEntity?.notes) {
         mutableStateOf(reviewState.setEntity?.notes ?: "")
     }
     val isRobolectricTest = remember { android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
+    val hasRealSetVideo = remember(reviewState.setEntity?.videoUri) {
+        val f = reviewState.setEntity?.videoUri?.let(::File)
+        !isRobolectricTest && f != null && f.exists() && f.length() > 1024L
+    }
 
     val json = remember { Json { ignoreUnknownKeys = true } }
     val issues: List<CoachReportIssueDto> = remember(reviewState.report?.issuesJson) {
@@ -2230,21 +2517,43 @@ fun PostSetReviewScreen(
         }.toSet()
     }
 
-    val nearSideForReview = remember(reviewState.setEntity?.nearSide) {
-        runCatching { BodySide.valueOf(reviewState.setEntity?.nearSide ?: "LEFT") }.getOrDefault(BodySide.LEFT)
-    }
-
-    val playbackFrames = remember(reviewState.processedBundle, reviewState.setEntity?.landmarkFileUri) {
-        reviewState.processedBundle?.localizedSet?.smoothedFrames ?: run {
-            val uri = reviewState.setEntity?.landmarkFileUri
-            if (!uri.isNullOrBlank() && File(uri).exists()) {
-                runCatching {
-                    LandmarkStreamFile.fromJsonString(File(uri).readText()).smoothedFrames()
-                }.getOrDefault(emptyList())
+    val positives: List<String> = remember(
+        reviewState.report?.positivesJson,
+        reviewState.setEntity?.lift,
+        reviewState.reps,
+        measuredFaultIdsInSet
+    ) {
+        val rawPositives = reviewState.report?.positivesJson
+        val decoded = if (rawPositives.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                json.decodeFromString(ListSerializer(String.serializer()), rawPositives)
+            }.getOrDefault(emptyList())
+                .map { FaultDisplayNames.sanitizeUserText(it) }
+                .filter { it.isNotBlank() }
+        }
+        if (decoded.isNotEmpty()) {
+            decoded
+        } else {
+            val countedCount = reviewState.reps.count { it.counted }
+            if (countedCount > 0) {
+                val lt = runCatching {
+                    LiftType.valueOf(reviewState.setEntity?.lift ?: "DEADLIFT")
+                }.getOrDefault(LiftType.DEADLIFT)
+                FaultDisplayNames.positiveHighlightsForSet(lt, countedCount, measuredFaultIdsInSet)
             } else {
                 emptyList()
             }
         }
+    }
+
+    val nearSideForReview = remember(reviewState.setEntity?.nearSide) {
+        runCatching { BodySide.valueOf(reviewState.setEntity?.nearSide ?: "LEFT") }.getOrDefault(BodySide.LEFT)
+    }
+
+    val playbackFrames = remember(reviewState.processedBundle, reviewState.smoothedFrames) {
+        reviewState.processedBundle?.localizedSet?.smoothedFrames ?: reviewState.smoothedFrames
     }
 
     // Slice frames to the active issue snippet window when watching a specific rep's clip
@@ -2294,12 +2603,15 @@ fun PostSetReviewScreen(
     var currentFrameIdx by remember(displayedPlaybackFrames.size, activeSnippetStartRawMs) {
         mutableIntStateOf(0)
     }
-    var playbackSpeed by rememberSaveable { mutableFloatStateOf(0.5f) }
-    var isPlaying by rememberSaveable { mutableStateOf(false) }
+    var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
+    var isPlaying by rememberSaveable(reviewState.setEntity?.id, initialTab) {
+        mutableStateOf(!isRobolectricTest && initialTab == 2)
+    }
     var loopEnabled by rememberSaveable { mutableStateOf(true) }
 
-    LaunchedEffect(isPlaying, playbackSpeed, loopEnabled, displayedPlaybackFrames.size) {
-        if (isPlaying && !isRobolectricTest && displayedPlaybackFrames.size > 1) {
+    // Only run synthetic frame ticker when no real MP4 video exists (otherwise ExoPlayer drives currentFrameIdx cleanly)
+    LaunchedEffect(isPlaying, playbackSpeed, loopEnabled, displayedPlaybackFrames.size, hasRealSetVideo) {
+        if (isPlaying && !hasRealSetVideo && !isRobolectricTest && displayedPlaybackFrames.size > 1) {
             val delayMs = (33f / playbackSpeed.coerceAtLeast(0.1f)).toLong().coerceAtLeast(16L)
             while (isPlaying) {
                 delay(delayMs.milliseconds)
@@ -2316,6 +2628,78 @@ fun PostSetReviewScreen(
     }
 
     val countedReps = remember(reviewState.reps) { reviewState.reps.filter { it.counted } }
+    val setVbtSummary = remember(reviewState.setEntity, reviewState.reps, thresholds) {
+        val se = reviewState.setEntity ?: return@remember null
+        val lt = runCatching { LiftType.valueOf(se.lift) }.getOrDefault(LiftType.DEADLIFT)
+        val lv = runCatching { LiftVariant.valueOf(se.variant) }
+            .getOrDefault(SetProcessingRequest.defaultVariantFor(lt))
+        val u = if (se.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+        val repInputs = reviewState.reps.map { re ->
+            val (ecc, dwell, conc) = LongitudinalTrendsCalculator.parseDurationsJson(re.durationsJson)
+            val depthCm = LongitudinalTrendsCalculator.parseSquatDepthFromAnglesJson(re.anglesAtKeyInstantsJson)
+            val fIds = runCatching {
+                json.decodeFromString(ListSerializer(String.serializer()), re.faultsSummaryJson)
+            }.getOrDefault(emptyList())
+            TrendRepInput(
+                repIndex = re.repIndex,
+                counted = re.counted,
+                isReference = re.isReference,
+                meanVelocityMpS = re.meanVelocityMpS,
+                peakVelocityMpS = re.peakVelocityMpS,
+                romCm = re.romCm,
+                maxBarDeviationCm = re.maxBarDeviationCm,
+                eccentricSec = ecc,
+                bottomDwellSec = dwell,
+                concentricSec = conc,
+                squatDepthRelativeToKneeCm = depthCm,
+                faultIdsWithSeverities = fIds.map { it to 2 }
+            )
+        }
+        LongitudinalTrendsCalculator.summarizeSet(
+            TrendSetInput(
+                setId = se.id,
+                sessionId = se.sessionId,
+                createdAtMs = se.createdAt,
+                liftType = lt,
+                variant = lv,
+                load = se.load,
+                units = u,
+                reps = repInputs
+            ),
+            thresholds = thresholds
+        )
+    }
+
+    LaunchedEffect(voiceCommandSource, appSettings.voiceCommandsEnabled) {
+        voiceCommandSource?.updateListeningState(appSettings.voiceCommandsEnabled, VoiceCommandContextState.REVIEW)
+    }
+    LaunchedEffect(voiceCommandSource, countedReps) {
+        voiceCommandSource?.commandsFlow?.collect { cmd ->
+            when (cmd) {
+                VoiceCommand.WHAT_HAPPENED -> onSpeakSummary()
+                VoiceCommand.REPLAY_LAST_REP -> {
+                    val lastRep = countedReps.lastOrNull()
+                    if (lastRep != null) {
+                        val pts = runCatching {
+                            json.decodeFromString(PhaseTimestamps.serializer(), lastRep.phaseTimestampsJson)
+                        }.getOrNull()
+                        if (pts != null && pts.repEndMs > pts.repStartMs) {
+                            activeSnippetStartRawMs = (pts.repStartMs - 400L).coerceAtLeast(0L)
+                            activeSnippetEndRawMs = pts.repEndMs + 400L
+                        } else {
+                            activeSnippetStartRawMs = null
+                            activeSnippetEndRawMs = null
+                        }
+                        selectedRepClipNumber = lastRep.repIndex
+                        playingIssueSnippetMode = false
+                        videoSelectionNonce += 1
+                        selectedTab = 2
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
     val meanVel = remember(countedReps) {
         if (countedReps.isEmpty()) 0.0 else countedReps.map { it.meanVelocityMpS }.average()
     }
@@ -2363,12 +2747,32 @@ fun PostSetReviewScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "$friendlyLiftName Review",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = onNavigateBack,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(36.dp).testTag("btn_review_back")
+                ) {
+                    Text(
+                        text = "← Back",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = "$friendlyLiftName Review",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
             Text(
                 text = friendlyStatusLabel,
                 fontSize = 13.sp,
@@ -2386,14 +2790,12 @@ fun PostSetReviewScreen(
                 String.format(Locale.US, " • %.0f%% speed drop", velocityLossPct)
             } else ""
             val tsFormatted = formatWorkoutTimestamp(se.createdAt)
-            if (tsFormatted.isNotBlank()) {
-                Text(
-                    text = tsFormatted,
-                    color = Color(0xFF94A3B8),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 2.dp).testTag("review_timestamp_header")
-                )
-            }
+            OptionalPostSetWeightChipRow(
+                timestampLabel = tsFormatted,
+                currentLoad = se.load,
+                currentUnits = se.units,
+                onSaveLoad = onSaveLoad
+            )
             Text(
                 text = String.format(
                     Locale.US,
@@ -2442,6 +2844,10 @@ fun PostSetReviewScreen(
                 onClick = {
                     activeSnippetStartRawMs = null
                     activeSnippetEndRawMs = null
+                    selectedRepClipNumber = null
+                    playingIssueSnippetMode = false
+                    videoSelectionNonce += 1
+                    isPlaying = !isRobolectricTest
                     selectedTab = 2
                 },
                 text = { Text("Video", maxLines = 1, softWrap = false) },
@@ -2541,13 +2947,90 @@ fun PostSetReviewScreen(
                             fontSize = 14.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
+                        val rawSummary = reviewState.report?.summary
+                            ?: reviewState.streamingSummary.ifBlank { "Analyzing your video…" }
                         Text(
-                            text = reviewState.report?.summary ?: reviewState.streamingSummary.ifBlank { "Analyzing your video…" },
+                            text = FaultDisplayNames.sanitizeUserText(rawSummary),
                             color = Color.White,
                             fontSize = 16.sp,
                             lineHeight = 22.sp,
                             modifier = Modifier.testTag("review_summary_text")
                         )
+                    }
+                }
+
+                // Upgrade to Gemini Carbon video review in one tap when API key is present on an on-device set
+                if (hasApiKey && setEnt != null && setEnt.videoUri != null && reviewState.report?.mode == "rules_only") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A283B)),
+                        modifier = Modifier.fillMaxWidth().testTag("card_run_carbon_review")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Gemini Carbon Video Review Ready",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "Send your set video to Gemini Carbon for deeper visual form coaching.",
+                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Button(
+                                onClick = { onAnalyzeNow(setEnt.id) },
+                                enabled = !reviewState.isAnalyzing,
+                                modifier = Modifier.testTag("btn_run_carbon_review")
+                            ) {
+                                Text("Analyze Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                // Positive habit reinforcement: highlight what went well on the lift!
+                if (positives.isNotEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF102A22)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("card_what_went_well")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "What You Did Well",
+                                color = Color(0xFF00E676),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            for (pos in positives) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = "✓",
+                                        color = Color(0xFF00E676),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = pos,
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2575,6 +3058,9 @@ fun PostSetReviewScreen(
                                         .clickable {
                                             activeSnippetStartRawMs = null
                                             activeSnippetEndRawMs = null
+                                            selectedRepClipNumber = null
+                                            playingIssueSnippetMode = false
+                                            videoSelectionNonce += 1
                                             currentFrameIdx = 0
                                             playbackSpeed = 1.0f
                                             isPlaying = !isRobolectricTest
@@ -2589,7 +3075,7 @@ fun PostSetReviewScreen(
                                         fontSize = 14.sp
                                     )
                                     Text(
-                                        text = "Watch the full set or jump straight to any rep in slow motion",
+                                        text = "Watch the full set or tap any rep to replay it",
                                         color = Color(0xFF94A3B8),
                                         fontSize = 12.sp
                                     )
@@ -2598,6 +3084,9 @@ fun PostSetReviewScreen(
                                     onClick = {
                                         activeSnippetStartRawMs = null
                                         activeSnippetEndRawMs = null
+                                        selectedRepClipNumber = null
+                                        playingIssueSnippetMode = false
+                                        videoSelectionNonce += 1
                                         currentFrameIdx = 0
                                         playbackSpeed = 1.0f
                                         isPlaying = !isRobolectricTest
@@ -2621,14 +3110,17 @@ fun PostSetReviewScreen(
                                             selected = false,
                                             onClick = {
                                                 if (pts != null) {
-                                                    activeSnippetStartRawMs = (pts.repStartMs - 400L).coerceAtLeast(0L)
-                                                    activeSnippetEndRawMs = pts.repEndMs + 400L
+                                                    activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
+                                                    activeSnippetEndRawMs = pts.repEndMs + 300L
                                                 } else {
                                                     activeSnippetStartRawMs = null
                                                     activeSnippetEndRawMs = null
                                                 }
+                                                selectedRepClipNumber = rep.repIndex
+                                                playingIssueSnippetMode = false
+                                                videoSelectionNonce += 1
                                                 currentFrameIdx = 0
-                                                playbackSpeed = 0.5f
+                                                playbackSpeed = 1.0f
                                                 loopEnabled = true
                                                 isPlaying = !isRobolectricTest
                                                 selectedTab = 2
@@ -2671,8 +3163,13 @@ fun PostSetReviewScreen(
                     val matchingSnippet = reviewState.snippets.getOrNull(idx)
                     val issueFeedback = reviewState.feedbackByIssueIndex[idx + 1]
 
-                    // Locate the exact Start-of-Rep and Fault-Moment frames for the inline visual comparison strip
+                    // Locate the exact biomechanically relevant phase frame(s) for the Coach Telestrator card
                     val targetRepNum = issue.reps.firstOrNull() ?: 1
+                    val visualExampleRepLabel = when {
+                        issue.reps.isEmpty() -> "Example Rep"
+                        issue.reps.size == 1 -> "Rep ${issue.reps.first()}"
+                        else -> "Example: Rep $targetRepNum"
+                    }
                     val targetRepEntity = reviewState.reps.firstOrNull { it.repIndex == targetRepNum }
                         ?: reviewState.reps.firstOrNull()
                     val repPhaseTs = remember(targetRepEntity?.phaseTimestampsJson) {
@@ -2683,7 +3180,8 @@ fun PostSetReviewScreen(
                     val comparisonFrames: Pair<PoseFrame, PoseFrame>? = remember(
                         playbackFrames,
                         repPhaseTs,
-                        issue.id
+                        issue.id,
+                        nearSideForReview
                     ) {
                         if (playbackFrames.size < 2) {
                             null
@@ -2692,26 +3190,68 @@ fun PostSetReviewScreen(
                             val startF = playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - startTs) }
                                 ?: playbackFrames.first()
                             val faultF = when (issue.id.trim().uppercase()) {
+                                // Static setup faults: show actual setup posture on the floor/rack (never mid-pull!)
+                                "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "OP-4", "OP-6", "BP-2", "BP-6" -> startF
+
+                                // Liftoff / launch faults: right as the bar breaks the floor/shoulders
+                                "DL-6", "OP-5" -> {
+                                    val liftOffTs = startTs + 120L
+                                    playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - liftOffTs) } ?: startF
+                                }
+
+                                // Two-step hip-shoot sequence: liftoff vs peak early hip rise
                                 "DL-7", "SQ-2" -> {
                                     val firstPullFrames = playbackFrames.filter {
-                                        it.timestampMs in (repPhaseTs.concentricStartMs + 30L)..repPhaseTs.midPointMs
+                                        it.timestampMs in (startTs + 50L)..repPhaseTs.midPointMs
                                     }
                                     firstPullFrames.minByOrNull { f ->
                                         com.example.formcoach.core.pose.Geometry.backAngle(f, nearSideForReview, thresholds)?.degrees ?: 90.0
                                     } ?: playbackFrames.minByOrNull {
-                                        val span = (repPhaseTs.midPointMs - repPhaseTs.concentricStartMs).coerceAtLeast(180L)
-                                        kotlin.math.abs(it.timestampMs - (repPhaseTs.concentricStartMs + (span * 40L) / 100L))
+                                        val span = (repPhaseTs.midPointMs - startTs).coerceAtLeast(180L)
+                                        kotlin.math.abs(it.timestampMs - (startTs + (span * 40L) / 100L))
                                     } ?: playbackFrames.last()
                                 }
-                                "SQ-1", "SQ-4", "SQ-5", "SQ-7", "BP-1" -> {
+
+                                // Bar horizontal drift during concentric pull/press/ascent
+                                "DL-8", "SQ-3", "SQ-7", "OP-2", "BP-3" -> {
+                                    val concEnd = (repPhaseTs.lockoutMs - 60L).coerceAtLeast(startTs + 80L)
+                                    val concFrames = playbackFrames.filter { it.timestampMs in (startTs + 60L)..concEnd }
+                                    val wrIdx = com.example.formcoach.core.pose.SideLandmarkIndices.wrist(nearSideForReview)
+                                    val anIdx = com.example.formcoach.core.pose.SideLandmarkIndices.ankle(nearSideForReview)
+                                    concFrames.maxByOrNull { f ->
+                                        kotlin.math.abs(f.imageLandmark(wrIdx).x - f.imageLandmark(anIdx).x)
+                                    } ?: playbackFrames.minByOrNull {
+                                        kotlin.math.abs(it.timestampMs - repPhaseTs.midPointMs)
+                                    } ?: playbackFrames.last()
+                                }
+
+                                // Bottom of squat / bench chest touch
+                                "SQ-1", "SQ-4", "SQ-5", "SQ-8", "SQ-9", "BP-1", "BP-4", "BP-5", "BP-8", "BP-9" -> {
                                     val bTs = repPhaseTs.bottomMs ?: repPhaseTs.midPointMs
                                     playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - bTs) } ?: playbackFrames.last()
                                 }
+
+                                // Top lockout
                                 "DL-9", "DL-10", "SQ-6", "BP-7", "OP-1", "OP-3" -> {
-                                    playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - repPhaseTs.lockoutMs) } ?: playbackFrames.last()
+                                    val topTs = if (repPhaseTs.eccentricStartMs > repPhaseTs.lockoutMs + 350L) {
+                                        (repPhaseTs.lockoutMs + repPhaseTs.eccentricStartMs) / 2L
+                                    } else {
+                                        repPhaseTs.lockoutMs
+                                    }
+                                    playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - topTs) } ?: playbackFrames.last()
                                 }
+
+                                // Deadlift descent: early knee bend as the bar approaches knee height on the way down
+                                "DL-11" -> {
+                                    val eccStart = repPhaseTs.eccentricStartMs.takeIf { it >= repPhaseTs.lockoutMs }
+                                        ?: repPhaseTs.lockoutMs
+                                    val eccSpan = (repPhaseTs.repEndMs - eccStart).coerceAtLeast(350L)
+                                    val descentTs = eccStart + (eccSpan * 38L) / 100L
+                                    playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - descentTs) } ?: playbackFrames.last()
+                                }
+
                                 else -> {
-                                    val midTs = (repPhaseTs.concentricStartMs + repPhaseTs.lockoutMs) / 2L
+                                    val midTs = (startTs + repPhaseTs.lockoutMs) / 2L
                                     playbackFrames.minByOrNull { kotlin.math.abs(it.timestampMs - midTs) } ?: playbackFrames.last()
                                 }
                             }
@@ -2719,6 +3259,36 @@ fun PostSetReviewScreen(
                         } else {
                             playbackFrames.first() to playbackFrames[playbackFrames.size / 2]
                         }
+                    }
+
+                    val hasPlayableMedia = setEnt?.videoUri != null || playbackFrames.isNotEmpty()
+                    val triggerWatchIssueSlowMo: (() -> Unit)? = if (matchingSnippet != null || (hasPlayableMedia && repPhaseTs != null)) {
+                        {
+                            if (matchingSnippet != null) {
+                                val rawSpan = matchingSnippet.endTsRawMs - matchingSnippet.startTsRawMs
+                                if (rawSpan < 2_000L && repPhaseTs != null) {
+                                    activeSnippetStartRawMs = (repPhaseTs.repStartMs - 300L).coerceAtLeast(0L)
+                                    activeSnippetEndRawMs = repPhaseTs.repEndMs + 300L
+                                } else {
+                                    activeSnippetStartRawMs = matchingSnippet.startTsRawMs
+                                    activeSnippetEndRawMs = matchingSnippet.endTsRawMs
+                                }
+                            } else if (repPhaseTs != null) {
+                                activeSnippetStartRawMs = (repPhaseTs.repStartMs - 300L).coerceAtLeast(0L)
+                                activeSnippetEndRawMs = repPhaseTs.repEndMs + 300L
+                            }
+                            selectedRepClipNumber = issue.reps.firstOrNull()
+                            playingIssueSnippetMode = true
+                            videoSelectionNonce += 1
+                            currentFrameIdx = 0
+                            playbackSpeed = 0.5f
+                            loopEnabled = true
+                            isPlaying = !isRobolectricTest
+                            if (idx in overlaySpecs.indices) selectedOverlayIdx = idx
+                            selectedTab = 2
+                        }
+                    } else {
+                        null
                     }
 
                     Card(
@@ -2755,21 +3325,33 @@ fun PostSetReviewScreen(
                                 }
                             }
 
-                            Text(issue.whatISee, color = Color.White, fontSize = 14.sp, lineHeight = 20.sp)
+                            val cleanWhatISee = FaultDisplayNames.sanitizeUserText(issue.whatISee)
+                            val cleanCue = FaultDisplayNames.directionalCueFor(
+                                faultId = issue.id,
+                                measuredValue = null,
+                                fallbackCue = issue.correctionCue
+                            )
+                            val cleanWhy = FaultDisplayNames.sanitizeUserText(issue.whyItMatters)
+                            val cleanDrill = FaultDisplayNames.sanitizeUserText(issue.drill)
 
-                            // Inline Start-of-Rep vs Fault-Moment visual breakdown right inside the coaching card!
+                            Text(cleanWhatISee, color = Color.White, fontSize = 14.sp, lineHeight = 20.sp)
+
+                            // Annotated Coach Telestrator freeze-frame (or 2-step liftoff->pull sequence for DL-7/SQ-2)
                             if (comparisonFrames != null) {
                                 val setTrimStartMs = reviewState.setEntity?.trimmedStartMs ?: 0L
+                                val setScalePxPerCm = reviewState.setEntity?.scalePxPerCm ?: 3.5
                                 IssueBeforeAndFaultComparisonCard(
                                     faultId = issue.id,
-                                    repLabel = repNumbersLabel,
+                                    repLabel = visualExampleRepLabel,
                                     startFrame = comparisonFrames.first,
                                     faultFrame = comparisonFrames.second,
                                     overlaySpec = overlaySpecs.getOrNull(idx),
                                     videoFile = reviewState.setEntity?.videoUri?.let(::File),
                                     videoStartOffsetRawMs = setTrimStartMs,
                                     nearSide = nearSideForReview,
-                                    thresholds = thresholds
+                                    scalePxPerCm = setScalePxPerCm,
+                                    thresholds = thresholds,
+                                    onWatchSlowMo = triggerWatchIssueSlowMo
                                 )
                             }
 
@@ -2781,7 +3363,7 @@ fun PostSetReviewScreen(
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text("Next-set cue", color = Color(0xFF69F0AE), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     Text(
-                                        text = "\"${issue.correctionCue}\"",
+                                        text = "\"$cleanCue\"",
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp
@@ -2789,28 +3371,19 @@ fun PostSetReviewScreen(
                                 }
                             }
 
-                            Text("Why it matters: ${issue.whyItMatters}", color = Color(0xFFD1D5DB), fontSize = 13.sp)
-                            if (issue.drill.isNotBlank()) {
-                                Text("Helpful drill: ${issue.drill}", color = Color(0xFF80CBC4), fontSize = 13.sp)
+                            Text("Why it matters: $cleanWhy", color = Color(0xFFD1D5DB), fontSize = 13.sp)
+                            if (cleanDrill.isNotBlank()) {
+                                Text("Helpful drill: $cleanDrill", color = Color(0xFF80CBC4), fontSize = 13.sp)
                             }
 
-                            if (matchingSnippet != null) {
+                            if (matchingSnippet != null && triggerWatchIssueSlowMo != null) {
                                 val clipDurationLabel = String.format(
                                     Locale.US,
                                     "%.1fs",
                                     ((matchingSnippet.endTsRawMs - matchingSnippet.startTsRawMs).coerceAtLeast(1000L)) / 1000.0
                                 )
                                 Button(
-                                    onClick = {
-                                        activeSnippetStartRawMs = matchingSnippet.startTsRawMs
-                                        activeSnippetEndRawMs = matchingSnippet.endTsRawMs
-                                        currentFrameIdx = 0
-                                        playbackSpeed = 0.5f
-                                        loopEnabled = true
-                                        isPlaying = !isRobolectricTest
-                                        if (idx in overlaySpecs.indices) selectedOverlayIdx = idx
-                                        selectedTab = 2
-                                    },
+                                    onClick = triggerWatchIssueSlowMo,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("btn_play_snippet_${idx + 1}")
@@ -2877,7 +3450,11 @@ fun PostSetReviewScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Focus for Next Set", color = Color(0xFF00E676), fontWeight = FontWeight.Bold)
-                            Text(reviewState.report.nextSetFocus, color = Color.White, fontSize = 15.sp)
+                            Text(
+                                text = FaultDisplayNames.sanitizeUserText(reviewState.report.nextSetFocus),
+                                color = Color.White,
+                                fontSize = 15.sp
+                            )
                             if (!reviewState.report.disagreementNotes.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -3004,6 +3581,33 @@ fun PostSetReviewScreen(
                         }
                     }
 
+                    // Personal Baseline Calibration (BASE-1..3)
+                    if (countedReps.isNotEmpty()) {
+                        val activeBl = reviewState.activeBaselineEntity
+                        val setRefRepId = countedReps.firstOrNull { it.isReference }?.id
+                        val isCurrentSetSavedBaseline = activeBl != null &&
+                            activeBl.lift == reviewState.setEntity?.lift &&
+                            activeBl.variant == reviewState.setEntity?.variant &&
+                            (setRefRepId != null && activeBl.referenceRepId == setRefRepId)
+                        OutlinedButton(
+                            onClick = onSaveAsBaseline,
+                            modifier = Modifier.fillMaxWidth().testTag("btn_save_personal_baseline")
+                        ) {
+                            Text(
+                                text = if (isCurrentSetSavedBaseline) {
+                                    "✓ Saved as Personal Baseline"
+                                } else {
+                                    "Save Set as Personal Baseline"
+                                },
+                                color = if (isCurrentSetSavedBaseline) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
                     // Set Notes & Storage Management (clear plain-English labels, no "Keep Metrics" or "DEV-6" jargon)
                     val reviewFocus = LocalFocusManager.current
                     Row(
@@ -3097,7 +3701,10 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).testTag("reps_lazy_list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     items(reviewState.reps) { rep ->
                         val durations = runCatching {
                             json.decodeFromString(KinematicRepDurationsSec.serializer(), rep.durationsJson)
@@ -3129,12 +3736,22 @@ fun PostSetReviewScreen(
                                         color = if (rep.counted) Color.White else Color(0xFFFF8A80),
                                         fontSize = 16.sp
                                     )
-                                    if (rep.isReference) {
-                                        Text(
-                                            text = "BEST REP",
-                                            color = Color(0xFF00E676),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
+                                    if (rep.counted) {
+                                        FilterChip(
+                                            selected = rep.isReference,
+                                            onClick = {
+                                                reviewState.setEntity?.id?.let { sid ->
+                                                    onPinReferenceRep(sid, rep.id)
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = if (rep.isReference) "★ Best Rep" else "Pin Best Rep",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("btn_pin_rep_${rep.repIndex}")
                                         )
                                     }
                                 }
@@ -3184,20 +3801,28 @@ fun PostSetReviewScreen(
                                 if (repPts != null) {
                                     OutlinedButton(
                                         onClick = {
-                                            activeSnippetStartRawMs = (repPts.repStartMs - 400L).coerceAtLeast(0L)
-                                            activeSnippetEndRawMs = repPts.repEndMs + 400L
+                                            activeSnippetStartRawMs = (repPts.repStartMs - 300L).coerceAtLeast(0L)
+                                            activeSnippetEndRawMs = repPts.repEndMs + 300L
+                                            selectedRepClipNumber = rep.repIndex
+                                            playingIssueSnippetMode = false
+                                            videoSelectionNonce += 1
                                             currentFrameIdx = 0
-                                            playbackSpeed = 0.5f
+                                            playbackSpeed = 1.0f
                                             loopEnabled = true
                                             isPlaying = !isRobolectricTest
                                             selectedTab = 2
                                         },
                                         modifier = Modifier.padding(top = 4.dp).testTag("btn_rep_tab_watch_${rep.repIndex}")
                                     ) {
-                                        Text("▶ Watch Rep ${rep.repIndex} Video (0.5×)", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                        Text("▶ Watch Rep ${rep.repIndex}", fontSize = 12.sp, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
+                        }
+                    }
+                    if (setVbtSummary != null && setVbtSummary.countedRepCount > 0) {
+                        item(key = "vbt_summary_footer") {
+                            SetReviewVbtSummaryAndTable(summary = setVbtSummary)
                         }
                     }
                 }
@@ -3210,18 +3835,116 @@ fun PostSetReviewScreen(
                 val liftType = runCatching {
                     LiftType.valueOf(reviewState.setEntity?.lift ?: "DEADLIFT")
                 }.getOrDefault(LiftType.DEADLIFT)
+                val liftVariant = runCatching {
+                    LiftVariant.valueOf(reviewState.setEntity?.variant ?: "")
+                }.getOrDefault(SetProcessingRequest.defaultVariantFor(liftType))
 
                 val curFrame = displayedPlaybackFrames.getOrNull(currentFrameIdx)
-                val activeSpec = overlaySpecs.getOrNull(selectedOverlayIdx)
-                val matchingIssueSnippet = if (activeSnippetStartRawMs != null) {
-                    reviewState.snippets.firstOrNull {
-                        kotlin.math.abs(it.startTsRawMs - activeSnippetStartRawMs!!) <= 200L
+                val repPhaseList = remember(countedReps) {
+                    countedReps.mapNotNull { r ->
+                        runCatching {
+                            r to json.decodeFromString(PhaseTimestamps.serializer(), r.phaseTimestampsJson)
+                        }.getOrNull()
                     }
+                }
+                val currentSegRepForFrame: SegmentedRep? = remember(curFrame, repPhaseList, displayedPlaybackFrames) {
+                    val ts = curFrame?.timestampMs ?: return@remember null
+                    val match = repPhaseList.firstOrNull { (_, pts) ->
+                        ts in (pts.repStartMs - 150L)..(pts.repEndMs + 150L)
+                    } ?: repPhaseList.minByOrNull { (_, pts) ->
+                        kotlin.math.abs(((pts.repStartMs + pts.repEndMs) / 2L) - ts)
+                    }
+                    match?.let { (r, pts) ->
+                        val framesInRep = displayedPlaybackFrames.filter { it.timestampMs in pts.repStartMs..pts.repEndMs }
+                            .ifEmpty { listOfNotNull(curFrame) }
+                        SegmentedRep(
+                            repNumber = r.repIndex,
+                            counted = r.counted,
+                            isFailedRep = !r.counted,
+                            phaseTimestamps = pts,
+                            eccentricDurationSec = ((pts.bottomMs ?: pts.repEndMs) - pts.eccentricStartMs).coerceAtLeast(100L) / 1000.0,
+                            concentricDurationSec = (pts.lockoutMs - pts.concentricStartMs).coerceAtLeast(100L) / 1000.0,
+                            bottomDwellSec = pts.bottomMs?.let { (pts.concentricStartMs - it).coerceAtLeast(0L) / 1000.0 } ?: 0.0,
+                            romCm = r.romCm,
+                            peakConcentricVelocityMpS = r.peakVelocityMpS,
+                            meanConcentricVelocityMpS = r.meanVelocityMpS,
+                            frames = framesInRep,
+                            setupFrames = framesInRep.take(3)
+                        )
+                    }
+                }
+                val liveGhostSpec = remember(
+                    curFrame,
+                    currentSegRepForFrame,
+                    reviewState.referenceGhostSequence,
+                    nearSideForReview,
+                    thresholds
+                ) {
+                    val seq = reviewState.referenceGhostSequence
+                    if (curFrame != null && seq != null) {
+                        ReferenceRepGhostCalculator.computeGhost(
+                            currentFrame = curFrame,
+                            currentRep = currentSegRepForFrame,
+                            referenceSequence = seq,
+                            nearSide = nearSideForReview,
+                            thresholds = thresholds
+                        )
+                    } else {
+                        null
+                    }
+                }
+                val faultFrameIndices: List<Pair<Int, String>> = remember(
+                    displayedPlaybackFrames,
+                    repPhaseList,
+                    issues
+                ) {
+                    if (displayedPlaybackFrames.isEmpty()) {
+                        emptyList()
+                    } else {
+                        buildList {
+                            for ((repEnt, pts) in repPhaseList) {
+                                val fIds = runCatching {
+                                    json.decodeFromString(ListSerializer(String.serializer()), repEnt.faultsSummaryJson)
+                                }.getOrDefault(emptyList())
+                                for (fid in fIds) {
+                                    val anchorTs = when (fid.uppercase()) {
+                                        "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "BP-2", "BP-6", "OP-4", "OP-6" -> pts.repStartMs
+                                        "SQ-1", "SQ-4", "SQ-5", "SQ-7", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-1", "BP-4" -> pts.bottomMs ?: pts.midPointMs
+                                        "DL-9", "DL-10", "SQ-6", "BP-7", "OP-1", "OP-3" -> pts.lockoutMs
+                                        else -> (pts.concentricStartMs + pts.lockoutMs) / 2L
+                                    }
+                                    val nearestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
+                                        kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - anchorTs)
+                                    }
+                                    if (nearestIdx != null && kotlin.math.abs(displayedPlaybackFrames[nearestIdx].timestampMs - anchorTs) <= 1_500L) {
+                                        add(nearestIdx to fid)
+                                    }
+                                }
+                            }
+                            if (isEmpty() && issues.isNotEmpty()) {
+                                for (iss in issues) {
+                                    for (rNum in iss.reps) {
+                                        val pts = repPhaseList.firstOrNull { it.first.repIndex == rNum }?.second ?: continue
+                                        val anchorTs = pts.bottomMs ?: pts.midPointMs
+                                        val nearestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
+                                            kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - anchorTs)
+                                        }
+                                        if (nearestIdx != null) add(nearestIdx to iss.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val activeSpec = overlaySpecs.getOrNull(selectedOverlayIdx)
+                val fullSetVideoFile = reviewState.setEntity?.videoUri?.let(::File)
+                val hasFullSetVideo = fullSetVideoFile != null && fullSetVideoFile.exists() && fullSetVideoFile.length() > 1024L
+                val matchingIssueSnippet = if (playingIssueSnippetMode && !hasFullSetVideo && activeSnippetStartRawMs != null) {
+                    reviewState.snippets.getOrNull(selectedOverlayIdx)
                 } else {
                     null
                 }
                 val preCutSnippetFile = matchingIssueSnippet?.fileUri?.let(::File)?.takeIf { it.exists() && it.length() > 1024L }
-                val fullSetVideoFile = reviewState.setEntity?.videoUri?.let(::File)
                 val activeSnippetFile = preCutSnippetFile ?: fullSetVideoFile
                 val baseTrimStartRawMs = (reviewState.setEntity?.trimmedStartMs ?: 0L).let { start ->
                     val end = reviewState.setEntity?.trimmedEndMs ?: 0L
@@ -3239,7 +3962,7 @@ fun PostSetReviewScreen(
                 }
                 val clipEndOffsetInSetVideoMs = if (preCutSnippetFile == null && activeSnippetEndRawMs != null) {
                     val startOff = clipStartOffsetInSetVideoMs ?: 0L
-                    (activeSnippetEndRawMs!! - baseTrimStartRawMs).coerceAtLeast(startOff + 800L)
+                    (activeSnippetEndRawMs!! - baseTrimStartRawMs).coerceAtLeast(startOff + 600L)
                 } else {
                     null
                 }
@@ -3250,26 +3973,53 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                if (activeSnippetStartRawMs != null) {
+                // Direct Rep Selector Chips right above the Video Player (`Full Set | Rep 1 | Rep 2 ...`)
+                if (countedReps.isNotEmpty()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Showing highlighted rep clip (${String.format(Locale.US, "%.2g×", playbackSpeed)})",
-                            color = Color(0xFF00E676),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        TextButton(
+                        FilterChip(
+                            selected = activeSnippetStartRawMs == null,
                             onClick = {
                                 activeSnippetStartRawMs = null
                                 activeSnippetEndRawMs = null
+                                selectedRepClipNumber = null
+                                playingIssueSnippetMode = false
+                                videoSelectionNonce += 1
                                 currentFrameIdx = 0
-                            }
-                        ) {
-                            Text("Show Full Set", fontSize = 12.sp)
+                                isPlaying = !isRobolectricTest
+                            },
+                            label = { Text("Full Set", fontSize = 12.sp) },
+                            modifier = Modifier.testTag("chip_video_rep_all")
+                        )
+                        for (rep in countedReps) {
+                            val pts = runCatching {
+                                json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
+                            }.getOrNull()
+                            FilterChip(
+                                selected = selectedRepClipNumber == rep.repIndex && !playingIssueSnippetMode,
+                                onClick = {
+                                    if (pts != null) {
+                                        activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
+                                        activeSnippetEndRawMs = pts.repEndMs + 300L
+                                    } else {
+                                        activeSnippetStartRawMs = null
+                                        activeSnippetEndRawMs = null
+                                    }
+                                    selectedRepClipNumber = rep.repIndex
+                                    playingIssueSnippetMode = false
+                                    videoSelectionNonce += 1
+                                    currentFrameIdx = 0
+                                    loopEnabled = true
+                                    isPlaying = !isRobolectricTest
+                                },
+                                label = { Text("Rep ${rep.repIndex}", fontSize = 12.sp) },
+                                modifier = Modifier.testTag("chip_video_rep_${rep.repIndex}")
+                            )
                         }
                     }
                 }
@@ -3293,6 +4043,8 @@ fun PostSetReviewScreen(
                         if (snip != null) {
                             activeSnippetStartRawMs = snip.startTsRawMs
                             activeSnippetEndRawMs = snip.endTsRawMs
+                            playingIssueSnippetMode = true
+                            videoSelectionNonce += 1
                             currentFrameIdx = 0
                         }
                     },
@@ -3304,6 +4056,16 @@ fun PostSetReviewScreen(
                     snippetStartRawMs = snippetOffsetRawMs,
                     clipStartOffsetMs = clipStartOffsetInSetVideoMs,
                     clipEndOffsetMs = clipEndOffsetInSetVideoMs,
+                    selectionNonce = videoSelectionNonce,
+                    externalSeekOffsetMs = externalSeekOffsetMs,
+                    externalSeekNonce = externalSeekNonce,
+                    showFormGuideInitially = playingIssueSnippetMode,
+                    liftVariant = liftVariant,
+                    squatDepthMode = appSettings.squatDepthMode,
+                    referenceGhostSpec = liveGhostSpec,
+                    hasReferenceGhostAvailable = reviewState.referenceGhostSequence != null,
+                    onTogglePlayPause = { isPlaying = !isPlaying },
+                    videoHeight = 360.dp,
                     onPlaybackPositionRawMs = { rawMs ->
                         if (displayedPlaybackFrames.isNotEmpty()) {
                             val bestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
@@ -3314,7 +4076,7 @@ fun PostSetReviewScreen(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().height(270.dp)
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 PlaybackOverlayControls(
@@ -3323,20 +4085,31 @@ fun PostSetReviewScreen(
                     currentFrame = curFrame,
                     nearSide = nearSideForReview,
                     playbackSpeed = playbackSpeed,
-                    faultFrameIndices = issues.mapIndexed { idx, iss -> ((idx + 1) * 20) to iss.id },
+                    faultFrameIndices = faultFrameIndices,
                     thresholds = thresholds,
                     isPlaying = isPlaying,
                     loopEnabled = loopEnabled,
                     onTogglePlay = { isPlaying = !isPlaying },
                     onToggleLoop = { loopEnabled = !loopEnabled },
-                    onScrubToFrame = {
+                    onScrubToFrame = { targetIdx ->
                         isPlaying = false
-                        currentFrameIdx = it
+                        currentFrameIdx = targetIdx
+                        val targetFrame = displayedPlaybackFrames.getOrNull(targetIdx)
+                        if (targetFrame != null) {
+                            externalSeekOffsetMs = (targetFrame.timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
+                            externalSeekNonce += 1
+                        }
                     },
                     onStepFrame = { delta ->
                         isPlaying = false
                         if (displayedPlaybackFrames.isNotEmpty()) {
-                            currentFrameIdx = (currentFrameIdx + delta).coerceIn(0, displayedPlaybackFrames.lastIndex)
+                            val nextIdx = (currentFrameIdx + delta).coerceIn(0, displayedPlaybackFrames.lastIndex)
+                            currentFrameIdx = nextIdx
+                            val targetFrame = displayedPlaybackFrames.getOrNull(nextIdx)
+                            if (targetFrame != null) {
+                                externalSeekOffsetMs = (targetFrame.timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
+                                externalSeekNonce += 1
+                            }
                         }
                     },
                     onSelectSpeed = { playbackSpeed = it }
@@ -3412,17 +4185,72 @@ fun PostSetReviewScreen(
 @Composable
 fun HistoryScreen(
     sets: List<SetEntity>,
+    trendSetInputs: List<TrendSetInput> = emptyList(),
+    thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     repCountsBySetId: Map<Long, Int> = emptyMap(),
     summariesBySetId: Map<Long, String> = emptyMap(),
     onSelectSet: (Long) -> Unit,
     onWatchSetVideo: (Long) -> Unit = onSelectSet,
     onDeleteSet: (Long) -> Unit = {}
 ) {
+    var selectedViewMode by rememberSaveable { mutableStateOf("SETS") }
     var selectedLiftFilter by rememberSaveable { mutableStateOf("ALL") }
+    var selectedDateRangeName by rememberSaveable { mutableStateOf(TrendDateRange.ALL_TIME.name) }
+    var minLoadText by rememberSaveable { mutableStateOf("") }
+    var maxLoadText by rememberSaveable { mutableStateOf("") }
+    var filterUnitsName by rememberSaveable { mutableStateOf(LoadUnits.KG.name) }
 
-    val filteredSets = remember(sets, selectedLiftFilter) {
+    val selectedDateRange = runCatching { TrendDateRange.valueOf(selectedDateRangeName) }
+        .getOrDefault(TrendDateRange.ALL_TIME)
+    val filterUnits = runCatching { LoadUnits.valueOf(filterUnitsName) }.getOrDefault(LoadUnits.KG)
+    val selectedLiftEnum = if (selectedLiftFilter == "ALL") null else runCatching { LiftType.valueOf(selectedLiftFilter) }.getOrNull()
+    val minLoadVal = minLoadText.trim().toDoubleOrNull()
+    val maxLoadVal = maxLoadText.trim().toDoubleOrNull()
+    val nowAnchorMs = remember(sets) {
+        maxOf(System.currentTimeMillis(), sets.maxOfOrNull { it.createdAt } ?: 0L)
+    }
+
+    val trendReport = remember(
+        trendSetInputs,
+        selectedLiftEnum,
+        selectedDateRange,
+        minLoadVal,
+        maxLoadVal,
+        filterUnits,
+        thresholds,
+        nowAnchorMs
+    ) {
+        LongitudinalTrendsCalculator.buildReport(
+            sets = trendSetInputs,
+            nowMs = nowAnchorMs,
+            liftFilter = selectedLiftEnum,
+            dateRange = selectedDateRange,
+            minLoadFilter = minLoadVal,
+            maxLoadFilter = maxLoadVal,
+            filterUnits = filterUnits,
+            thresholds = thresholds
+        )
+    }
+
+    val filteredSets = remember(sets, selectedLiftFilter, selectedDateRange, minLoadVal, maxLoadVal, filterUnits, nowAnchorMs) {
+        val cutoffMs = selectedDateRange.maxAgeDays?.let { nowAnchorMs - it * 86_400_000L }
         sets.filter { s ->
-            selectedLiftFilter == "ALL" || s.lift.equals(selectedLiftFilter, ignoreCase = true)
+            val liftOk = selectedLiftFilter == "ALL" || s.lift.equals(selectedLiftFilter, ignoreCase = true)
+            val dateOk = cutoffMs == null || s.createdAt >= cutoffMs
+            val loadOk = if (minLoadVal == null && maxLoadVal == null) {
+                true
+            } else {
+                val raw = s.load
+                if (raw == null || raw <= 0.0) {
+                    false
+                } else {
+                    val srcUnits = if (s.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+                    val norm = LongitudinalTrendsCalculator.normalizeLoadToUnit(raw, srcUnits, filterUnits)
+                    (minLoadVal == null || norm >= minLoadVal - 0.25) &&
+                        (maxLoadVal == null || norm <= maxLoadVal + 0.25)
+                }
+            }
+            liftOk && dateOk && loadOk
         }
     }
 
@@ -3437,30 +4265,46 @@ fun HistoryScreen(
             text = "Workout History",
             fontSize = 26.sp,
             fontWeight = FontWeight.ExtraBold,
-            color = Color.White
+            color = Color.White,
+            modifier = Modifier.semantics { heading() }
         )
 
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(
-                selected = selectedLiftFilter == "ALL",
-                onClick = { selectedLiftFilter = "ALL" },
-                label = { Text("All Lifts", fontSize = 12.sp) },
-                modifier = Modifier.testTag("chip_history_lift_all")
-            )
-            for (lift in LiftType.entries) {
-                FilterChip(
-                    selected = selectedLiftFilter == lift.name,
-                    onClick = { selectedLiftFilter = lift.name },
-                    label = { Text(lift.displayName, fontSize = 12.sp) },
-                    modifier = Modifier.testTag("chip_history_lift_${lift.name.lowercase()}")
+        HistoryFilterAndModeHeader(
+            selectedViewMode = selectedViewMode,
+            onSelectViewMode = { selectedViewMode = it },
+            selectedLiftFilter = selectedLiftFilter,
+            onSelectLiftFilter = { selectedLiftFilter = it },
+            selectedDateRange = selectedDateRange,
+            onSelectDateRange = { selectedDateRangeName = it.name },
+            minLoadText = minLoadText,
+            onMinLoadTextChange = { minLoadText = it },
+            maxLoadText = maxLoadText,
+            onMaxLoadTextChange = { maxLoadText = it },
+            filterUnits = filterUnits,
+            onToggleFilterUnits = {
+                filterUnitsName = if (filterUnits == LoadUnits.KG) LoadUnits.LB.name else LoadUnits.KG.name
+            }
+        )
+
+        if (selectedViewMode == "TRENDS") {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("history_trends_scroll")
+            ) {
+                LongitudinalTrendsHybridSection(
+                    report = trendReport,
+                    onOpenSetReview = onSelectSet
                 )
             }
-        }
-
-        if (filteredSets.isEmpty()) {
+        } else if (filteredSets.isEmpty()) {
             Text("No recorded sets yet. Tap Record below to film your first set.", color = Color(0xFFB0BEC5))
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(filteredSets, key = { it.id }) { set ->
                     val liftLabel = runCatching { LiftType.valueOf(set.lift).displayName }.getOrDefault(set.lift)
                     val variantLabel = runCatching { LiftVariant.valueOf(set.variant).displayName }.getOrDefault("")
@@ -3469,7 +4313,7 @@ fun HistoryScreen(
                     val repCount = repCountsBySetId[set.id] ?: 0
                     val repLabel = "$repCount ${if (repCount == 1) "rep" else "reps"}"
                     val timestampLabel = formatWorkoutTimestamp(set.createdAt)
-                    val summaryPreview = summariesBySetId[set.id]
+                    val summaryPreview = summariesBySetId[set.id]?.let(FaultDisplayNames::sanitizeUserText)
                     val videoFile = set.videoUri?.let(::File)
                     val statusDisplay = when (set.status) {
                         "queued" -> "Waiting for Wi-Fi"
@@ -3801,6 +4645,7 @@ fun SettingsScreen(
     appSettings: ModelAndAppSettings,
     usageSummary: UsageSummary,
     hasApiKey: Boolean,
+    requireHardwarePermissions: Boolean = false,
     exportedDiagnosticsFile: File?,
     onSaveApiKey: (String) -> Unit,
     onUpdateSettings: ((ModelAndAppSettings) -> ModelAndAppSettings) -> Unit,
@@ -3942,6 +4787,101 @@ fun SettingsScreen(
                         onCheckedChange = { enabled -> onUpdateSettings { it.copy(dimPreviewDuringSet = enabled) } },
                         modifier = Modifier.testTag("switch_dim_preview")
                     )
+                }
+
+                val micPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        onUpdateSettings { it.copy(voiceCommandsEnabled = true) }
+                    }
+                }
+                val settingsContext = LocalContext.current
+                val toggleVoiceCommands: (Boolean) -> Unit = { enabled ->
+                    if (enabled && requireHardwarePermissions &&
+                        ContextCompat.checkSelfPermission(settingsContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        onUpdateSettings { it.copy(voiceCommandsEnabled = enabled) }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { toggleVoiceCommands(!appSettings.voiceCommandsEnabled) },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Hands-Free Voice Commands", color = Color.White, fontSize = 14.sp)
+                        Text(
+                            text = "Say \"Coach, start\", \"Coach, end set\", \"Coach, replay last rep\", or \"Coach, what happened\" during framing, rest, or review",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = appSettings.voiceCommandsEnabled,
+                        onCheckedChange = toggleVoiceCommands,
+                        modifier = Modifier.testTag("switch_voice_commands")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onUpdateSettings { it.copy(postRepEnrichmentEnabled = !appSettings.postRepEnrichmentEnabled) }
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Between-Rep AI Cue Enrichment", color = Color.White, fontSize = 14.sp)
+                        Text(
+                            text = "Optional Flash check on long-rest sets; speaks within 4 s if no live cue fired, auto-off on touch-and-go sets",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = appSettings.postRepEnrichmentEnabled,
+                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(postRepEnrichmentEnabled = enabled) } },
+                        modifier = Modifier.testTag("switch_post_rep_enrichment")
+                    )
+                }
+
+                HorizontalDivider(color = Color(0xFF334155))
+                Text("Auto-Delete Full Set Videos (Keep Metrics & Snippets)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (days in listOf(7, 14, 30, 0)) {
+                        val label = if (days == 0) "Keep Forever" else "${days}d"
+                        FilterChip(
+                            selected = appSettings.rawVideoRetentionDays == days,
+                            onClick = { onUpdateSettings { it.copy(rawVideoRetentionDays = days) } },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("chip_retention_days_$days")
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF334155))
+                Text("Squat Depth Standard", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (depthMode in SquatDepthMode.entries) {
+                        val label = if (depthMode == SquatDepthMode.COMPETITION) {
+                            "Competition (Below Parallel)"
+                        } else {
+                            "Parallel"
+                        }
+                        FilterChip(
+                            selected = appSettings.squatDepthMode == depthMode,
+                            onClick = { onUpdateSettings { it.copy(squatDepthMode = depthMode) } },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("settings_squat_depth_${depthMode.name.lowercase()}")
+                        )
+                    }
                 }
             }
         }
@@ -4139,10 +5079,13 @@ fun SettingsScreen(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "FormCoach is a training aid, not a substitute for a qualified strength coach or medical advice. Stop immediately if you feel sharp pain or dizziness."
+                        "FormCoach is a training aid, not a substitute for a qualified strength coach or medical advice. Automated feedback can be wrong, lift within your ability, and remember the app cannot spot you. Stop immediately if you feel sharp pain or dizziness."
                     )
                     Text(
-                        "For the most accurate tracking, prop your phone 2.5–4 m to the side at hip-to-knee height so your full body from head to feet stays in view. When plates or lighting hide a joint, FormCoach stays quiet rather than guessing."
+                        "Camera & Occlusion Limitations: Prop your phone 2.5–4 m away on a stable tripod (hip-to-knee height for Deadlift/Squat, bench-pad height for Bench, chest height with overhead clearance for Press). Single side-view cameras cannot directly measure intervertebral lumbar rounding or frontal-plane knee cave; those are reviewed visually via Gemini with confidence badges, while front/foot-end views measure bilateral knee tracking and bar tilt. When plates or bystanders hide a joint, FormCoach stays quiet rather than guessing."
+                    )
+                    Text(
+                        "Bluetooth Audio Latency: Wireless earbuds add ~150–250 ms of audio delay. Cue Mode A (setup + between reps) works well over Bluetooth, whereas Mode B (mid-descent cues) works best through the phone speaker."
                     )
                 }
             },
@@ -4164,6 +5107,7 @@ fun SettingsScreen(
 @Composable
 fun ThresholdEditorScreen(
     thresholds: ThresholdConfig,
+    baselines: List<BaselineEntity> = emptyList(),
     onUpdateThreshold: (String, Double) -> Unit,
     onResetDefaults: () -> Unit,
     onBack: () -> Unit
@@ -4193,6 +5137,30 @@ fun ThresholdEditorScreen(
                 modifier = Modifier.testTag("btn_reset_thresholds")
             ) {
                 Text("Reset to Defaults")
+            }
+        }
+
+        if (baselines.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF13221C)),
+                modifier = Modifier.fillMaxWidth().testTag("threshold_editor_baselines_card")
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Active Personal Baselines (override static angle defaults)",
+                        color = Color(0xFF00E676),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    for (bl in baselines.take(3)) {
+                        val angles = BaselineCalculator.decodeStartAnglesJson(bl.startAnglesJson)
+                        Text(
+                            text = "${bl.lift} (${bl.variant}): Start Back ${String.format(Locale.US, "%.0f°", angles?.backAngleDeg ?: 0.0)} • ROM ${String.format(Locale.US, "%.0f cm", bl.romCm)}",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
             }
         }
 

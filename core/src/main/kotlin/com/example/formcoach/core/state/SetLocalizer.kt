@@ -7,6 +7,7 @@ import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.NearSideSelector
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.pose.SideLandmarkIndices
 import kotlinx.serialization.Serializable
 import kotlin.math.max
 import kotlin.math.min
@@ -79,9 +80,22 @@ object SetLocalizer {
         val validFrames = smoothedFrames.filter { it.numPosesDetected >= 1 }
         val nearSide = NearSideSelector.selectNearSide(validFrames.ifEmpty { smoothedFrames })
 
-        val scalePxPerCm = overrideScalePxPerCm
-            ?: Geometry.standingScalePxPerCm(validFrames, profileHeightCm, thresholds)
-            ?: 3.5
+        val scalePxPerCm = overrideScalePxPerCm ?: if (liftType == LiftType.BENCH_PRESS) {
+            val uprightFrames = validFrames.filter { f ->
+                val hipDeg = Geometry.hipAngle(f, nearSide, thresholds)?.degrees ?: 0.0
+                val kneeDeg = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees ?: 0.0
+                hipDeg >= 150.0 && kneeDeg >= 150.0 &&
+                    f.imageLandmark(SideLandmarkIndices.shoulder(nearSide)).y + 0.12 <
+                    f.imageLandmark(SideLandmarkIndices.hip(nearSide)).y
+            }
+            if (uprightFrames.size >= 3) {
+                Geometry.standingScalePxPerCm(uprightFrames, profileHeightCm, thresholds)
+            } else {
+                Geometry.benchScalePxPerCm(validFrames, profileHeightCm, nearSide, thresholds)
+            }
+        } else {
+            Geometry.standingScalePxPerCm(validFrames, profileHeightCm, thresholds)
+        } ?: 3.5
 
         val stateMachine = LiftStateMachine(
             liftType = liftType,
@@ -94,6 +108,7 @@ object SetLocalizer {
         )
 
         smoothedFrames.forEach { stateMachine.processFrame(it) }
+        stateMachine.finalizeAtStreamEnd()
         val snap = stateMachine.snapshot()
 
         val firstRecordingMs = smoothedFrames.first().timestampMs

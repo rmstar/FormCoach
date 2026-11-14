@@ -14,6 +14,13 @@ enum class FramingOverallState {
 }
 
 @Serializable
+enum class CameraViewAngle {
+    SIDE,
+    OBLIQUE,
+    FRONT_REAR
+}
+
+@Serializable
 data class FramingStatus(
     val fullBodyVisible: Boolean,
     val sideViewDetected: Boolean,
@@ -22,7 +29,8 @@ data class FramingStatus(
     val lightingOk: Boolean,
     val barRegionVisible: Boolean,
     val overallState: FramingOverallState,
-    val guidanceMessage: String
+    val guidanceMessage: String,
+    val viewAngle: CameraViewAngle = CameraViewAngle.SIDE
 ) {
     val allPassed: Boolean
         get() = fullBodyVisible && sideViewDetected && distanceOk && cameraHeightOk && lightingOk && barRegionVisible
@@ -34,10 +42,53 @@ data class FramingStatus(
 object FramingEvaluator {
 
     fun liftCameraGuidance(liftType: LiftType): String = when (liftType) {
-        LiftType.DEADLIFT, LiftType.BACK_SQUAT, LiftType.OVERHEAD_PRESS ->
+        LiftType.BACK_SQUAT ->
+            "Place phone at hip height, 2.5–4 m away (side view for full form, or front/rear for knee cave & hip shift)."
+        LiftType.DEADLIFT ->
             "Place phone on tripod in side view at hip height, 2.5–4 m away."
+        LiftType.OVERHEAD_PRESS ->
+            "Place phone in side view at hip height, 2.5–4 m away, leaving clear room above your head for full lockout."
         LiftType.BENCH_PRESS ->
-            "Place phone in side view at bench height, 2–3 m away, showing full bar path and hips."
+            "Place phone at bench-pad height (55–75 cm), 2–3.5 m away in side view showing shoulder, hips, and full lockout."
+    }
+
+    fun classifyViewAngle(
+        frame: PoseFrame,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): CameraViewAngle {
+        if (frame.numPosesDetected <= 0) return CameraViewAngle.OBLIQUE
+        val ls = frame.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+        val rs = frame.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+        val lh = frame.imageLandmark(LandmarkIndex.LEFT_HIP)
+        val rh = frame.imageLandmark(LandmarkIndex.RIGHT_HIP)
+        val lk = frame.imageLandmark(LandmarkIndex.LEFT_KNEE)
+        val rk = frame.imageLandmark(LandmarkIndex.RIGHT_KNEE)
+        val la = frame.imageLandmark(LandmarkIndex.LEFT_ANKLE)
+        val ra = frame.imageLandmark(LandmarkIndex.RIGHT_ANKLE)
+
+        val shoulderMidX = (ls.x + rs.x) * 0.5 * frame.frameWidthPx
+        val shoulderMidY = (ls.y + rs.y) * 0.5 * frame.frameHeightPx
+        val hipMidX = (lh.x + rh.x) * 0.5 * frame.frameWidthPx
+        val hipMidY = (lh.y + rh.y) * 0.5 * frame.frameHeightPx
+        val torsoLenPx = hypot(shoulderMidX - hipMidX, shoulderMidY - hipMidY)
+        if (torsoLenPx <= 10.0) return CameraViewAngle.OBLIQUE
+
+        val shoulderDistPx = hypot(
+            (ls.x - rs.x) * frame.frameWidthPx,
+            (ls.y - rs.y) * frame.frameHeightPx
+        )
+        val shoulderXDiffPx = abs(ls.x - rs.x) * frame.frameWidthPx
+        val isSide = (shoulderDistPx / torsoLenPx) <= thresholds.frmSideViewMaxShoulderTorsoRatio &&
+            (shoulderXDiffPx / torsoLenPx) <= thresholds.frmSideViewMaxShoulderXDiffRatio
+        if (isSide) return CameraViewAngle.SIDE
+
+        val bilateralLowerVisible = listOf(ls, rs, lh, rh, lk, rk, la, ra)
+            .all { it.visibility >= thresholds.frmMinVisibility }
+        val ankleXDiffRatio = abs(la.x - ra.x) * frame.frameWidthPx / torsoLenPx
+        val isFrontOrRear = bilateralLowerVisible &&
+            (shoulderXDiffPx / torsoLenPx) >= thresholds.frmFrontViewMinShoulderTorsoRatio &&
+            ankleXDiffRatio >= 0.30
+        return if (isFrontOrRear) CameraViewAngle.FRONT_REAR else CameraViewAngle.OBLIQUE
     }
 
     fun evaluate(
@@ -94,9 +145,8 @@ object FramingEvaluator {
         )
         val shoulderXDiffPx = abs(ls.x - rs.x) * frame.frameWidthPx
 
-        val sideViewDetected = torsoLenPx > 10.0 &&
-            (shoulderDistPx / torsoLenPx) <= thresholds.frmSideViewMaxShoulderTorsoRatio &&
-            (shoulderXDiffPx / torsoLenPx) <= thresholds.frmSideViewMaxShoulderXDiffRatio
+        val viewAngle = classifyViewAngle(frame, thresholds)
+        val sideViewDetected = viewAngle == CameraViewAngle.SIDE
 
         // FRM-3: Lifter's standing pixel height between 45% and 85% of frame height (or horizontal body span for bench)
         val heightRatio = if (liftType == LiftType.BENCH_PRESS) {
@@ -115,8 +165,8 @@ object FramingEvaluator {
         }
         val distanceOk = heightRatio in thresholds.frmMinStandingHeightRatio..thresholds.frmMaxStandingHeightRatio
 
-        // FRM-4: Camera height perspective sanity check (hip->knee vs knee->ankle ratio within 15% of world ratio)
-        val cameraHeightOk = evaluateCameraHeight(frame, nearSide, thresholds)
+        // FRM-4: Camera height perspective sanity check (hip->knee vs knee->ankle ratio within 15% of world ratio, or bench-pad level)
+        val cameraHeightOk = evaluateCameraHeight(frame, liftType, nearSide, thresholds)
 
         // FRM-5: Lighting check
         val lightingOk = frame.personBoxLuminance in thresholds.frmMinLuminance..thresholds.frmMaxLuminance &&
@@ -134,14 +184,26 @@ object FramingEvaluator {
 
         val guidance = when {
             !fullBodyVisible -> "Step into the frame so your full body is visible with margin."
+            !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.FRONT_REAR ->
+                "Front/rear view — tracking depth, knee cave & hip shift (rotate to side view for bar path)."
+            !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
+                "Head/foot view — tracking bar tilt & lockout symmetry (rotate to bench-side view for bar path & touch point)."
             !sideViewDetected -> "Rotate the phone so you see me from the side."
             !distanceOk -> if (heightRatio < thresholds.frmMinStandingHeightRatio) {
                 "Move the phone closer (2.5–4 m)."
             } else {
                 "Move the phone slightly farther back (2.5–4 m)."
             }
-            !cameraHeightOk -> "Lower/raise the phone to about hip height."
+            !cameraHeightOk -> if (liftType == LiftType.BENCH_PRESS) {
+                "Place the phone near bench-pad height (55–75 cm)."
+            } else {
+                "Lower/raise the phone to about hip height."
+            }
             !lightingOk -> "Improve lighting or avoid strong backlight behind you."
+            !barRegionVisible && liftType == LiftType.OVERHEAD_PRESS ->
+                "Step back or tilt phone slightly up to leave room above your head for full overhead lockout."
+            !barRegionVisible && liftType == LiftType.BENCH_PRESS ->
+                "Leave clear space above your chest so full bench lockout fits inside the frame."
             !barRegionVisible -> "Adjust framing so the bar path and floor/overhead region are inside the frame."
             else -> "Ready"
         }
@@ -154,15 +216,30 @@ object FramingEvaluator {
             lightingOk = lightingOk,
             barRegionVisible = barRegionVisible,
             overallState = overall,
-            guidanceMessage = guidance
+            guidanceMessage = guidance,
+            viewAngle = viewAngle
         )
     }
 
     private fun evaluateCameraHeight(
         frame: PoseFrame,
+        liftType: LiftType,
         nearSide: BodySide,
         thresholds: ThresholdConfig
     ): Boolean {
+        if (liftType == LiftType.BENCH_PRESS) {
+            val s2 = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
+            val h2 = frame.imageLandmark(SideLandmarkIndices.hip(nearSide))
+            if (s2.visibility < thresholds.frmMinVisibility || h2.visibility < thresholds.frmMinVisibility) {
+                return false
+            }
+            // Bench-height check without requiring ankle visibility (ankles are often behind rack uprights/plates):
+            // torso lies horizontal or inclined (<= 50 deg) and sits within comfortable mid-frame vertical bounds.
+            val dxPx = abs(s2.x - h2.x) * frame.frameWidthPx
+            val dyPx = abs(s2.y - h2.y) * frame.frameHeightPx
+            val benchAngleReasonable = dxPx <= 8.0 || dyPx <= dxPx * 1.25
+            return benchAngleReasonable && s2.y in 0.12..0.90 && h2.y in 0.12..0.92
+        }
         val h2 = frame.imageLandmark(SideLandmarkIndices.hip(nearSide))
         val k2 = frame.imageLandmark(SideLandmarkIndices.knee(nearSide))
         val a2 = frame.imageLandmark(SideLandmarkIndices.ankle(nearSide))
@@ -205,10 +282,14 @@ object FramingEvaluator {
                 val nose = frame.imageLandmark(LandmarkIndex.NOSE)
                 val shoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
                 val wrist = frame.imageLandmark(SideLandmarkIndices.wrist(nearSide))
-                val approxArmLenNorm = if (torsoLenPx > 10.0) {
-                    (torsoLenPx * 0.48) / frame.frameHeightPx
-                } else {
-                    hypot(shoulder.x - wrist.x, shoulder.y - wrist.y).coerceAtLeast(0.10)
+                val measuredReachPx = Geometry.measuredArmSegmentReachPx(frame, nearSide, thresholds)
+                val approxArmLenNorm = when {
+                    torsoLenPx > 10.0 && measuredReachPx != null ->
+                        (maxOf(torsoLenPx * 0.48, minOf(measuredReachPx, torsoLenPx * 0.62))) / frame.frameHeightPx.coerceAtLeast(1)
+                    torsoLenPx > 10.0 ->
+                        (torsoLenPx * 0.48) / frame.frameHeightPx.coerceAtLeast(1)
+                    else ->
+                        hypot(shoulder.x - wrist.x, shoulder.y - wrist.y).coerceAtLeast(0.10)
                 }
                 val requiredTopClearance = thresholds.frmOhpClearanceArmLengths * approxArmLenNorm
                 nose.visibility >= thresholds.frmMinVisibility && nose.y >= requiredTopClearance
@@ -217,10 +298,16 @@ object FramingEvaluator {
                 val shoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
                 val hip = frame.imageLandmark(SideLandmarkIndices.hip(nearSide))
                 val wrist = frame.imageLandmark(SideLandmarkIndices.wrist(nearSide))
+                val approxLockoutTopY = if (torsoLenPx > 10.0) {
+                    shoulder.y - ((torsoLenPx * 0.85) / frame.frameHeightPx.coerceAtLeast(1))
+                } else {
+                    wrist.y
+                }
                 shoulder.visibility >= thresholds.frmMinVisibility &&
                     hip.visibility >= thresholds.frmMinVisibility &&
                     wrist.visibility >= thresholds.frmMinVisibility &&
-                    wrist.y >= thresholds.frmFrameMarginRatio
+                    wrist.y >= thresholds.frmFrameMarginRatio &&
+                    approxLockoutTopY >= thresholds.frmFrameMarginRatio * 0.5
             }
         }
     }
