@@ -212,7 +212,10 @@ class LiveCoachingSession(
                     val uprightFrames = validRecent.filter { f ->
                         val hipDeg = Geometry.hipAngle(f, nearSide, thresholds)?.degrees ?: 0.0
                         val kneeDeg = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees ?: 0.0
-                        hipDeg >= 150.0 && kneeDeg >= 150.0
+                        val shY = f.imageLandmark(SideLandmarkIndices.shoulder(nearSide)).y
+                        val hipY = f.imageLandmark(SideLandmarkIndices.hip(nearSide)).y
+                        val torsoNorm = kotlin.math.abs(hipY - shY)
+                        hipDeg >= 150.0 && kneeDeg >= 150.0 && torsoNorm in 0.08..0.34
                     }
                     if (uprightFrames.size >= 3) {
                         val estScale = Geometry.standingScalePxPerCm(uprightFrames, profileHeightCm, thresholds)

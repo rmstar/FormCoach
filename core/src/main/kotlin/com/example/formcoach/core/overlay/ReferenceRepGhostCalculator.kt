@@ -80,7 +80,7 @@ data class ReferenceRepGhostSpec(
  * PRD Section 10 (OVL-4):
  * Renders the reference rep (`BASE-3` or stored `BASE-1` Personal Baseline) as a translucent skeleton
  * over the playing rep:
- * - Aligned at the hip midpoint (`hip`)
+ * - Aligned at the ankle for deadlift & squat (so hip-height differences show), at the hip otherwise
  * - Scaled by the current frame's measured pixel torso length (`hypot(shoulder - hip)`)
  * - Time-normalized per phase (`eccentric 0->1`, `concentric 0->1`) so reps of different tempo align
  * - Color-codes joints whose angle differs from the reference by > [ThresholdConfig.ghostAngleDiffMarginDeg] (default 10°).
@@ -185,16 +185,38 @@ object ReferenceRepGhostCalculator {
         val curToeSign = Geometry.toeDirectionSign(currentFrame, nearSide, thresholds)
         val xFlip = if (curToeSign * referenceSequence.toeDirectionSign < 0.0) -1.0 else 1.0
 
+        // Standing lifts are anchored at the ankles (feet don't move), so a hip-height difference such as hips shooting
+        // up early is visible against the reference rep. Falls back to the hip anchor when the ankle is hidden (plates).
+        val anchorAtAnkle = referenceSequence.liftType == LiftType.DEADLIFT || referenceSequence.liftType == LiftType.BACK_SQUAT
+        val curAnkle = if (anchorAtAnkle) {
+            Geometry.effectiveJoint2D(
+                currentFrame,
+                SideLandmarkIndices.ankle(nearSide),
+                SideLandmarkIndices.ankle(farSide),
+                thresholds
+            )?.pointPx
+        } else {
+            null
+        }
+        val ghostHip: Point2D = if (curAnkle != null) {
+            Point2D(
+                curAnkle.x - refSample.ankle.dxByTorso * xFlip * curTorsoLenPx,
+                curAnkle.y - refSample.ankle.dyByTorso * curTorsoLenPx
+            )
+        } else {
+            curHip
+        }
+
         fun projectNorm(rel: RelativeJointOffset): NormPoint {
-            val pxX = curHip.x + rel.dxByTorso * xFlip * curTorsoLenPx
-            val pxY = curHip.y + rel.dyByTorso * curTorsoLenPx
+            val pxX = ghostHip.x + rel.dxByTorso * xFlip * curTorsoLenPx
+            val pxY = ghostHip.y + rel.dyByTorso * curTorsoLenPx
             return NormPoint(
                 x = (pxX / w).coerceIn(0.01, 0.99),
                 y = (pxY / h).coerceIn(0.01, 0.99)
             )
         }
 
-        val gHip = NormPoint((curHip.x / w).coerceIn(0.01, 0.99), (curHip.y / h).coerceIn(0.01, 0.99))
+        val gHip = NormPoint((ghostHip.x / w).coerceIn(0.01, 0.99), (ghostHip.y / h).coerceIn(0.01, 0.99))
         val gShoulder = projectNorm(refSample.shoulder)
         val gElbow = projectNorm(refSample.elbow)
         val gWrist = projectNorm(refSample.wrist)

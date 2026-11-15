@@ -1,5 +1,12 @@
 package com.example.formcoach.ui.overlay
 
+import kotlin.math.abs
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -453,8 +460,11 @@ fun PlaybackOverlayControls(
     onScrubToFrame: (Int) -> Unit,
     onStepFrame: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    faultMarkerLabels: List<String> = emptyList(),
+    onMarkerTap: ((Int) -> Unit)? = null
 ) {
+    val markerTextMeasurer = rememberTextMeasurer()
     Surface(
         color = Color(0xEE141920),
         shape = RoundedCornerShape(12.dp),
@@ -491,26 +501,52 @@ fun PlaybackOverlayControls(
 
             if (totalFrames > 1) {
                 if (faultFrameIndices.isNotEmpty()) {
+                    // Labeled, tappable issue markers at each fault's exact moment ("R3" above the dot)
+                    val denom = (totalFrames - 1).coerceAtLeast(1).toFloat()
+                    val markerDescription = faultFrameIndices.mapIndexed { i, (_, id) ->
+                        "${faultMarkerLabels.getOrNull(i) ?: ""} ${FaultDisplayNames.shortLabelForFaultId(id)}".trim()
+                    }.joinToString(", ")
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(8.dp)
+                            .height(26.dp)
+                            .semantics { contentDescription = "Issue markers: $markerDescription" }
+                            .pointerInput(faultFrameIndices, totalFrames, onMarkerTap) {
+                                detectTapGestures { tap ->
+                                    val handler = onMarkerTap ?: return@detectTapGestures
+                                    val nearest = faultFrameIndices.indices.minByOrNull { i ->
+                                        abs((faultFrameIndices[i].first.coerceIn(0, totalFrames - 1) / denom) * size.width - tap.x)
+                                    } ?: return@detectTapGestures
+                                    val nx = (faultFrameIndices[nearest].first.coerceIn(0, totalFrames - 1) / denom) * size.width
+                                    if (abs(nx - tap.x) <= 28.dp.toPx()) handler(nearest)
+                                }
+                            }
                             .testTag("playback_fault_markers_bar")
                     ) {
-                        val denom = (totalFrames - 1).coerceAtLeast(1).toFloat()
+                        val lineY = size.height - 6.dp.toPx()
                         drawLine(
                             color = Color(0x33FFFFFF),
-                            start = Offset(0f, size.height / 2f),
-                            end = Offset(size.width, size.height / 2f),
+                            start = Offset(0f, lineY),
+                            end = Offset(size.width, lineY),
                             strokeWidth = 3f
                         )
-                        for ((fIdx, _) in faultFrameIndices) {
+                        faultFrameIndices.forEachIndexed { i, (fIdx, _) ->
                             val x = ((fIdx.coerceIn(0, totalFrames - 1) / denom) * size.width)
-                            drawCircle(
-                                color = Color(0xFFFF5252),
-                                radius = 4.5f,
-                                center = Offset(x, size.height / 2f)
-                            )
+                            drawCircle(color = Color(0xFFFF5252), radius = 5.5f, center = Offset(x, lineY))
+                            val label = faultMarkerLabels.getOrNull(i)
+                            if (!label.isNullOrBlank()) {
+                                val layout = markerTextMeasurer.measure(
+                                    AnnotatedString(label),
+                                    style = TextStyle(color = Color(0xFFFFCDD2), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                )
+                                drawText(
+                                    textLayoutResult = layout,
+                                    topLeft = Offset(
+                                        (x - layout.size.width / 2f).coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f)),
+                                        0f
+                                    )
+                                )
+                            }
                         }
                     }
                 }

@@ -67,7 +67,9 @@ data class TrendSetInput(
     val variant: LiftVariant,
     val load: Double? = null,
     val units: LoadUnits = LoadUnits.KG,
-    val reps: List<TrendRepInput>
+    val reps: List<TrendRepInput>,
+    /** Lifter's one-tap "How hard was that set?" rating (RIR-based RPE), if logged. */
+    val userRpe: Double? = null
 )
 
 @Serializable
@@ -78,11 +80,13 @@ data class RepVbtSummary(
     val meanVelocityMpS: Double,
     val peakVelocityMpS: Double,
     val velocityDropFromBestPct: Double,
+    val velocityDropFromFirstPct: Double = 0.0,
     val grindRatioPeakToMean: Double,
     val eccentricSec: Double,
     val bottomDwellSec: Double,
     val concentricSec: Double,
     val romCm: Double,
+    val romDeltaFromFirstCm: Double = 0.0,
     val maxBarDeviationCm: Double,
     val squatDepthRelativeToKneeCm: Double?,
     val faultIds: List<String>,
@@ -108,8 +112,14 @@ data class SetVbtAndTechniqueSummary(
     val meanSetVelocityMpS: Double,
     val lastRepVelocityMpS: Double,
     val peakSetVelocityMpS: Double,
+    val meanPeakVelocityMpS: Double = 0.0,
     val secondRepGroovedFaster: Boolean,
     val velocityLossPct: Double,
+    val firstToLastDropPct: Double = 0.0,
+    val meanConcentricSec: Double = 0.0,
+    val lastRepConcentricSec: Double = 0.0,
+    val meanRomCm: Double = 0.0,
+    val romRangeSpreadCm: Double = 0.0,
     val mvtThresholdMpS: Double,
     val mvtReserveMpS: Double,
     val estimatedRirLabel: String,
@@ -123,7 +133,8 @@ data class SetVbtAndTechniqueSummary(
     val squatMaxDepthCm: Double?,
     val squatDepthStdDevCm: Double?,
     val faultCountsById: Map<String, Int>,
-    val repBreakdown: List<RepVbtSummary>
+    val repBreakdown: List<RepVbtSummary>,
+    val userRpe: Double? = null
 )
 
 @Serializable
@@ -137,6 +148,7 @@ data class RecurringFaultFrequency(
 @Serializable
 data class LongitudinalTrendReport(
     val liftFilter: LiftType?,
+    val variantFilter: LiftVariant? = null,
     val dateRange: TrendDateRange,
     val minLoadFilter: Double?,
     val maxLoadFilter: Double?,
@@ -144,14 +156,24 @@ data class LongitudinalTrendReport(
     val reverseChronologicalSets: List<SetVbtAndTechniqueSummary>,
     val overallCleanRepRatePct: Double,
     val cleanRepRateDeltaPct: Double?,
+    val meanSetAvgVelocityMpS: Double = 0.0,
     val meanBestVelocityMpS: Double,
+    val meanPeakVelocityMpS: Double = 0.0,
     val bestVelocityDeltaMpS: Double?,
     val meanVelocityLossPct: Double,
+    val meanConcentricSec: Double = 0.0,
+    val meanRomCm: Double = 0.0,
+    val meanRomSpreadCm: Double = 0.0,
     val meanBarDriftCm: Double,
     val barDriftDeltaCm: Double?,
     val squatOverallMeanDepthCm: Double?,
     val squatOverallDepthStdDevCm: Double?,
-    val topRecurringFaults: List<RecurringFaultFrequency>
+    val topRecurringFaults: List<RecurringFaultFrequency>,
+    /** Single-variation scope only (never mixes e.g. SSB with straight-bar squats). */
+    val e1rmTrend: List<E1rmDayPoint> = emptyList(),
+    val sameLoadSpeedTrend: List<SameLoadSpeedSeries> = emptyList(),
+    val rpeSpeedTable: List<RpeSpeedRow> = emptyList(),
+    val personalRpeModel: PersonalRpeModel? = null
 )
 
 object LongitudinalTrendsCalculator {
@@ -243,20 +265,36 @@ object LongitudinalTrendsCalculator {
                 squatMaxDepthCm = null,
                 squatDepthStdDevCm = null,
                 faultCountsById = emptyMap(),
-                repBreakdown = emptyList()
+                repBreakdown = emptyList(),
+                userRpe = input.userRpe
             )
         }
 
         val bestRep = counted.maxBy { it.meanVelocityMpS }
         val bestVel = bestRep.meanVelocityMpS
         val firstVel = counted.first().meanVelocityMpS
+        val firstRom = counted.first().romCm
         val lastVel = counted.last().meanVelocityMpS
         val meanVel = counted.sumOf { it.meanVelocityMpS } / counted.size
         val peakVel = counted.maxOf { it.peakVelocityMpS }
+        val meanPeakVel = counted.sumOf { it.peakVelocityMpS } / counted.size
+        val meanConcSec = counted.sumOf { it.concentricSec } / counted.size
+        val lastConcSec = counted.last().concentricSec
+        val meanRom = counted.sumOf { it.romCm } / counted.size
+        val romSpread = if (counted.size >= 2) {
+            (counted.maxOf { it.romCm } - counted.minOf { it.romCm }).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
         val secondGrooved = counted.size >= 2 && counted[1].meanVelocityMpS > firstVel + 0.02
 
         val velLossPct = if (bestVel > 0.01 && counted.size >= 2) {
             (((bestVel - lastVel).coerceAtLeast(0.0)) / bestVel) * 100.0
+        } else {
+            0.0
+        }
+        val firstToLastDrop = if (firstVel > 0.01 && counted.size >= 2) {
+            ((firstVel - lastVel) / firstVel) * 100.0
         } else {
             0.0
         }
@@ -285,6 +323,11 @@ object LongitudinalTrendsCalculator {
             } else {
                 0.0
             }
+            val dropFromFirstPct = if (firstVel > 0.01) {
+                ((firstVel - r.meanVelocityMpS) / firstVel) * 100.0
+            } else {
+                0.0
+            }
             val grindRatio = if (r.meanVelocityMpS > 0.02) {
                 r.peakVelocityMpS / r.meanVelocityMpS
             } else {
@@ -298,11 +341,13 @@ object LongitudinalTrendsCalculator {
                 meanVelocityMpS = r.meanVelocityMpS,
                 peakVelocityMpS = r.peakVelocityMpS,
                 velocityDropFromBestPct = dropPct,
+                velocityDropFromFirstPct = dropFromFirstPct,
                 grindRatioPeakToMean = grindRatio,
                 eccentricSec = r.eccentricSec,
                 bottomDwellSec = r.bottomDwellSec,
                 concentricSec = r.concentricSec,
                 romCm = r.romCm,
+                romDeltaFromFirstCm = r.romCm - firstRom,
                 maxBarDeviationCm = r.maxBarDeviationCm,
                 squatDepthRelativeToKneeCm = r.squatDepthRelativeToKneeCm,
                 faultIds = realFaults.map { it.first }.distinct(),
@@ -344,8 +389,14 @@ object LongitudinalTrendsCalculator {
             meanSetVelocityMpS = meanVel,
             lastRepVelocityMpS = lastVel,
             peakSetVelocityMpS = peakVel,
+            meanPeakVelocityMpS = meanPeakVel,
             secondRepGroovedFaster = secondGrooved,
             velocityLossPct = velLossPct,
+            firstToLastDropPct = firstToLastDrop,
+            meanConcentricSec = meanConcSec,
+            lastRepConcentricSec = lastConcSec,
+            meanRomCm = meanRom,
+            romRangeSpreadCm = romSpread,
             mvtThresholdMpS = mvt,
             mvtReserveMpS = mvtReserve,
             estimatedRirLabel = estimateRirFromMvtReserve(mvtReserve),
@@ -359,7 +410,8 @@ object LongitudinalTrendsCalculator {
             squatMaxDepthCm = squatMax,
             squatDepthStdDevCm = squatStdDev,
             faultCountsById = faultCounts,
-            repBreakdown = repSummaries
+            repBreakdown = repSummaries,
+            userRpe = input.userRpe
         )
     }
 
@@ -380,11 +432,13 @@ object LongitudinalTrendsCalculator {
         minLoadFilter: Double? = null,
         maxLoadFilter: Double? = null,
         filterUnits: LoadUnits = LoadUnits.KG,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        variantFilter: LiftVariant? = null
     ): LongitudinalTrendReport {
         val cutoffMs = dateRange.maxAgeDays?.let { nowMs - it * MILLIS_PER_DAY }
         val matchingInputs = sets.filter { s ->
-            val liftOk = liftFilter == null || s.liftType == liftFilter
+            val liftOk = (liftFilter == null || s.liftType == liftFilter) &&
+                (variantFilter == null || s.variant == variantFilter)
             val dateOk = cutoffMs == null || s.createdAtMs >= cutoffMs
             val loadOk = if (minLoadFilter == null && maxLoadFilter == null) {
                 true
@@ -411,12 +465,32 @@ object LongitudinalTrendsCalculator {
         val totalClean = summariesChrono.sumOf { it.cleanRepCount }
         val cleanRatePct = if (totalReps > 0) (totalClean * 100.0) / totalReps else 0.0
 
+        val meanSetAvgVel = if (summariesChrono.isNotEmpty()) {
+            summariesChrono.sumOf { it.meanSetVelocityMpS } / summariesChrono.size
+        } else 0.0
+
         val meanBestVel = if (summariesChrono.isNotEmpty()) {
             summariesChrono.sumOf { it.bestRepVelocityMpS } / summariesChrono.size
         } else 0.0
 
+        val meanPeakVel = if (summariesChrono.isNotEmpty()) {
+            summariesChrono.sumOf { it.peakSetVelocityMpS } / summariesChrono.size
+        } else 0.0
+
         val meanVelLoss = if (summariesChrono.isNotEmpty()) {
             summariesChrono.sumOf { it.velocityLossPct } / summariesChrono.size
+        } else 0.0
+
+        val meanConcSec = if (summariesChrono.isNotEmpty()) {
+            summariesChrono.sumOf { it.meanConcentricSec } / summariesChrono.size
+        } else 0.0
+
+        val meanRomCm = if (summariesChrono.isNotEmpty()) {
+            summariesChrono.sumOf { it.meanRomCm } / summariesChrono.size
+        } else 0.0
+
+        val meanRomSpread = if (summariesChrono.isNotEmpty()) {
+            summariesChrono.sumOf { it.romRangeSpreadCm } / summariesChrono.size
         } else 0.0
 
         val meanDrift = if (summariesChrono.isNotEmpty()) {
@@ -469,8 +543,21 @@ object LongitudinalTrendsCalculator {
                 )
             }
 
+        // Variation-scoped strength & effort analytics (estimated max, same-weight speed, personal RPE model).
+        val scopeVariant: LiftVariant? = variantFilter ?: summariesChrono.map { it.variant }.distinct().singleOrNull()
+        val allTimeVariantSummaries = if (scopeVariant != null) {
+            sets.filter { it.variant == scopeVariant }
+                .map { summarizeSet(it, thresholds) }
+                .filter { it.countedRepCount > 0 }
+                .sortedBy { it.createdAtMs }
+        } else {
+            emptyList()
+        }
+        val scopedChrono = if (scopeVariant != null) summariesChrono.filter { it.variant == scopeVariant } else emptyList()
+
         return LongitudinalTrendReport(
             liftFilter = liftFilter,
+            variantFilter = variantFilter,
             dateRange = dateRange,
             minLoadFilter = minLoadFilter,
             maxLoadFilter = maxLoadFilter,
@@ -478,14 +565,23 @@ object LongitudinalTrendsCalculator {
             reverseChronologicalSets = summariesChrono.asReversed(),
             overallCleanRepRatePct = cleanRatePct,
             cleanRepRateDeltaPct = cleanDelta,
+            meanSetAvgVelocityMpS = meanSetAvgVel,
             meanBestVelocityMpS = meanBestVel,
+            meanPeakVelocityMpS = meanPeakVel,
             bestVelocityDeltaMpS = bestVelDelta,
             meanVelocityLossPct = meanVelLoss,
+            meanConcentricSec = meanConcSec,
+            meanRomCm = meanRomCm,
+            meanRomSpreadCm = meanRomSpread,
             meanBarDriftCm = meanDrift,
             barDriftDeltaCm = driftDelta,
             squatOverallMeanDepthCm = squatOverallMean,
             squatOverallDepthStdDevCm = squatOverallStdDev,
-            topRecurringFaults = recurring
+            topRecurringFaults = recurring,
+            e1rmTrend = StrengthEstimator.dailyTrend(scopedChrono, filterUnits, thresholds),
+            sameLoadSpeedTrend = StrengthEstimator.sameLoadSpeedTrend(scopedChrono, filterUnits),
+            rpeSpeedTable = PersonalRpeCalibrator.speedTable(allTimeVariantSummaries),
+            personalRpeModel = if (scopeVariant != null) PersonalRpeCalibrator.build(allTimeVariantSummaries, thresholds) else null
         )
     }
 }

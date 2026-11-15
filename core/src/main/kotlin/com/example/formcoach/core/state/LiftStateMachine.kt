@@ -339,10 +339,12 @@ class LiftStateMachine(
             }
             SetState.SETUP -> {
                 setupBuffer.add(frame)
+                while (setupBuffer.size > 20) setupBuffer.removeFirst()
                 handleSetupState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
             }
             SetState.PAUSE -> {
                 setupBuffer.add(frame)
+                while (setupBuffer.size > 20) setupBuffer.removeFirst()
                 handlePauseState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
             }
             SetState.REP -> {
@@ -949,7 +951,62 @@ class LiftStateMachine(
         return if (cleanBarRom >= 10.0) cleanBarRom else fallbackHipRomCm
     }
 
+    private fun isPostSetDeadliftWalkAway(endFrame: PoseFrame): Boolean {
+        val priorCounted = completedReps.filter { it.counted }
+        if (liftType != LiftType.DEADLIFT || priorCounted.isEmpty() || scalePxPerCm <= 0.1) {
+            return false
+        }
+        val farSide = nearSide.opposite()
+        fun barXCm(f: PoseFrame): Double? =
+            Geometry.barProxy(f, nearSide, thresholds)?.let { it.pointPx.x / scalePxPerCm }
+        fun ankleXCm(f: PoseFrame): Double? =
+            Geometry.effectiveJoint2D(f, SideLandmarkIndices.ankle(nearSide), SideLandmarkIndices.ankle(farSide), thresholds)
+                ?.let { it.pointPx.x / scalePxPerCm }
+        fun torsoPx(f: PoseFrame): Double? {
+            if (f.numPosesDetected < 1) return null
+            val s = Geometry.effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
+                ?: return null
+            val h = Geometry.effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
+                ?: return null
+            return kotlin.math.hypot(s.x - h.x, s.y - h.y)
+        }
+
+        val repBarXs = currentRepFrames.mapNotNull(::barXCm)
+        val barXSpanCm = if (repBarXs.size >= 2) (repBarXs.max() - repBarXs.min()) else 0.0
+
+        val platformMaxTorsos = priorCounted.mapNotNull { r ->
+            r.frames.mapNotNull(::torsoPx).maxOrNull()
+        }.sorted()
+        val platformTorsoRef = if (platformMaxTorsos.isNotEmpty()) platformMaxTorsos[platformMaxTorsos.size / 2] else null
+        val curMaxTorso = currentRepFrames.mapNotNull(::torsoPx).maxOrNull()
+        val torsoRatio = if (platformTorsoRef != null && curMaxTorso != null && platformTorsoRef > 15.0) {
+            curMaxTorso / platformTorsoRef
+        } else {
+            1.0
+        }
+
+        val platformAnkXs = priorCounted.flatMap { r -> r.frames.take(8).mapNotNull(::ankleXCm) }.sorted()
+        val platformMedAnkX = if (platformAnkXs.isNotEmpty()) platformAnkXs[platformAnkXs.size / 2] else null
+        val endAnkX = currentRepFrames.takeLast(6).mapNotNull(::ankleXCm).lastOrNull() ?: ankleXCm(endFrame)
+        val ankShiftFromPlatformCm = if (platformMedAnkX != null && endAnkX != null) {
+            abs(endAnkX - platformMedAnkX)
+        } else {
+            0.0
+        }
+
+        return barXSpanCm > 24.0 ||
+            torsoRatio > 1.30 ||
+            torsoRatio < 0.68 ||
+            ankShiftFromPlatformCm > 22.0
+    }
+
     private fun recordCompletedOrFailedRep(endFrame: PoseFrame, isLockoutAchieved: Boolean) {
+        if (isPostSetDeadliftWalkAway(endFrame)) {
+            lastRepEndTimestampMs?.let { finalizeTrailingPause(it) }
+            currentState = SetState.SET_END
+            currentSubPhase = RepPhase.NONE
+            return
+        }
         val lockoutTs = lockoutReachedMs ?: endFrame.timestampMs
         val barRomCm = max(0.0, maxBarHeightDuringRepCm - minBarHeightDuringRepCm)
         val hipRomCm = max(0.0, maxHipHeightDuringRepCm - minHipHeightDuringRepCm)
@@ -1060,7 +1117,7 @@ class LiftStateMachine(
                 } else {
                     0.0
                 }
-                if ((hCur - minHipHeightDuringRepCm) <= 1.60 && hipVelMpS <= 0.12) {
+                if ((hCur - minHipHeightDuringRepCm) <= 2.40 && hipVelMpS <= 0.15) {
                     nearBottomHipCount += 1
                 }
             }
@@ -1101,6 +1158,7 @@ class LiftStateMachine(
     }
 
     private fun checkAutoSetEndFromIdle(frame: PoseFrame, barVelCmPerS: Double) {
+        if (completedReps.none { it.counted }) return
         val lastEnd = lastRepEndTimestampMs ?: return
         val idleSec = (frame.timestampMs - lastEnd) / 1000.0
 
@@ -1135,7 +1193,8 @@ class LiftStateMachine(
     }
 
     private fun checkAutoSetEndOnWalkOff(frame: PoseFrame) {
-        val lastEnd = lastRepEndTimestampMs ?: firstStaticSetupTimestampMs ?: return
+        if (completedReps.none { it.counted }) return
+        val lastEnd = lastRepEndTimestampMs ?: return
         val idleSec = (frame.timestampMs - lastEnd) / 1000.0
         val minDropoutFrames = if (liftType == LiftType.BACK_SQUAT) 120 else 30
         val minIdleSec = if (liftType == LiftType.BACK_SQUAT) 4.5 else 2.0
@@ -1201,8 +1260,8 @@ class LiftStateMachine(
             val rawWristBar = Geometry.barProxy(frame, nearSide, thresholds)
             return if (rawWristBar != null) {
                 val wristDyFromShoulderPx = rawWristBar.pointPx.y - shoulder.pointPx.y
-                wristDyFromShoulderPx in (-18.0 * scalePxPerCm)..(32.0 * scalePxPerCm) &&
-                    rawWristBar.pointPx.y < hip.pointPx.y - (8.0 * scalePxPerCm)
+                wristDyFromShoulderPx in (-22.0 * scalePxPerCm)..(38.0 * scalePxPerCm) &&
+                    rawWristBar.pointPx.y < hip.pointPx.y - (5.0 * scalePxPerCm)
             } else {
                 // Wrists occluded behind 45 lb bumper plates or 45° rear torso: verify elbow (if visible) is raised above hip
                 val elbow = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.elbow(nearSide), SideLandmarkIndices.elbow(farSide), thresholds)

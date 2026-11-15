@@ -199,6 +199,11 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("btn_open_ground_truth").assertDoesNotExist()
         composeRule.onNodeWithTag("btn_review_inspector").assertDoesNotExist()
         composeRule.onNodeWithTag("txt_report_telemetry_footer").assertDoesNotExist()
+        // Lifter-first layout: Focus For Next Set sits right below What You Did Well; power-user tools live under "More options"
+        composeRule.onNodeWithTag("card_next_set_focus").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("focus_item_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Delete Video from Phone").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithText("Delete Video from Phone").performScrollTo().assertIsDisplayed()
 
         // Verify timestamp header & Set Video + Rep Snippets correlator card on Summary tab
@@ -216,17 +221,20 @@ class FormCoachUiFlowRobolectricTest {
             downBounds.width > downBounds.height * 1.8f
         )
 
-        // Tap Watch Slow-Mo Clip -> jumps to Video tab with clean geometric Form Guide (zero floating text cards on video!)
+        // Tap Watch Slow-Mo Clip -> jumps to the Video tab's annotated Issues view (no floating text cards on the video)
         composeRule.onNodeWithTag("btn_play_snippet_1").performScrollTo().performClick()
         composeRule.onNodeWithTag("snippet_video_player").assertIsDisplayed()
-        composeRule.onNodeWithTag("fault_evidence_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("row_video_issues").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_issue_caption").assertExists()
         composeRule.onNodeWithTag("hud_rep_counter").assertDoesNotExist()
         composeRule.onNodeWithTag("ovl7_title_badge").assertDoesNotExist()
         composeRule.onNodeWithTag("debug_overlay_card").assertDoesNotExist()
-        composeRule.onNodeWithText("Form Guide").assertIsDisplayed()
+        composeRule.onNodeWithText("Form Guide").assertDoesNotExist()
         composeRule.onNodeWithTag("chip_toggle_skeleton").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_video_rep_1").assertIsDisplayed().performClick()
-        // When replaying a rep clip (`Rep 1`), form-guide lines default OFF for unobstructed video
+        // Replaying a plain rep clip (`Rep 1`) clears the issue view for unobstructed video
+        composeRule.onNodeWithTag("rep_annotation_canvas").assertDoesNotExist()
+        composeRule.onNodeWithTag("video_issue_caption").assertDoesNotExist()
         composeRule.onNodeWithTag("fault_evidence_canvas").assertDoesNotExist()
         composeRule.onNodeWithTag("playback_overlay_controls").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_frame_next").performScrollTo().performClick()
@@ -234,6 +242,7 @@ class FormCoachUiFlowRobolectricTest {
         // Reps & Bar Path tabs
         composeRule.onNodeWithTag("tab_reps").performClick()
         composeRule.onNodeWithTag("rep_row_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("btn_rep_tab_watch_1"))
         composeRule.onNodeWithTag("btn_rep_tab_watch_1").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_why_cue_log").performClick()
         composeRule.onNodeWithTag("btn_close_why_dialog").performClick()
@@ -505,12 +514,14 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("tab_reps").performClick()
         val initialRefRep = controller.reviewDetailState.value.reps.first { it.isReference }
         assertFalse("Faulted rep 2 must not be auto-selected as Best Rep", initialRefRep.repIndex == 2)
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("btn_pin_rep_3"))
         composeRule.onNodeWithTag("btn_pin_rep_3").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(3, controller.reviewDetailState.value.reps.first { it.isReference }.repIndex)
 
         // 4. Summary tab -> Save Set as Personal Baseline (`BASE-1`)
         composeRule.onNodeWithTag("tab_debrief").performClick()
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             controller.allBaselinesState.value.isNotEmpty()
@@ -588,6 +599,7 @@ class FormCoachUiFlowRobolectricTest {
         assertFalse("Faulted OHP rep 2 must not be auto-selected as Best Rep", refRep.repIndex == 2)
 
         composeRule.onNodeWithTag("tab_debrief").performClick()
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             controller.allBaselinesState.value.isNotEmpty()
@@ -654,6 +666,7 @@ class FormCoachUiFlowRobolectricTest {
         assertFalse("Faulted Bench rep 2 must not be auto-selected as Best Rep", refRep.repIndex == 2)
 
         composeRule.onNodeWithTag("tab_debrief").performClick()
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             controller.allBaselinesState.value.isNotEmpty()
@@ -713,20 +726,31 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
         }
-        // Verify TalkBack semantics on live rep counter
+        // Verify TalkBack semantics on live rep counter AND verify SpeechRecognizer stays continuously listening during recording!
         val repHudSemantics = composeRule.onNodeWithTag("hud_rep_counter").fetchSemanticsNode()
         assertTrue(
             repHudSemantics.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
                 .any { it.contains("Completed reps") }
         )
+        assertTrue(
+            "SpeechRecognizer must stay continuously active during recording so 'Coach, end set' works from the rack",
+            fakeVoice.isActivelyListeningFlow.value
+        )
 
-        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+        // Trigger "Coach, end set" hands-free from the rack (testing ASR homophone "Coatch, and set" too!)
+        assertEquals(
+            com.example.formcoach.core.voice.VoiceCommand.END_SET,
+            fakeVoice.simulateSpokenTranscript("Coatch, end set")
+        )
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
         }
+        assertTrue("Streaming summary should speak aloud on set completion", fakeSpeaker.spokenSummaries.isNotEmpty())
+        assertFalse("SpeechRecognizer must turn off on Review screen", fakeVoice.isActivelyListeningFlow.value)
 
-        // 3. Optional Post-Set Weight Logger ("+ Log Weight" -> 140 kg) & VBT Rep Table
+        // 3. Optional Post-Set Weight Logger ("+ Log Weight" -> 140 kg), First/Last/% Slowdown Strip & VBT Rep Table
+        composeRule.onNodeWithTag("review_speed_breakdown").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_post_set_log_weight").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("input_post_set_weight").performTextClearance()
         composeRule.onNodeWithTag("input_post_set_weight").performTextInput("140")
@@ -739,23 +763,18 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("tab_reps").performClick()
         composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("review_vbt_summary_card"))
         composeRule.onNodeWithTag("review_vbt_summary_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("vbt_rep_row_1"))
         composeRule.onNodeWithTag("vbt_rep_row_1").assertIsDisplayed()
 
-        // 4. Voice commands in REVIEW: "Coach, what happened" & "Coach, replay last rep"
-        val spokenBefore = fakeSpeaker.spokenSummaries.size
-        fakeVoice.simulateSpokenTranscript("Coach, what happened")
-        composeRule.waitForIdle()
-        assertTrue(fakeSpeaker.spokenSummaries.size > spokenBefore)
-
-        fakeVoice.simulateSpokenTranscript("Coach, replay last rep")
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("chip_toggle_reference_ghost").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // 5. History -> Trends & VBT Hybrid View (KPI Strip + Range-Stem + Stacked Faults + Squat Depth + Table + Load Filter)
+        // 5. History -> verify Set Log shows per-set Avg / 1st -> Last / % slowdown, then switch to Trends & VBT
         composeRule.onNodeWithTag("nav_history").performClick()
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        val loggedSetId = controller.allSetsState.value.first().id
+        composeRule.onNodeWithTag("history_speeds_$loggedSetId", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+        // "All Lifts" in Trends = one card per variation (never mixed); open the squat's trends
+        composeRule.onNodeWithTag("trends_variant_overview").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
 
         composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
         composeRule.onNodeWithTag("kpi_clean_rep_rate").assertIsDisplayed()
@@ -767,6 +786,7 @@ class FormCoachUiFlowRobolectricTest {
                 .any { it.contains("Velocity range chart") }
         )
         composeRule.onNodeWithTag("trends_fault_stacked_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_bar_drift_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_squat_depth_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
 
@@ -775,7 +795,6 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("input_history_min_load").performTextInput("135")
         composeRule.onNodeWithTag("input_history_max_load").performTextInput("145")
         composeRule.waitForIdle()
-        val loggedSetId = controller.allSetsState.value.first().id
         composeRule.onNodeWithTag("trends_table_row_$loggedSetId").performScrollTo().assertIsDisplayed()
     }
 }

@@ -74,8 +74,17 @@ class M6TrendsVoiceAndEnrichmentTest {
         assertEquals(2, summary.bestRepIndex)
         assertTrue(summary.secondRepGroovedFaster)
         assertEquals(0.34, summary.lastRepVelocityMpS, 1e-6)
-        // Velocity loss = (0.58 - 0.34) / 0.58 * 100 = 41.38% -> HIGH_FATIGUE_GRIND
+        //Velocity loss = (0.58 - 0.34) / 0.58 * 100 = 41.38% -> HIGH_FATIGUE_GRIND
         assertEquals(41.38, summary.velocityLossPct, 0.1)
+        // First-to-last drop = (0.54 - 0.34) / 0.54 * 100 = 37.04%
+        assertEquals(37.04, summary.firstToLastDropPct, 0.1)
+        assertEquals(0.75, summary.meanPeakVelocityMpS, 0.01)
+        assertEquals(1.38, summary.meanConcentricSec, 0.01)
+        assertEquals(2.1, summary.lastRepConcentricSec, 0.01)
+        assertEquals(57.7, summary.meanRomCm, 0.05)
+        assertEquals(3.0, summary.romRangeSpreadCm, 0.05)
+        assertEquals(-2.0, summary.repBreakdown.last().romDeltaFromFirstCm, 0.05)
+        assertEquals(37.04, summary.repBreakdown.last().velocityDropFromFirstPct, 0.1)
         assertEquals(VbtIntensityZone.STRENGTH_SPEED, summary.intensityZone)
         assertEquals(VbtFatigueZone.HIGH_FATIGUE_GRIND, summary.fatigueZone)
         assertEquals(0.04, summary.mvtReserveMpS, 1e-6)
@@ -275,37 +284,51 @@ class M6TrendsVoiceAndEnrichmentTest {
     }
 
     @Test
-    fun `VoiceCommandParser enforces wake word coach and restricts listening strictly to FRAMING PAUSE and REVIEW`() {
+    fun `VoiceCommandParser enforces wake word, supports far-field rack ASR homophones for start and end set, and disables review listening`() {
         assertFalse(VoiceCommandParser.isListeningAllowed(false, VoiceCommandContextState.FRAMING))
         assertTrue(VoiceCommandParser.isListeningAllowed(true, VoiceCommandContextState.FRAMING))
         assertTrue(VoiceCommandParser.isListeningAllowed(true, VoiceCommandContextState.PAUSE))
-        assertTrue(VoiceCommandParser.isListeningAllowed(true, VoiceCommandContextState.REVIEW))
+        assertFalse(VoiceCommandParser.isListeningAllowed(true, VoiceCommandContextState.REVIEW))
         assertFalse(VoiceCommandParser.isListeningAllowed(true, VoiceCommandContextState.ACTIVE_REP))
         assertFalse(VoiceCommandParser.isListeningAllowed(true, VoiceCommandContextState.INACTIVE_SCREEN))
 
-        // Valid wake-prefixed commands in allowed states
+        // Valid wake-prefixed rack commands & common far-field ASR transcriptions ("and set", "coatch", "couch", "stop")
         assertEquals(
             VoiceCommand.START_SET,
             VoiceCommandParser.parseTranscript("Hey Coach, start set", VoiceCommandContextState.FRAMING)
+        )
+        assertEquals(
+            VoiceCommand.START_SET,
+            VoiceCommandParser.parseTranscript("Coach, start recording", VoiceCommandContextState.FRAMING)
         )
         assertEquals(
             VoiceCommand.END_SET,
             VoiceCommandParser.parseTranscript("Coach, end set", VoiceCommandContextState.PAUSE)
         )
         assertEquals(
-            VoiceCommand.REPLAY_LAST_REP,
-            VoiceCommandParser.parseTranscript("Coach, replay last rep", VoiceCommandContextState.REVIEW)
+            VoiceCommand.END_SET,
+            VoiceCommandParser.parseTranscript("Coatch, and set", VoiceCommandContextState.PAUSE)
         )
         assertEquals(
-            VoiceCommand.WHAT_HAPPENED,
-            VoiceCommandParser.parseTranscript("Coach, what happened?", VoiceCommandContextState.REVIEW)
+            VoiceCommand.END_SET,
+            VoiceCommandParser.parseTranscript("Couch in set", VoiceCommandContextState.PAUSE)
+        )
+        assertEquals(
+            VoiceCommand.END_SET,
+            VoiceCommandParser.parseTranscript("Coach stop", VoiceCommandContextState.PAUSE)
+        )
+        assertEquals(
+            VoiceCommand.END_SET,
+            VoiceCommandParser.parseTranscript("Coach, done", VoiceCommandContextState.PAUSE)
         )
 
-        // Un-prefixed gym chatter & disallowed states are ignored
+        // Un-prefixed gym chatter, removed review commands, & disallowed states are ignored
         assertNull(VoiceCommandParser.parseTranscript("start set", VoiceCommandContextState.FRAMING))
+        assertNull(VoiceCommandParser.parseTranscript("end set", VoiceCommandContextState.PAUSE))
         assertNull(VoiceCommandParser.parseTranscript("Coach", VoiceCommandContextState.FRAMING))
-        assertNull(VoiceCommandParser.parseTranscript("Coach nice weather", VoiceCommandContextState.REVIEW))
+        assertNull(VoiceCommandParser.parseTranscript("Coach nice rep", VoiceCommandContextState.PAUSE))
+        assertNull(VoiceCommandParser.parseTranscript("Coach, what happened?", VoiceCommandContextState.REVIEW))
+        assertNull(VoiceCommandParser.parseTranscript("Coach, replay last rep", VoiceCommandContextState.PAUSE))
         assertNull(VoiceCommandParser.parseTranscript("Coach, end set", VoiceCommandContextState.ACTIVE_REP))
-        assertNull(VoiceCommandParser.parseTranscript("Coach, replay last rep", VoiceCommandContextState.FRAMING))
     }
 }

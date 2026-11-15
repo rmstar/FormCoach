@@ -54,13 +54,12 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.SquatDepthMode
 import com.example.formcoach.core.config.ThresholdConfig
-import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.overlay.RepAnnotation
 import com.example.formcoach.core.overlay.ReferenceRepGhostSpec
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.PoseFrame
-import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.state.RepPhase
-import com.example.formcoach.ui.overlay.FaultEvidenceOverlay
+import com.example.formcoach.ui.overlay.RepAnnotationOverlay
 import com.example.formcoach.ui.overlay.SkeletonOverlay
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -78,16 +77,11 @@ fun SnippetVideoPlayer(
     videoFile: File?,
     currentFrame: PoseFrame?,
     recentFramesForTrail: List<PoseFrame>,
-    referenceFrame: PoseFrame?,
     liftType: LiftType,
     nearSide: BodySide,
     scalePxPerCm: Double,
     countedRepCount: Int,
     currentPhase: RepPhase,
-    activeOverlaySpec: FaultEvidenceOverlaySpec?,
-    availableOverlaySpecs: List<FaultEvidenceOverlaySpec>,
-    selectedOverlayIndex: Int,
-    onSelectOverlayIndex: (Int) -> Unit,
     isPlaying: Boolean,
     loopEnabled: Boolean,
     playbackSpeed: Float,
@@ -99,7 +93,13 @@ fun SnippetVideoPlayer(
     selectionNonce: Int = 0,
     externalSeekOffsetMs: Long? = null,
     externalSeekNonce: Int = 0,
-    showFormGuideInitially: Boolean = false,
+    issueChips: List<VideoIssueChip> = emptyList(),
+    selectedIssueKey: String? = null,
+    onSelectIssue: (String) -> Unit = {},
+    issueRepOptions: List<Int> = emptyList(),
+    selectedIssueRep: Int? = null,
+    onSelectIssueRep: (Int) -> Unit = {},
+    annotation: RepAnnotation? = null,
     liftVariant: LiftVariant? = null,
     squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
     referenceGhostSpec: ReferenceRepGhostSpec? = null,
@@ -114,9 +114,6 @@ fun SnippetVideoPlayer(
     val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
     var showSkeletonOverlay by rememberSaveable { mutableStateOf(true) }
-    var showEvidenceOverlay by rememberSaveable(selectionNonce, showFormGuideInitially) {
-        mutableStateOf(showFormGuideInitially)
-    }
     var showReferenceGhost by rememberSaveable(showReferenceGhostInitially) {
         mutableStateOf(showReferenceGhostInitially)
     }
@@ -317,33 +314,80 @@ fun SnippetVideoPlayer(
                 FilterChip(
                     selected = showReferenceGhost,
                     onClick = { showReferenceGhost = !showReferenceGhost },
-                    label = { Text("Ghost Rep", fontSize = 12.sp) },
+                    label = { Text("Compare to best rep", fontSize = 12.sp) },
                     modifier = Modifier.testTag("chip_toggle_reference_ghost")
                 )
             }
-            if (availableOverlaySpecs.isNotEmpty()) {
-                FilterChip(
-                    selected = showEvidenceOverlay,
-                    onClick = { showEvidenceOverlay = !showEvidenceOverlay },
-                    label = { Text("Form Guide", fontSize = 12.sp) },
-                    modifier = Modifier.testTag("chip_toggle_ovl7")
-                )
-                if (showEvidenceOverlay) {
-                    availableOverlaySpecs.forEachIndexed { idx, spec ->
+        }
+
+        // Issues: one chip per detected form issue. Tap -> jump to the rep in slow motion and pause at the exact moment.
+        if (issueChips.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp)
+                    .testTag("row_video_issues"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Issues", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                issueChips.forEachIndexed { idx, chip ->
+                    FilterChip(
+                        selected = selectedIssueKey == chip.key,
+                        onClick = { onSelectIssue(chip.key) },
+                        label = {
+                            Text(
+                                text = if (chip.repsLabel.isBlank()) chip.title else "${chip.title} • ${chip.repsLabel}",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier.testTag("chip_video_issue_${idx + 1}")
+                    )
+                }
+            }
+            if (selectedIssueKey != null && issueRepOptions.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (repNum in issueRepOptions) {
                         FilterChip(
-                            selected = selectedOverlayIndex == idx,
-                            onClick = { onSelectOverlayIndex(idx) },
-                            label = {
-                                Text(
-                                    text = FaultDisplayNames.titleFor(spec.faultId, spec.title),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            modifier = Modifier.testTag("chip_ovl7_issue_${idx + 1}")
+                            selected = selectedIssueRep == repNum,
+                            onClick = { onSelectIssueRep(repNum) },
+                            label = { Text("Rep $repNum", fontSize = 11.sp) },
+                            modifier = Modifier.testTag("chip_video_issue_rep_$repNum")
                         )
                     }
+                }
+            }
+        }
+
+        // One plain-English line per active overlay so lifters know what they're looking at
+        val overlayExplainers = buildList {
+            if (showSkeletonOverlay) {
+                add("Skeleton: your joints, bar path (yellow trail) and balance line (dashed).")
+            }
+            if (hasReferenceGhostAvailable && showReferenceGhost) {
+                add("Compare to best rep: the dashed outline is your best rep in this set at the same point. Orange/red joints = noticeably different angle. It's your own rep, not a perfect-form model.")
+            }
+            if (selectedIssueKey != null) {
+                add("Issue view: red = what you did, green dashed = where you started. The video pauses at the moment it happened.")
+            }
+        }
+        if (overlayExplainers.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("video_overlay_explainers"),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                overlayExplainers.forEach { line ->
+                    Text(text = line, color = Color(0xFF94A3B8), fontSize = 11.sp, lineHeight = 14.sp)
                 }
             }
         }
@@ -401,14 +445,8 @@ fun SnippetVideoPlayer(
                     )
                 }
 
-                if (showEvidenceOverlay && activeOverlaySpec != null) {
-                    FaultEvidenceOverlay(
-                        spec = activeOverlaySpec,
-                        referenceFrame = referenceFrame,
-                        nearSide = nearSide,
-                        showFloatingTextCards = false,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                if (selectedIssueKey != null && annotation != null) {
+                    RepAnnotationOverlay(annotation = annotation, modifier = Modifier.fillMaxSize())
                 }
             }
 
@@ -429,23 +467,30 @@ fun SnippetVideoPlayer(
             }
         }
 
-        // Clean caption BELOW the video (never occluding the video!)
-        if (showEvidenceOverlay && activeOverlaySpec != null) {
-            val detailParts = buildList {
-                add(FaultDisplayNames.titleFor(activeOverlaySpec.faultId, activeOverlaySpec.title))
-                activeOverlaySpec.labels.firstOrNull()?.text?.takeIf { it.isNotBlank() }?.let { add(it) }
-                activeOverlaySpec.arcs.firstOrNull()?.labelText?.takeIf { it.isNotBlank() }?.let { add(it) }
+        // Clean caption BELOW the video (never occluding the video): issue title, the rule's numbers, and the cue
+        if (selectedIssueKey != null && annotation != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("video_issue_caption"),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(annotation.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                annotation.metricsText?.let {
+                    Text(it, color = Color(0xFFFFCDD2), fontSize = 12.sp, modifier = Modifier.testTag("video_issue_metrics"))
+                }
+                annotation.hiddenReason?.let {
+                    Text(it, color = Color(0xFFFFCA28), fontSize = 12.sp, modifier = Modifier.testTag("video_issue_hidden_reason"))
+                }
+                if (annotation.isVisualOnly) {
+                    Text("Spotted by the AI video review (not measured from your joints).", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                }
+                annotation.cue?.let {
+                    Text("Cue: \"$it\"", color = Color(0xFF69F0AE), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
-            Text(
-                text = detailParts.joinToString(" • "),
-                color = Color(0xFFB0BEC5),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 6.dp)
-            )
         }
         if (showReferenceGhost && referenceGhostSpec != null) {
             Text(
-                text = "Ghost Rep (Best Rep) • Cyan = aligned, Orange/Red = >${thresholds.ghostAngleDiffMarginDeg.toInt()}° joint angle difference (max Δ ${referenceGhostSpec.maxAngleDiffDeg.toInt()}°)",
+                text = "Compare to best rep • Orange/red joints differ by more than ${thresholds.ghostAngleDiffMarginDeg.toInt()}° (largest gap ${referenceGhostSpec.maxAngleDiffDeg.toInt()}°)",
                 color = Color(0xFF93C5FD),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp)
@@ -461,6 +506,9 @@ fun SnippetVideoPlayer(
         }
     }
 }
+
+/** One chip in the Video tab Issues row. */
+data class VideoIssueChip(val key: String, val title: String, val repsLabel: String)
 
 private fun isRunningUnderRobolectric(): Boolean {
     return android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)

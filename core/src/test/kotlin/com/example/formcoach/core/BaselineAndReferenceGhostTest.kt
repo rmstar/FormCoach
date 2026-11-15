@@ -101,7 +101,7 @@ class BaselineAndReferenceGhostTest {
     }
 
     @Test
-    fun `OVL-4 ReferenceRepGhostCalculator aligns phase-normalized slow vs fast reps at hip midpoint and flags greater than 10 deg deviations`() {
+    fun `OVL-4 ReferenceRepGhostCalculator aligns phase-normalized slow vs fast reps anchored at the ankle and flags greater than 10 deg deviations`() {
         // Reference rep: clean 1.0s eccentric / 1.0s concentric AVERAGE lifter
         val refSpec = SyntheticSetSpec(
             liftType = LiftType.BACK_SQUAT,
@@ -155,15 +155,24 @@ class BaselineAndReferenceGhostTest {
         )
         assertNotNull(cleanGhost)
         assertEquals(0.5, cleanGhost!!.phaseFraction, 0.08)
-        // Hip anchor of ghost must match current frame's hip normalized coordinates
+        // Squat / deadlift ghosts are anchored at the ankle (feet don't move) so hip-height differences show
+        val curAnkle = Geometry.effectiveJoint2D(
+            midEccFrame,
+            SideLandmarkIndices.ankle(BodySide.LEFT),
+            SideLandmarkIndices.ankle(BodySide.RIGHT)
+        )!!.normalizedPoint
+        val ghostAnkle = cleanGhost.joints.first { it.jointName == "ankle" }.position
+        assertEquals(curAnkle.x, ghostAnkle.x, 0.005)
+        assertEquals(curAnkle.y, ghostAnkle.y, 0.005)
+        // ...and for a clean rep at the same phase the ghost hip lands close to the lifter's hip
         val curHip = Geometry.effectiveJoint2D(
             midEccFrame,
             SideLandmarkIndices.hip(BodySide.LEFT),
             SideLandmarkIndices.hip(BodySide.RIGHT)
         )!!.normalizedPoint
         val ghostHip = cleanGhost.joints.first { it.jointName == "hip" }.position
-        assertEquals(curHip.x, ghostHip.x, 0.005)
-        assertEquals(curHip.y, ghostHip.y, 0.005)
+        assertEquals(curHip.x, ghostHip.x, 0.03)
+        assertEquals(curHip.y, ghostHip.y, 0.03)
         assertTrue("Clean slow rep should align closely with reference ghost, maxDiff=${cleanGhost.maxAngleDiffDeg}", cleanGhost.maxAngleDiffDeg <= 10.0)
         assertFalse(cleanGhost.joints.any { it.exceedsMargin })
 

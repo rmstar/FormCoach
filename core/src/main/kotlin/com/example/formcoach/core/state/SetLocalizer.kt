@@ -78,7 +78,10 @@ object SetLocalizer {
         val smoothedFrames = sanitizedRawFrames.map { smoother.smooth(it) }
 
         val validFrames = smoothedFrames.filter { it.numPosesDetected >= 1 }
-        val nearSide = NearSideSelector.selectNearSide(validFrames.ifEmpty { smoothedFrames })
+        val nearSide = NearSideSelector.selectNearSide(
+            frames = validFrames.ifEmpty { smoothedFrames },
+            windowMs = Long.MAX_VALUE
+        )
 
         val scalePxPerCm = overrideScalePxPerCm ?: if (liftType == LiftType.BENCH_PRESS) {
             val uprightFrames = validFrames.filter { f ->

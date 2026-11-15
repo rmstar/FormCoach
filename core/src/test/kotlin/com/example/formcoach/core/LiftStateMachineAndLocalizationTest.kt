@@ -303,4 +303,87 @@ class LiftStateMachineAndLocalizationTest {
         org.junit.Assert.assertFalse(sanitized.contains("DL-6"))
         org.junit.Assert.assertFalse(sanitized.contains("vs threshold"))
     }
+
+    @Test
+    fun `Session 2 real-gym regressions — platform near-side and scale ignore phone-tap closeups, long SSB unrack setup survives dropout, and post-set deadlift walk-to-camera is rejected`() {
+        // 1. Deadlift right-side platform set with final 1.2s left-hand phone-tap close-up (ID=8 & ID=10 regression)
+        //    plus post-set empty-handed stand-up and walk across room to camera (ID=6 & ID=7 phantom 9th rep regression)
+        val dlSpec = SyntheticSetSpec(
+            liftType = LiftType.DEADLIFT,
+            variant = com.example.formcoach.core.config.LiftVariant.CONVENTIONAL,
+            nearSide = com.example.formcoach.core.pose.BodySide.RIGHT,
+            repCount = 8,
+            leadInSec = 1.0,
+            leadOutSec = 0.0
+        )
+        val baseDlFrames = SyntheticLiftGenerator.generateRawFrames(dlSpec).toMutableList()
+        val lastPlatformFrame = baseDlFrames.last()
+        val baseTs = lastPlatformFrame.timestampMs
+
+        // Append a simulated post-set empty-handed stand-up + walk-to-phone sequence (barX shifts -110 px & torso grows 2.1x,
+        // ending with left-hand reach close to lens)
+        for (step in 1..45) {
+            val ts = baseTs + step * 33L
+            val prog = step / 45.0
+            val walkShiftNormX = -0.22 * prog
+            val closeupScale = 1.0 + 1.15 * prog
+            val lms2d = lastPlatformFrame.imageLandmarks.mapIndexed { idx, lm ->
+                val isLeft = idx in listOf(11, 13, 15, 23, 25, 27, 29, 31)
+                val vis = if (prog > 0.65) (if (isLeft) 0.96 else 0.12) else lm.visibility
+                val yLift = if (prog <= 0.45) -0.18 * (prog / 0.45) else -0.18 + 0.22 * ((prog - 0.45) / 0.55)
+                val stretchedY = (0.5 + (lm.y - 0.5) * closeupScale + yLift).coerceIn(0.02, 0.99)
+                lm.copy(
+                    x = (lm.x + walkShiftNormX).coerceIn(0.02, 0.98),
+                    y = stretchedY,
+                    visibility = vis
+                )
+            }
+            baseDlFrames += lastPlatformFrame.copy(
+                frameIndex = baseDlFrames.size,
+                timestampMs = ts,
+                imageLandmarks = lms2d
+            )
+        }
+
+        val localizedDl = SetLocalizer.localizeAndSegment(
+            rawFrames = baseDlFrames,
+            liftType = LiftType.DEADLIFT,
+            profileHeightCm = 175.0
+        )
+        assertEquals(
+            "Platform near-side must ignore final 1s left-hand phone tap",
+            com.example.formcoach.core.pose.BodySide.RIGHT,
+            localizedDl.nearSide
+        )
+        assertTrue(
+            "Platform standing scale (${localizedDl.scalePxPerCm}) must exclude close-up walk-to-camera frames",
+            localizedDl.scalePxPerCm in 2.6..4.4
+        )
+        assertEquals(
+            "Expected exactly 8 counted deadlift reps without counting empty-handed walk-to-phone as Rep 9",
+            8,
+            localizedDl.stateMachineSnapshot.repCount
+        )
+
+        // 2. SSB Box Squat with 12-second pre-set unrack + brief dropout at t=10s before Rep 1 (ID=11 regression)
+        val ssbSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            variant = com.example.formcoach.core.config.LiftVariant.BOX_SSB,
+            repCount = 8,
+            leadInSec = 12.5,
+            includeUnrackWalkoutInLeadIn = true,
+            dropoutFrameRanges = listOf(295 to 305)
+        )
+        val ssbFrames = SyntheticLiftGenerator.generateRawFrames(ssbSpec)
+        val localizedSsb = SetLocalizer.localizeAndSegment(
+            rawFrames = ssbFrames,
+            liftType = LiftType.BACK_SQUAT,
+            profileHeightCm = 175.0
+        )
+        assertEquals(
+            "Long 12.5s SSB unrack setup with pre-set dropout must not end set before Rep 1",
+            8,
+            localizedSsb.stateMachineSnapshot.repCount
+        )
+    }
 }

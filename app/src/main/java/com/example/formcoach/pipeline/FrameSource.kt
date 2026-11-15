@@ -193,7 +193,7 @@ class CameraXFrameSource(
     private val previewSurfaceProvider: Preview.SurfaceProvider?,
     private val cameraFacing: CameraFacing = CameraFacing.REAR,
     private val recordingPreset: RecordingPreset = RecordingPreset.UPLOAD_720P_30_2_5MBPS,
-    private val recordAudio: Boolean = false,
+    @Volatile var recordAudio: Boolean = false,
     private val hardCapSetDurationSec: Double = ThresholdConfig.DEFAULTS.hardCapSetDurationSec,
     private val poseDetector: MediaPipePoseDetector,
     private val clock: Clock = SystemClock,

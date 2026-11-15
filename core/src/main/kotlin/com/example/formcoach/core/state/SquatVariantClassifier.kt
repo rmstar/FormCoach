@@ -123,21 +123,10 @@ object SquatVariantClassifier {
             isBox && isSsb -> LiftVariant.BOX_SSB
             isBox && !isSsb -> LiftVariant.BOX_BARBELL
             !isBox && isSsb -> LiftVariant.SSB
+            // Bar position (high vs low) can't be read reliably from a side view: a forward-leaning High Bar squat
+            // looks like Low Bar. Low Bar only comes from the lifter's own pick (passed in as the fallback).
             baseFallback == LiftVariant.LOW_BAR -> LiftVariant.LOW_BAR
-            else -> {
-                // Distinguish pronounced low-bar forward torso hinge from upright high-bar when unpinned
-                val bottomInclinations = countedReps.mapNotNull { rep ->
-                    val bTs = rep.phaseTimestamps.bottomMs ?: rep.phaseTimestamps.midPointMs
-                    val bf = rep.frames.minByOrNull { abs(it.timestampMs - bTs) } ?: return@mapNotNull null
-                    Geometry.trunkInclination(bf, nearSide, thresholds)?.degrees
-                }
-                val medInc = medianOrNull(bottomInclinations)
-                if (viewAngle == CameraViewAngle.SIDE && medInc != null && medInc >= 48.0) {
-                    LiftVariant.LOW_BAR
-                } else {
-                    LiftVariant.HIGH_BAR
-                }
-            }
+            else -> LiftVariant.HIGH_BAR
         }
 
         return SquatClassificationResult(
@@ -192,21 +181,35 @@ object SquatVariantClassifier {
         userPinnedVariant: Boolean = false,
         pinnedVariant: LiftVariant = LiftVariant.HIGH_BAR
     ): LiftVariant {
-        if (userPinnedVariant && pinnedVariant.liftType == LiftType.BACK_SQUAT) {
-            return pinnedVariant
-        }
         val modelVariant = parseModelVariant(modelDetectedVariantRaw, LiftType.BACK_SQUAT)
-            ?: return kinematic.detectedVariant
-        // Combine visual + kinematic signals (e.g. quick touch-box seen visually + SSB seen kinematically -> BOX_SSB)
+        if (userPinnedVariant && pinnedVariant.liftType == LiftType.BACK_SQUAT) {
+            // The lifter's pick sets the bar type (straight bar vs SSB); a box the AI can SEE in the video is added on top
+            // so an "SSB" pick performed onto a box is labeled "SSB Box Squat" (not comparable to free SSB squats).
+            return if (modelVariant != null && modelVariant.isBoxSquat && !pinnedVariant.isBoxSquat) {
+                if (pinnedVariant.isSsb) LiftVariant.BOX_SSB else LiftVariant.BOX_BARBELL
+            } else {
+                pinnedVariant
+            }
+        }
+        if (modelVariant == null) return lowBarOnlyWhenPicked(kinematic.detectedVariant, userSelected = false)
+        // Combine visual + kinematic signals (e.g. quick touch-box seen visually + SSB seen kinematically -> BOX_SSB).
+        // Neither signal may label a squat Low Bar: bar position is the lifter's pick (owner decision 2026-11-15).
         val finalBox = kinematic.isBoxSquatDetected || modelVariant.isBoxSquat
         val finalSsb = kinematic.isSsbDetected || modelVariant.isSsb
         return when {
             finalBox && finalSsb -> LiftVariant.BOX_SSB
             finalBox -> LiftVariant.BOX_BARBELL
             finalSsb -> LiftVariant.SSB
-            else -> modelVariant
+            else -> LiftVariant.HIGH_BAR
         }
     }
+
+    /**
+     * Low Bar can't be told apart from a forward-leaning High Bar squat by the camera or the AI review, so it is only
+     * kept when the lifter picked it (setup pin or "Change variation"); otherwise the straight-bar default applies.
+     */
+    fun lowBarOnlyWhenPicked(variant: LiftVariant, userSelected: Boolean): LiftVariant =
+        if (variant == LiftVariant.LOW_BAR && !userSelected) LiftVariant.HIGH_BAR else variant
 
     fun dominantViewAngle(
         frames: List<PoseFrame>,

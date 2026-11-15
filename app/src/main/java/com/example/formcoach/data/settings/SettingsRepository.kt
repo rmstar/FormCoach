@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThresholdConfig
 import kotlinx.coroutines.CoroutineScope
@@ -225,10 +226,16 @@ class SettingsRepository(
             } else {
                 decoded
             }
-            if (!migratedModel.developerModeUserSelected && migratedModel.developerModeEnabled) {
+            val migratedDev = if (!migratedModel.developerModeUserSelected && migratedModel.developerModeEnabled) {
                 migratedModel.copy(developerModeEnabled = false)
             } else {
                 migratedModel
+            }
+            // Pounds are the default until the lifter explicitly picks kg/lb (older installs stored "KG" implicitly).
+            if (!migratedDev.defaultUnitsUserSelected && migratedDev.defaultUnits != LoadUnits.LB) {
+                migratedDev.copy(defaultUnits = LoadUnits.LB)
+            } else {
+                migratedDev
             }
         }
     }

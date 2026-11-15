@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroundTruthRepLabelEntity::class,
         SetEvalRatingEntity::class
     ],
-    version = 2,
+    version = 5,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -95,6 +95,28 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /** v3: per-set lifter RPE rating (nullable, so existing workout history is preserved untouched). */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sets ADD COLUMN user_rpe REAL")
+            }
+        }
+
+        /** v4: remembers when the lifter picked the variation so repairs / AI reviews never relabel it. */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sets ADD COLUMN variant_user_selected INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** v5: exact fault moment + metric unit per detected fault (nullable; existing faults keep working). */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE faults ADD COLUMN moment_ms INTEGER")
+                db.execSQL("ALTER TABLE faults ADD COLUMN metric_unit TEXT")
+            }
+        }
+
         @Volatile
         private var instance: FormCoachDatabase? = null
 
@@ -104,7 +126,7 @@ abstract class FormCoachDatabase : RoomDatabase() {
                     context.applicationContext,
                     FormCoachDatabase::class.java,
                     "formcoach.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

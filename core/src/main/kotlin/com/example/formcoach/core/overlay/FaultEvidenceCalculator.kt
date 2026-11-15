@@ -83,6 +83,15 @@ object FaultEvidenceCalculator {
             )
         }
 
+        // Visibility gate: never draw geometry from joints the camera couldn't see clearly (no guessed fallback points)
+        if (!EvidenceVisibility.isClearlyVisible(currentFrame, normalizedId, nearSide, thresholds)) {
+            return FaultEvidenceOverlaySpec(faultId = normalizedId, title = issueTitle, isVisualOnly = false)
+        }
+        // DL-7 / SQ-2 compare two instants of a rep; without the rep's frames there is nothing honest to measure
+        if ((normalizedId == "DL-7" || normalizedId == "SQ-2") && (rep == null || rep.frames.size < 2)) {
+            return FaultEvidenceOverlaySpec(faultId = normalizedId, title = issueTitle, isVisualOnly = false)
+        }
+
         return when (normalizedId) {
             "DL-1", "SQ-3", "DL-8" -> buildBarVsMidfootSpec(
                 faultId = normalizedId,

@@ -37,19 +37,74 @@ data class FramingStatus(
 }
 
 /**
+ * Structured, lift-specific camera placement & angle guidance tailored for MediaPipe BlazePose
+ * landmark visibility (avoiding 45 lb bumper-plate occlusion, rack uprights, and mirror ghosts).
+ */
+data class LiftCameraSetupGuide(
+    val liftType: LiftType,
+    val optimalAngleBadge: String,
+    val quickBannerTip: String,
+    val recommendedAngleDegRange: Pair<Float, Float>, // 0° = straight in front of lifter, 90° = pure side profile
+    val heightRecommendation: String,
+    val distanceRecommendation: String,
+    val poseAccuracyReason: String,
+    val avoidTip: String,
+    val alternateViewNote: String? = null
+)
+
+/**
  * Evaluates Section 5.2 Framing Assistant checks (FRM-1..9).
  */
 object FramingEvaluator {
 
-    fun liftCameraGuidance(liftType: LiftType): String = when (liftType) {
-        LiftType.BACK_SQUAT ->
-            "Place phone at hip height, 2.5–4 m away (side view for full form, or front/rear for knee cave & hip shift)."
-        LiftType.DEADLIFT ->
-            "Place phone on tripod in side view at hip height, 2.5–4 m away."
-        LiftType.OVERHEAD_PRESS ->
-            "Place phone in side view at hip height, 2.5–4 m away, leaving clear room above your head for full lockout."
-        LiftType.BENCH_PRESS ->
-            "Place phone at bench-pad height (55–75 cm), 2–3.5 m away in side view showing shoulder, hips, and full lockout."
+    fun cameraSetupGuideFor(liftType: LiftType): LiftCameraSetupGuide = when (liftType) {
+        LiftType.BACK_SQUAT -> LiftCameraSetupGuide(
+            liftType = LiftType.BACK_SQUAT,
+            optimalAngleBadge = "20°–45° Front-Oblique (or 90° Side)",
+            quickBannerTip = "Best: 20°–45° front-oblique with 45 lb plates (or 90° side) • Hip height • 2.5–4 m",
+            recommendedAngleDegRange = 35f to 80f, // 0°=front, 90°=side -> 35°..80° from front (10°..55° forward of side)
+            heightRecommendation = "Hip height (85–100 cm)",
+            distanceRecommendation = "2.5–4.0 m away (head to bare feet / shoes visible)",
+            poseAccuracyReason = "Large 45 lb bumper plates hide your head and shoulders in a strict 90° side view. Angling 20°–45° toward your front keeps shoulders, chest, knees, and feet unobstructed.",
+            avoidTip = "Avoid rack uprights blocking your front foot and wall mirrors directly behind the bar.",
+            alternateViewNote = "Front view (0°) is also supported to check knee cave & hip shift."
+        )
+        LiftType.DEADLIFT -> LiftCameraSetupGuide(
+            liftType = LiftType.DEADLIFT,
+            optimalAngleBadge = "75°–90° Side View",
+            quickBannerTip = "Best: 75°–90° side view (slight front angle with wide plates) • Hip-to-knee height",
+            recommendedAngleDegRange = 70f to 90f,
+            heightRecommendation = "Hip-to-knee height (70–90 cm)",
+            distanceRecommendation = "2.5–4.0 m away (plates on floor to full standing lockout)",
+            poseAccuracyReason = "A near-pure side profile lets pose tracking measure exact back angle, hip hinge, shin verticality, and bar-to-shin setup distance without foreshortening.",
+            avoidTip = "Avoid filming straight from the front/back or placing the phone flat on the floor tilting sharply upward."
+        )
+        LiftType.BENCH_PRESS -> LiftCameraSetupGuide(
+            liftType = LiftType.BENCH_PRESS,
+            optimalAngleBadge = "60°–90° Bench-Side (Clear of Uprights)",
+            quickBannerTip = "Best: 60°–90° side view clear of rack uprights • Bench-pad height • 2–3.5 m",
+            recommendedAngleDegRange = 55f to 85f,
+            heightRecommendation = "Bench-pad height (55–75 cm)",
+            distanceRecommendation = "2.0–3.5 m away (shoulder, hips on pad & full lockout visible)",
+            poseAccuracyReason = "Angling slightly toward the foot end of the bench keeps rack uprights and 45 lb plates from blocking your shoulder, elbow, and chest-touch point.",
+            avoidTip = "Avoid putting the rack post directly between the camera and your shoulder.",
+            alternateViewNote = "Head/foot-end view is also supported to check uneven press & bar tilt."
+        )
+        LiftType.OVERHEAD_PRESS -> LiftCameraSetupGuide(
+            liftType = LiftType.OVERHEAD_PRESS,
+            optimalAngleBadge = "70°–90° Side (or Slight Front-Oblique)",
+            quickBannerTip = "Best: 70°–90° side view • Chest height • Leave full arm-reach above head",
+            recommendedAngleDegRange = 65f to 90f,
+            heightRecommendation = "Chest height (110–130 cm)",
+            distanceRecommendation = "2.5–4.0 m away (leave ≥ 1.2× arm reach above your head)",
+            poseAccuracyReason = "Captures forearm stacking at the rack, bar path around your face, torso layback, and overhead lockout without plates hiding your chin/shoulders.",
+            avoidTip = "Avoid standing so close that your hands clip out of the top of the frame at lockout.",
+            alternateViewNote = "Front view (0°) is also supported to check uneven arm lockout."
+        )
+    }
+
+    fun liftCameraGuidance(liftType: LiftType): String = cameraSetupGuideFor(liftType).let { g ->
+        "${g.optimalAngleBadge} • ${g.heightRecommendation} • ${g.distanceRecommendation}. ${g.poseAccuracyReason}"
     }
 
     fun classifyViewAngle(
@@ -187,10 +242,14 @@ object FramingEvaluator {
         val guidance = when {
             !fullBodyVisible -> "Step into the frame so your full body is visible with margin."
             !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.FRONT_REAR ->
-                "Front/rear view — tracking depth, knee cave & hip shift (rotate to side view for bar path)."
+                "Front/rear view — tracking depth, knee cave & hip shift (use 20°–45° front-oblique or side for bar path)."
+            !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.OBLIQUE ->
+                "Oblique angle — good plate visibility (tracks reps, speed & AI video; 90° side adds sagittal angles)."
             !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
                 "Head/foot view — tracking bar tilt & lockout symmetry (rotate to bench-side view for bar path & touch point)."
-            !sideViewDetected -> "Rotate the phone so you see me from the side."
+            !sideViewDetected && liftType == LiftType.OVERHEAD_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
+                "Front/rear view — tracking bar tilt & lockout symmetry (use 70°–90° side view for bar path & layback)."
+            !sideViewDetected -> "Rotate toward a 70°–90° side view for best joint-angle accuracy."
             !distanceOk -> if (heightRatio < thresholds.frmMinStandingHeightRatio) {
                 "Move the phone closer (2.5–4 m)."
             } else {

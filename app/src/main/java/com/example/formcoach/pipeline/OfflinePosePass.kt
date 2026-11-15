@@ -38,6 +38,7 @@ import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
+import com.example.formcoach.core.rules.FaultMoments
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SetRuleEvaluation
 import com.example.formcoach.core.state.BenchClassificationResult
@@ -49,6 +50,7 @@ import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SquatClassificationResult
 import com.example.formcoach.core.state.SquatVariantClassifier
+import com.example.formcoach.core.state.VariantReconciler
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.RecordingTimeMapping
 import com.example.formcoach.core.time.RestCompressionTable
@@ -84,7 +86,7 @@ data class SetProcessingRequest(
     val liftVariant: LiftVariant = defaultVariantFor(liftType),
     val variantLockedByUser: Boolean = false,
     val loadKgOrLb: Double? = null,
-    val loadUnits: LoadUnits = LoadUnits.KG,
+    val loadUnits: LoadUnits = LoadUnits.LB,
     val targetReps: Int? = 5,
     val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
     val cameraFacing: CameraFacing = CameraFacing.REAR,
@@ -146,6 +148,9 @@ data class ProcessedSetBundle(
  * cue arbitration, kinematic JSON generation, Gemini debrief (or rules-only fallback / offline queue),
  * snippet generation, and Room persistence in raw recording time t_rec (REC-4).
  */
+private const val MIN_FRAMES_FOR_RAW_RECOVERY: Int = 30
+private const val OVERWRITTEN_RAW_FRACTION: Double = 0.90
+
 class OfflinePosePass(
     private val context: Context,
     private val database: FormCoachDatabase,
@@ -409,7 +414,8 @@ class OfflinePosePass(
                 recordingFps = request.appSettings.recordingPreset.fps,
                 poseFpsStatsJson = json.encodeToString(PoseFpsStats.serializer(), poseFpsStats),
                 status = "recorded",
-                createdAt = nowMs
+                createdAt = nowMs,
+                variantUserSelected = request.variantLockedByUser
             )
         )
 
@@ -473,7 +479,9 @@ class OfflinePosePass(
                         measuredValue = f.measuredValue,
                         thresholdUsed = f.thresholdUsed,
                         cueSpoken = spokenCue != null,
-                        cueText = spokenCue?.text
+                        cueText = spokenCue?.text,
+                        momentMs = FaultMoments.momentFor(f),
+                        metricUnit = FaultMoments.metricUnitFor(f.faultId, f.metricUnit)
                     )
                 }
                 dao.insertFaults(faultEntities)
@@ -659,33 +667,16 @@ class OfflinePosePass(
             fallback
         }
 
-        if (usedGemini && !request.variantLockedByUser && !finalReportDto.detectedVariant.isNullOrBlank()) {
-            val reconciled = when {
-                request.liftType == LiftType.BACK_SQUAT && squatClassification != null ->
-                    SquatVariantClassifier.reconcileWithModelVariant(
-                        kinematic = squatClassification,
-                        modelDetectedVariantRaw = finalReportDto.detectedVariant,
-                        userPinnedVariant = false,
-                        pinnedVariant = request.liftVariant
-                    )
-                request.liftType == LiftType.OVERHEAD_PRESS && ohpClassification != null ->
-                    OverheadPressVariantClassifier.reconcileWithModelVariant(
-                        kinematic = ohpClassification,
-                        modelDetectedVariantRaw = finalReportDto.detectedVariant,
-                        userPinnedVariant = false,
-                        pinnedVariant = request.liftVariant
-                    )
-                request.liftType == LiftType.BENCH_PRESS && benchClassification != null ->
-                    BenchVariantClassifier.reconcileWithModelVariant(
-                        kinematic = benchClassification,
-                        modelDetectedVariantRaw = finalReportDto.detectedVariant,
-                        userPinnedVariant = false,
-                        pinnedVariant = request.liftVariant
-                    )
-                else ->
-                    SquatVariantClassifier.parseModelVariant(finalReportDto.detectedVariant, request.liftType)
-                        ?: effectiveVariant
-            }
+        if (usedGemini && !finalReportDto.detectedVariant.isNullOrBlank()) {
+            val reconciled = VariantReconciler.reconcile(
+                liftType = request.liftType,
+                currentVariant = effectiveVariant,
+                modelDetectedVariantRaw = finalReportDto.detectedVariant,
+                userPinnedVariant = request.variantLockedByUser,
+                squatClassification = squatClassification,
+                ohpClassification = ohpClassification,
+                benchClassification = benchClassification
+            )
             if (reconciled != effectiveVariant) {
                 effectiveVariant = reconciled
                 runCatching {
@@ -871,7 +862,7 @@ class OfflinePosePass(
                 completedReps = segmentedReps,
                 nearSide = localized.nearSide,
                 scalePxPerCm = localized.scalePxPerCm,
-                fallbackVariant = variant,
+                fallbackVariant = SquatVariantClassifier.lowBarOnlyWhenPicked(variant, setEntity.variantUserSelected),
                 thresholds = thresholds
             )
         } else null
@@ -1051,7 +1042,21 @@ class OfflinePosePass(
                 ),
                 calibratedMultiplier = estimator.currentCalibrationMultiplier()
             )
-            dao.updateSet(setEntity.copy(status = "analyzed"))
+            // A variation the lifter picked ("Change variation" or setup pin) is never overridden by the AI review
+            val reanalyzedVariant = if (setEntity.variantUserSelected) {
+                variant
+            } else {
+                VariantReconciler.reconcile(
+                    liftType = liftType,
+                    currentVariant = variant,
+                    modelDetectedVariantRaw = resp.report.detectedVariant,
+                    userPinnedVariant = false,
+                    squatClassification = reanalyzeSquatCls,
+                    ohpClassification = reanalyzeOhpCls,
+                    benchClassification = reanalyzeBenchCls
+                )
+            }
+            dao.updateSet(setEntity.copy(status = "analyzed", variant = reanalyzedVariant.name))
         }
 
         val newReport = CoachReportEntity(
@@ -1233,7 +1238,10 @@ class OfflinePosePass(
      * on an existing set whose `*_landmarks.json` is stored on disk (e.g. repairing a set affected
      * by an earlier timestamp-origin glitch or tight-framing false 0-rep count).
      */
-    suspend fun repairSetSegmentationFromLandmarks(setId: Long): Boolean = withContext(Dispatchers.IO) {
+    suspend fun repairSetSegmentationFromLandmarks(
+        setId: Long,
+        allowAiReanalysis: Boolean = true
+    ): Boolean = withContext(Dispatchers.IO) {
         val dao = database.dao()
         val setEntity = dao.getSetById(setId) ?: return@withContext false
         val landmarkPath = setEntity.landmarkFileUri ?: return@withContext false
@@ -1270,7 +1278,24 @@ class OfflinePosePass(
             null
         }
 
-        val rawStreamFrames = stream.frames.map { it.rawFrame }
+        // Older builds overwrote `rawFrame` with already-smoothed landmarks on every repair, so each later pass
+        // re-smoothed the trajectory (lagging & flattening speeds). When a stream is detected as fully overwritten
+        // and the full set video is still on the phone, re-run the offline pose pass on the video to recover raw data.
+        val overwrittenFrameCount = stream.frames.count { it.rawFrame.imageLandmarks == it.smoothedFrame.imageLandmarks }
+        val streamLooksOverwritten = stream.frames.size >= MIN_FRAMES_FOR_RAW_RECOVERY &&
+            overwrittenFrameCount >= (stream.frames.size * OVERWRITTEN_RAW_FRACTION).toInt()
+        val recoveredVideoFrames: List<PoseFrame>? = if (
+            streamLooksOverwritten &&
+            existingVideoFile != null && existingVideoFile.exists() && existingVideoFile.length() > 32_768L &&
+            setEntity.trimmedStartMs <= 150L
+        ) {
+            decodeVideoFramesOffline(existingVideoFile)
+                .takeIf { it.count { f -> f.numPosesDetected > 0 } >= MIN_FRAMES_FOR_RAW_RECOVERY }
+                ?.map { f -> f.copy(timestampMs = f.timestampMs + setEntity.trimmedStartMs.coerceAtLeast(0L)) }
+        } else {
+            null
+        }
+        val rawStreamFrames = recoveredVideoFrames ?: stream.frames.map { it.rawFrame }
         val maxStreamTs = rawStreamFrames.lastOrNull()?.timestampMs ?: 0L
         val alreadyClippedStartMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
         val framesMatchingStoredVideo = if (
@@ -1311,29 +1336,36 @@ class OfflinePosePass(
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
 
-        // Persist sanitized full landmark stream (keeping full stream intact while updating scale & side)
+        // Persist updated scale & side while ALWAYS keeping the original raw MediaPipe frames as `rawFrame`.
+        // (Writing smoothed frames back as raw made every later repair re-smooth already-smoothed data, which
+        // progressively lagged & flattened the bar trajectory — lowering speeds and inflating slowdown each pass.)
         if (framesMatchingStoredVideo.size == rawStreamFrames.size) {
-            val sanitizedStream = stream.copy(
-                nearSide = localized.nearSide,
-                scalePxPerCm = localized.scalePxPerCm,
-                frames = localized.smoothedFrames.map { sf ->
-                    RecordedLandmarkFrame(
-                        rawFrame = sf,
-                        smoothedFrame = sf,
-                        framingStatus = FramingEvaluator.evaluate(sf, liftType, localized.nearSide, thresholds)
-                    )
-                }
-            )
-            runCatching { landmarkFile.writeText(LandmarkStreamFile.toJsonString(sanitizedStream)) }
+            val sanitizedRawFrames = SetLocalizer.sanitizeMonotonicRecordingFrames(framesMatchingStoredVideo)
+            if (sanitizedRawFrames.size == localized.smoothedFrames.size) {
+                val sanitizedStream = stream.copy(
+                    nearSide = localized.nearSide,
+                    scalePxPerCm = localized.scalePxPerCm,
+                    frames = sanitizedRawFrames.zip(localized.smoothedFrames) { raw, sf ->
+                        RecordedLandmarkFrame(
+                            rawFrame = raw,
+                            smoothedFrame = sf,
+                            framingStatus = FramingEvaluator.evaluate(sf, liftType, localized.nearSide, thresholds)
+                        )
+                    }
+                )
+                runCatching { landmarkFile.writeText(LandmarkStreamFile.toJsonString(sanitizedStream)) }
+            }
         }
 
+        val userPickedVariant = setEntity.variantUserSelected
+        val repairFallbackVariant = SquatVariantClassifier.lowBarOnlyWhenPicked(variant, userPickedVariant)
         val repairSquatCls = if (liftType == LiftType.BACK_SQUAT) {
             SquatVariantClassifier.classify(
                 frames = localized.smoothedFrames,
                 completedReps = segmentedReps,
                 nearSide = localized.nearSide,
                 scalePxPerCm = localized.scalePxPerCm,
-                fallbackVariant = variant,
+                fallbackVariant = repairFallbackVariant,
                 thresholds = thresholds
             )
         } else null
@@ -1355,10 +1387,28 @@ class OfflinePosePass(
                 thresholds = thresholds
             )
         } else null
-        val effectiveVariant = repairSquatCls?.detectedVariant
+        val kinematicRepairVariant = repairSquatCls?.detectedVariant
             ?: repairOhpCls?.detectedVariant
             ?: repairBenchCls?.detectedVariant
             ?: variant
+        // Merge in the AI video review's visual variant (e.g. a box seen under an SSB squat) so repairs never drop it
+        val priorAiDetectedVariant: String? = dao.getLatestReportForSet(setId)
+            ?.takeIf { it.mode != "rules_only" }
+            ?.let { rep -> runCatching { json.decodeFromString(CoachReportDto.serializer(), rep.rawJson).detectedVariant }.getOrNull() }
+        val effectiveVariant = if (userPickedVariant) {
+            // The lifter's pick is final: repairs re-run the form checks for it but never relabel it
+            variant
+        } else {
+            VariantReconciler.reconcile(
+                liftType = liftType,
+                currentVariant = kinematicRepairVariant,
+                modelDetectedVariantRaw = priorAiDetectedVariant,
+                userPinnedVariant = false,
+                squatClassification = repairSquatCls,
+                ohpClassification = repairOhpCls,
+                benchClassification = repairBenchCls
+            )
+        }
         val cameraViewAngle = repairSquatCls?.cameraViewAngle
             ?: repairOhpCls?.cameraViewAngle
             ?: repairBenchCls?.cameraViewAngle
@@ -1452,7 +1502,9 @@ class OfflinePosePass(
                             measuredValue = f.measuredValue,
                             thresholdUsed = f.thresholdUsed,
                             cueSpoken = false,
-                            cueText = null
+                            cueText = null,
+                            momentMs = FaultMoments.momentFor(f),
+                            metricUnit = FaultMoments.metricUnitFor(f.faultId, f.metricUnit)
                         )
                     }
                 )
@@ -1520,8 +1572,36 @@ class OfflinePosePass(
                     thresholds = thresholds
                 )
             }
-            if (segmentedReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
+            if (allowAiReanalysis && segmentedReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
                 runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP) }
+            }
+        } else {
+            // Reconcile existing AI report's measured issues with repaired rep count & rule evaluation
+            val countedLimit = segmentedReps.count { it.counted && !it.isFailedRep }
+            val activeMeasuredFaultIds = ruleEval.repEvaluations
+                .flatMap { it.faults }
+                .filter { it.severity >= 1 }
+                .map { it.faultId }
+                .toSet()
+            val parsedIssues = runCatching {
+                json.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), existingReport.issuesJson)
+            }.getOrDefault(emptyList())
+            val reconciledIssues = parsedIssues.mapNotNull { iss ->
+                if (iss.source == com.example.formcoach.core.gemini.IssueSource.MEASURED && iss.id !in activeMeasuredFaultIds) {
+                    null
+                } else {
+                    val validReps = if (countedLimit > 0) iss.reps.filter { it in 1..countedLimit } else emptyList()
+                    if (iss.reps.isNotEmpty() && validReps.isEmpty()) null else iss.copy(reps = validReps)
+                }
+            }
+            if (reconciledIssues != parsedIssues) {
+                dao.insertCoachReport(
+                    existingReport.copy(
+                        id = 0L,
+                        issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), reconciledIssues),
+                        createdAt = clock.nowMs()
+                    )
+                )
             }
         }
         true

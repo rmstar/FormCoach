@@ -309,16 +309,35 @@ object KinematicJsonBuilder {
         thresholds: ThresholdConfig
     ): Pair<List<BarPathSampleCm>, Double> {
         if (frames.isEmpty() || scalePxPerCm <= 0.0) return emptyList<BarPathSampleCm>() to 0.0
-        fun loadPoint(f: PoseFrame) = if (liftType == LiftType.BACK_SQUAT) {
-            Geometry.squatLoadProxy(f, nearSide, variant, scalePxPerCm, thresholds)?.pointPx
-        } else {
-            Geometry.barProxy(f, nearSide, thresholds)?.pointPx
-        }
         val toeSign = Geometry.toeDirectionSign(frames.first(), nearSide, thresholds)
+
+        if (liftType == LiftType.BACK_SQUAT) {
+            val cleaned = Geometry.cleanSquatLoadTrajectory(frames, nearSide, variant, scalePxPerCm, thresholds)
+            if (cleaned.samples.isEmpty()) return emptyList<BarPathSampleCm>() to 0.0
+            val startYCm = cleaned.samples.first().absYCm
+            val samples = mutableListOf<BarPathSampleCm>()
+            var lastSampleSentMs = Long.MIN_VALUE
+            var maxHorizDevCm = 0.0
+            for (pt in cleaned.samples) {
+                val dxCm = (pt.absXCm - pt.refStartXCm) * toeSign
+                val dyCm = startYCm - pt.absYCm
+                maxHorizDevCm = maxOf(maxHorizDevCm, abs(dxCm))
+                val sentMs = timeMapping.rawToSentMs(pt.frame.timestampMs)
+                if (lastSampleSentMs == Long.MIN_VALUE || (sentMs - lastSampleSentMs) >= 45L) {
+                    lastSampleSentMs = sentMs
+                    samples += BarPathSampleCm(
+                        timeClipSec = round2(sentMs / 1000.0),
+                        xCm = round2(dxCm),
+                        yCm = round2(dyCm)
+                    )
+                }
+            }
+            return samples to maxHorizDevCm
+        }
 
         val accepted = mutableListOf<RawBarSampleCm>()
         for (f in frames) {
-            val bp = loadPoint(f) ?: continue
+            val bp = Geometry.barProxy(f, nearSide, thresholds)?.pointPx ?: continue
             val cand = RawBarSampleCm(
                 timestampMs = f.timestampMs,
                 absXCm = bp.x / scalePxPerCm,
@@ -345,14 +364,33 @@ object KinematicJsonBuilder {
         }
 
         val startBar = smoothed.first()
+        val lockoutIdx = if (liftType == LiftType.DEADLIFT) {
+            smoothed.indices.minByOrNull { smoothed[it].absYCm } ?: smoothed.lastIndex
+        } else {
+            smoothed.lastIndex
+        }
+        val lockoutDxCm = (smoothed[lockoutIdx].absXCm - startBar.absXCm) * toeSign
+        val pullHeightSpanCm = (startBar.absYCm - smoothed[lockoutIdx].absYCm).coerceAtLeast(1.0)
         val samples = mutableListOf<BarPathSampleCm>()
         var lastSampleSentMs = Long.MIN_VALUE
         var maxHorizDevCm = 0.0
 
-        for (pt in smoothed) {
+        for ((idx, pt) in smoothed.withIndex()) {
             val dxCm = (pt.absXCm - startBar.absXCm) * toeSign
             val dyCm = startBar.absYCm - pt.absYCm
-            maxHorizDevCm = maxOf(maxHorizDevCm, abs(dxCm))
+            if (liftType == LiftType.DEADLIFT) {
+                if (idx <= lockoutIdx) {
+                    // In a deadlift, sweeping slightly back into the shins/thighs toward lockout (dxCm <= 0) is ideal;
+                    // unwanted sway is forward drift away from the body (dxCm > 0) or bowing away from the pull line.
+                    val progress = (dyCm / pullHeightSpanCm).coerceIn(0.0, 1.0)
+                    val expectedSweepDxCm = minOf(0.0, lockoutDxCm) * progress
+                    val wobbleFromLineCm = abs(dxCm - expectedSweepDxCm)
+                    val forwardDriftCm = maxOf(0.0, dxCm)
+                    maxHorizDevCm = maxOf(maxHorizDevCm, forwardDriftCm, wobbleFromLineCm)
+                }
+            } else {
+                maxHorizDevCm = maxOf(maxHorizDevCm, abs(dxCm))
+            }
 
             val sentMs = timeMapping.rawToSentMs(pt.timestampMs)
             // ~20 Hz = 50 ms step

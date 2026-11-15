@@ -57,6 +57,7 @@ import com.example.formcoach.core.overlay.CorrectedPoseGhostCalculator
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
 import com.example.formcoach.core.overlay.EvidenceRole
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.overlay.EvidenceVisibility
 import com.example.formcoach.core.overlay.NormPoint
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.Geometry
@@ -1225,6 +1226,9 @@ private fun DrawScope.drawFaultTelestratorGraphics(
 
     fun normPt(np: NormPoint): Offset = crop.mapNormalizedToCanvas(np.x, np.y, w, h)
 
+    // Visibility gate (same bar as the rules): draw nothing rather than lines through joints the camera couldn't see
+    if (!EvidenceVisibility.isClearlyVisible(frame, faultId, nearSide, thresholds)) return
+
     val sh = pt(frame, SideLandmarkIndices.shoulder(nearSide))
     val el = pt(frame, SideLandmarkIndices.elbow(nearSide))
     val wr = pt(frame, SideLandmarkIndices.wrist(nearSide))
@@ -1762,13 +1766,10 @@ private fun DrawScope.drawFaultTelestratorGraphics(
         }
 
         else -> {
-            // Neutral braced spine / alignment fallback
+            // No rule geometry for this issue (e.g. visual-only checks): highlight the region only — no invented target
             drawOutlinedSegment(start = hip, end = sh, color = coral, strokePx = 6f)
-            val bracedSh = Offset(sh.x, (sh.y - h * 0.06f).coerceAtLeast(10f))
-            drawOutlinedSegment(start = hip, end = bracedSh, color = green, strokePx = 4.8f, dashed = true)
             drawJointRing(hip, coral, 6.5f)
             drawJointRing(sh, Color.White, 5.5f)
-            drawJointRing(wr, barGold, 6f)
         }
     }
 }

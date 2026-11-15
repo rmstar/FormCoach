@@ -167,13 +167,31 @@ class PoseFrameSmoother(private val thresholds: ThresholdConfig = ThresholdConfi
 object NearSideSelector {
     fun selectNearSide(frames: List<PoseFrame>, windowMs: Long = 1000L): BodySide {
         if (frames.isEmpty()) return BodySide.LEFT
-        val endTs = frames.last().timestampMs
-        val startTs = endTs - windowMs
-        val windowFrames = frames.filter { it.timestampMs >= startTs }.ifEmpty { frames }
+        val valid = frames.filter { it.numPosesDetected > 0 }.ifEmpty { frames }
+        val endTs = valid.last().timestampMs
+        val candidateWindow = if (windowMs >= Long.MAX_VALUE / 2) {
+            valid
+        } else {
+            val startTs = endTs - windowMs
+            valid.filter { it.timestampMs >= startTs }.ifEmpty { valid }
+        }
+
+        // Exclude close-up walk-to-phone frames (torso spanning > 34% of frame height) when platform frames exist
+        val platformFrames = candidateWindow.filter { f ->
+            val lSh = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rSh = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lHip = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rHip = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            val shY = if (lSh.visibility >= rSh.visibility) lSh.y else rSh.y
+            val hipY = if (lHip.visibility >= rHip.visibility) lHip.y else rHip.y
+            val torsoNorm = kotlin.math.abs(hipY - shY)
+            torsoNorm in 0.05..0.34
+        }
+        val evalFrames = if (platformFrames.size >= 5) platformFrames else candidateWindow
 
         var leftSum = 0.0
         var rightSum = 0.0
-        for (f in windowFrames) {
+        for (f in evalFrames) {
             for (idx in SideLandmarkIndices.KEY_JOINTS_LEFT) {
                 leftSum += f.imageLandmark(idx).visibility
             }

@@ -61,6 +61,12 @@ interface FormCoachDao {
     @Query("UPDATE sets SET load = :load, units = :units WHERE id = :setId")
     suspend fun updateSetLoad(setId: Long, load: Double?, units: String)
 
+    @Query("UPDATE sets SET user_rpe = :rpe WHERE id = :setId")
+    suspend fun updateSetRpe(setId: Long, rpe: Double?)
+
+    @Query("UPDATE sets SET variant = :variant, variant_user_selected = :userSelected WHERE id = :setId")
+    suspend fun updateSetVariant(setId: Long, variant: String, userSelected: Boolean)
+
     @Query("UPDATE sets SET video_uri = NULL, proxy_video_uri = NULL WHERE id = :setId")
     suspend fun clearSetVideoKeepMetrics(setId: Long)
 
@@ -108,6 +114,9 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM faults WHERE rep_id = :repId")
     suspend fun getFaultsForRep(repId: Long): List<FaultEntity>
+
+    @Query("SELECT faults.* FROM faults INNER JOIN reps ON faults.rep_id = reps.id WHERE reps.set_id = :setId")
+    suspend fun getFaultsForSet(setId: Long): List<FaultEntity>
 
     @Query("SELECT * FROM faults")
     fun observeAllFaults(): Flow<List<FaultEntity>>

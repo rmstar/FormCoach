@@ -13,7 +13,7 @@ import androidx.room.PrimaryKey
 data class LifterProfileEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "height_cm") val heightCm: Double = 175.0,
-    @ColumnInfo(name = "units") val units: String = "kg",
+    @ColumnInfo(name = "units") val units: String = "lb",
     @ColumnInfo(name = "experience_level") val experienceLevel: String = "INTERMEDIATE",
     @ColumnInfo(name = "coach_notes") val coachNotes: String = "",
     @ColumnInfo(name = "created_at") val createdAt: Long
@@ -82,7 +82,11 @@ data class SetEntity(
     @ColumnInfo(name = "pose_fps_stats") val poseFpsStatsJson: String,
     @ColumnInfo(name = "status") val status: String, // recorded / rules_only / queued / analyzed / failed
     @ColumnInfo(name = "notes") val notes: String = "",
-    @ColumnInfo(name = "created_at") val createdAt: Long
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    /** Lifter's one-tap "How hard was that set?" rating (RIR-based RPE 5–10), null when not rated. */
+    @ColumnInfo(name = "user_rpe") val userRpe: Double? = null,
+    /** True when the lifter picked the variation (setup pin or "Change variation"); repairs/AI never relabel it. */
+    @ColumnInfo(name = "variant_user_selected", defaultValue = "0") val variantUserSelected: Boolean = false
 )
 
 @Entity(
@@ -139,7 +143,11 @@ data class FaultEntity(
     @ColumnInfo(name = "measured_value") val measuredValue: Double,
     @ColumnInfo(name = "threshold_used") val thresholdUsed: Double,
     @ColumnInfo(name = "cue_spoken") val cueSpoken: Boolean,
-    @ColumnInfo(name = "cue_text") val cueText: String?
+    @ColumnInfo(name = "cue_text") val cueText: String?,
+    /** Exact moment (raw recording ms) the rule measured the fault; drives Video-tab jump/auto-pause and markers. */
+    @ColumnInfo(name = "moment_ms") val momentMs: Long? = null,
+    /** What measured_value means ("ratio", "deg", "cm", "s"). */
+    @ColumnInfo(name = "metric_unit") val metricUnit: String? = null
 )
 
 @Entity(

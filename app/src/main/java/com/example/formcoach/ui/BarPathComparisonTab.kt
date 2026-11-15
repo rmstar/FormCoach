@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -38,7 +43,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.BarPathSampleCm
+import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.data.db.RepEntity
 import java.util.Locale
 import kotlin.math.abs
@@ -47,9 +55,10 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /**
- * PRD Section 10 (OVL-3) & Section 11 (Post-Set Review -> Bar Path tab):
- * Overlays all counted reps' bar paths on one reference still from the set, colored by rep index,
- * with a vertical plumb line through start/midfoot and per-rep horizontal deviation listed below.
+ * PRD Section 10 (OVL-3) & Section 11 (Post-Set Review -> Details › Bar Path):
+ * Leads with a plain-English verdict ("Straight, efficient bar path" vs "Bar drifted on N reps" + the fix),
+ * then overlays all counted reps' bar paths on one reference still, colored by rep, with per-rep ✓/⚠ chips.
+ * The drift goal comes from the lift's existing threshold in Settings (no inline magic numbers).
  */
 private val REP_PALETTE = listOf(
     Color(0xFF00E5FF), // Rep 1: Cyan
@@ -60,14 +69,33 @@ private val REP_PALETTE = listOf(
     Color(0xFF80CBC4)  // Rep 6+: Teal
 )
 
+/** Lift-specific bar-drift goal (cm) taken from the existing Settings thresholds; null when drift is not a fault (bench J-curve). */
+fun barPathDriftGoalCm(liftType: LiftType?, thresholds: ThresholdConfig): Double? = when (liftType) {
+    LiftType.DEADLIFT -> thresholds.dl8MaxBarForwardDriftCm
+    LiftType.BACK_SQUAT -> thresholds.sq7BarPathDeviationFlagCm
+    LiftType.OVERHEAD_PRESS -> thresholds.op2MaxBarForwardMidRangeCm
+    LiftType.BENCH_PRESS, null -> null
+}
+
+private fun barPathFixCue(liftType: LiftType?): String? = when (liftType) {
+    LiftType.DEADLIFT -> FaultDisplayNames.directionalCueFor("DL-8", null, null)
+    LiftType.BACK_SQUAT -> FaultDisplayNames.directionalCueFor("SQ-3", null, null)
+    LiftType.OVERHEAD_PRESS -> FaultDisplayNames.directionalCueFor("OP-2", null, null)
+    else -> null
+}
+
 @Composable
 fun BarPathComparisonTab(
     reps: List<RepEntity>,
     referenceStillJpeg: ByteArray?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    liftType: LiftType? = null,
+    thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
 ) {
     val json = remember { Json { ignoreUnknownKeys = true } }
     val countedReps = remember(reps) { reps.filter { it.counted } }
+    val driftGoalCm = barPathDriftGoalCm(liftType, thresholds)
+    var showHowToRead by rememberSaveable { mutableStateOf(false) }
 
     val decodedTrajectories: List<Pair<RepEntity, List<BarPathSampleCm>>> = remember(countedReps) {
         countedReps.map { rep ->
@@ -88,26 +116,82 @@ fun BarPathComparisonTab(
         }
     }
 
-    Column(
+    LazyColumn(
         modifier = modifier.fillMaxSize().testTag("tab_content_bar_path"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "Bar path across reps",
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp
-        )
-        Text(
-            text = "Shows vertical bar travel (top-to-bottom) and horizontal drift away from a straight vertical line from each rep's start position.",
-            color = Color(0xFF94A3B8),
-            fontSize = 12.sp
-        )
+        // 1. Plain-English verdict first: what happened + what to do about it
+        if (countedReps.isNotEmpty()) item(key = "bar_path_verdict") {
+            val worstRep = countedReps.maxByOrNull { it.maxBarDeviationCm }
+            val worstCm = worstRep?.maxBarDeviationCm ?: 0.0
+            val overGoalCount = if (driftGoalCm != null) countedReps.count { it.maxBarDeviationCm > driftGoalCm } else 0
+            val (headline, detail, accent) = when {
+                driftGoalCm == null -> Triple(
+                    "Bar path on bench press",
+                    "The bar should travel in a slight arc back toward your shoulders as you press — that sideways movement is normal, so there's no drift score here.",
+                    Color(0xFF38BDF8)
+                )
+                overGoalCount == 0 -> Triple(
+                    "✓ Straight, efficient bar path",
+                    String.format(
+                        Locale.US,
+                        "Every rep stayed within %.1f cm of a straight line (goal: under %.0f cm). Keep doing what you're doing.",
+                        worstCm,
+                        driftGoalCm
+                    ),
+                    Color(0xFF00E676)
+                )
+                else -> Triple(
+                    "⚠ Bar drifted on $overGoalCount of ${countedReps.size} reps",
+                    buildString {
+                        append(
+                            String.format(
+                                Locale.US,
+                                "Rep %d strayed %.1f cm off a straight line (goal: under %.0f cm).",
+                                worstRep?.repIndex ?: 1,
+                                worstCm,
+                                driftGoalCm
+                            )
+                        )
+                        barPathFixCue(liftType)?.let { append(" Fix: $it") }
+                    },
+                    Color(0xFFFFB300)
+                )
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF14202E)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("bar_path_verdict_card")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(headline, color = accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(detail, color = Color(0xFFE2E8F0), fontSize = 13.sp, lineHeight = 18.sp)
+                    Text(
+                        text = if (showHowToRead) "Hide how to read this chart ▴" else "How to read this chart ▾",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .clickable { showHowToRead = !showHowToRead }
+                            .testTag("btn_bar_path_how_to_read")
+                    )
+                    if (showHowToRead) {
+                        Text(
+                            text = "Each colored line traces one rep's bar, filmed from the side. The dashed line is a perfectly vertical path — the closer your lines hug it, the less energy you waste moving the bar sideways. The dot marks the bottom (or top) turnaround.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+        }
 
+        item(key = "bar_path_chart") {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(250.dp)
+                .height(220.dp)
                 .background(Color(0xFF0D131A), RoundedCornerShape(12.dp))
                 .testTag("bar_path_comparison_box")
         ) {
@@ -184,7 +268,7 @@ fun BarPathComparisonTab(
             }
 
             Text(
-                text = "Dashed line = straight vertical path from start • Dot = bottom / lockout turnaround",
+                text = "Dashed line = perfectly straight path",
                 color = Color(0xFFB0BEC5),
                 fontSize = 11.sp,
                 modifier = Modifier
@@ -193,21 +277,23 @@ fun BarPathComparisonTab(
             )
         }
 
+        }
+
         if (countedReps.isEmpty()) {
-            Text("No counted reps recorded in this set.", color = Color(0xFFB0BEC5), fontSize = 13.sp)
+            item(key = "bar_path_empty") {
+                Text("No counted reps recorded in this set.", color = Color(0xFFB0BEC5), fontSize = 13.sp)
+            }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(countedReps) { idx, rep ->
+            run {
+                itemsIndexed(countedReps, key = { _, r -> "bar_path_rep_${r.id}" }) { idx, rep ->
                     val swatchColor = REP_PALETTE[idx % REP_PALETTE.size]
+                    val withinGoal = driftGoalCm == null || rep.maxBarDeviationCm <= driftGoalCm
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C)),
                         modifier = Modifier.fillMaxWidth().testTag("bar_path_rep_row_${rep.repIndex}")
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -223,7 +309,7 @@ fun BarPathComparisonTab(
                                 )
                                 Column {
                                     Text(
-                                        text = "Rep #${rep.repIndex}",
+                                        text = "Rep ${rep.repIndex}",
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp
@@ -231,18 +317,26 @@ fun BarPathComparisonTab(
                                     Text(
                                         text = String.format(
                                             Locale.US,
-                                            "Vertical travel: %.0f cm • Upward speed: %.2f m/s",
+                                            "%.0f cm bar travel • %.2f m/s",
                                             rep.romCm,
                                             rep.meanVelocityMpS
                                         ),
-                                        color = Color(0xFFB0BEC5),
-                                        fontSize = 12.sp
+                                        color = Color(0xFF7C8A9C),
+                                        fontSize = 11.sp
                                     )
                                 }
                             }
                             Text(
-                                text = String.format(Locale.US, "Horiz. drift: %.1f cm", rep.maxBarDeviationCm),
-                                color = if (rep.maxBarDeviationCm > 6.0) Color(0xFFFF8A65) else Color(0xFF00E676),
+                                text = when {
+                                    driftGoalCm == null -> String.format(Locale.US, "%.1f cm sideways", rep.maxBarDeviationCm)
+                                    withinGoal -> String.format(Locale.US, "✓ Straight • %.1f cm", rep.maxBarDeviationCm)
+                                    else -> String.format(Locale.US, "⚠ Drifted • %.1f cm", rep.maxBarDeviationCm)
+                                },
+                                color = when {
+                                    driftGoalCm == null -> Color(0xFFCBD5E1)
+                                    withinGoal -> Color(0xFF00E676)
+                                    else -> Color(0xFFFFB300)
+                                },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 modifier = Modifier.testTag("bar_path_drift_${rep.repIndex}")

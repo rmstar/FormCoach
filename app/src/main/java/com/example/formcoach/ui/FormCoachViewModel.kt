@@ -104,7 +104,7 @@ data class SetSetupUiState(
     val liftVariant: LiftVariant = LiftVariant.CONVENTIONAL,
     val variantLockedByUser: Boolean = false,
     val loadText: String = "",
-    val loadUnits: LoadUnits = LoadUnits.KG,
+    val loadUnits: LoadUnits = LoadUnits.LB,
     val targetRepsText: String = "5",
     val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
     val cameraFacing: CameraFacing = CameraFacing.REAR,
@@ -127,7 +127,9 @@ data class SetReviewDetailState(
     val feedbackByIssueIndex: Map<Int, String> = emptyMap(),
     val exportedCorpusBundlePath: String? = null,
     val activeBaselineEntity: BaselineEntity? = null,
-    val referenceGhostSequence: PhaseNormalizedRepSequence? = null
+    val referenceGhostSequence: PhaseNormalizedRepSequence? = null,
+    /** Detected faults of this set (with exact moments) for the Video tab Issues row and scrub markers. */
+    val faults: List<FaultEntity> = emptyList()
 )
 
 class FormCoachController(
@@ -317,7 +319,7 @@ class FormCoachController(
                     createdAt = existing?.createdAt ?: clock.nowMs()
                 )
             )
-            settingsRepository.updateAppSettings { it.copy(defaultUnits = units) }
+            settingsRepository.updateAppSettings { it.copy(defaultUnits = units, defaultUnitsUserSelected = true) }
             _setupState.value = _setupState.value.copy(loadUnits = units)
         }
     }
@@ -382,7 +384,8 @@ class FormCoachController(
                 liftVariant = liftVariant,
                 variantLockedByUser = setup.variantLockedByUser && setup.liftType == liftType,
                 loadKgOrLb = setup.loadText.toDoubleOrNull(),
-                loadUnits = setup.loadUnits,
+                // New sets inherit the lifter's default units (lb unless they picked kg) when no weight was typed
+                loadUnits = if (setup.loadText.isBlank()) appSettingsState.value.defaultUnits else setup.loadUnits,
                 targetReps = setup.targetRepsText.toIntOrNull(),
                 cueTimingMode = setup.cueTimingMode,
                 cameraFacing = setup.cameraFacing,
@@ -449,14 +452,19 @@ class FormCoachController(
                 liftVariant = liveSummary.variant,
                 variantLockedByUser = setup.variantLockedByUser && setup.liftType == liveSummary.liftType,
                 loadKgOrLb = setup.loadText.toDoubleOrNull(),
-                loadUnits = setup.loadUnits,
+                // New sets inherit the lifter's default units (lb unless they picked kg) when no weight was typed
+                loadUnits = if (setup.loadText.isBlank()) appSettingsState.value.defaultUnits else setup.loadUnits,
                 targetReps = setup.targetRepsText.toIntOrNull(),
                 cueTimingMode = setup.cueTimingMode,
                 cameraFacing = setup.cameraFacing,
                 lifterHeightCm = liveSummary.profileHeightCm,
                 rawVideoFile = effectiveVideoFile,
                 preRecordedFrames = liveSummary.recordedFrames.map { it.rawFrame }.ifEmpty { null },
-                overrideScalePxPerCm = liveSummary.scalePxPerCm,
+                overrideScalePxPerCm = if ((rawVideoFile != null && rawVideoFile.exists()) || liveSummary.recordedFrames.size >= 15) {
+                    null
+                } else {
+                    liveSummary.scalePxPerCm
+                },
                 thresholds = thresholdsState.value,
                 appSettings = appSettingsState.value,
                 debriefMode = debriefMode,
@@ -580,7 +588,9 @@ class FormCoachController(
                 ?: allBaselinesState.value.firstOrNull { it.lift == s.lift }
         }
         val fastGhostSeq = computeReferenceGhostSequence(fastSet, fastReps, cachedFrames, fastBaseline)
+        val fastRepIds = fastReps.map { it.id }.toSet()
         _reviewDetailState.value = SetReviewDetailState(
+            faults = allFaultsState.value.filter { it.repId in fastRepIds },
             setEntity = fastSet,
             reps = fastReps,
             report = fastReport,
@@ -642,7 +652,7 @@ class FormCoachController(
         inMemoryBundle?.localizedSet?.smoothedFrames?.takeIf { it.isNotEmpty() }?.let {
             landmarkFramesCache[setId] = it
         }
-        val (setEntity, reps, cueLogs, report, snippets, gtLabels, fbMap, activeBaseline) = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             val dao = database.dao()
             val s = dao.getSetById(setId)
             val r = dao.getRepsForSet(setId)
@@ -669,9 +679,11 @@ class FormCoachController(
                 snippets = snips,
                 gtLabels = gt,
                 fbMap = fbList.associate { it.issueIndex to it.thumbs },
-                baseline = bl
+                baseline = bl,
+                faults = dao.getFaultsForSet(setId)
             )
         }
+        val (setEntity, reps, cueLogs, report, snippets, gtLabels, fbMap, activeBaseline) = loaded
 
         val immediateFrames = inMemoryBundle?.localizedSet?.smoothedFrames
             ?: landmarkFramesCache[setId].orEmpty()
@@ -691,7 +703,8 @@ class FormCoachController(
             feedbackByIssueIndex = fbMap,
             exportedCorpusBundlePath = _reviewDetailState.value.exportedCorpusBundlePath,
             activeBaselineEntity = activeBaseline,
-            referenceGhostSequence = immediateGhost
+            referenceGhostSequence = immediateGhost,
+            faults = loaded.faults
         )
 
         if (immediateFrames.isEmpty()) {
@@ -1035,6 +1048,47 @@ class FormCoachController(
         }
     }
 
+    /**
+     * "Change variation" on the review page: the lifter's pick is stored as final (repairs and AI reviews never relabel
+     * it) and the on-device form checks re-run for the new variation (box depth, SSB yoke, sumo stance, paused bench…).
+     * No AI call is made.
+     */
+    fun updateCurrentSetVariant(variant: LiftVariant) {
+        val current = _reviewDetailState.value.setEntity ?: return
+        if (variant.liftType.name != current.lift) return
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            setEntity = current.copy(variant = variant.name, variantUserSelected = true)
+        )
+        scope.launch(Dispatchers.IO) {
+            database.dao().updateSetVariant(current.id, variant.name, userSelected = true)
+            val pass = OfflinePosePass(
+                context = context,
+                database = database,
+                geminiClient = geminiClient,
+                settingsRepository = settingsRepository,
+                networkStatusProvider = networkStatusProvider,
+                clock = clock
+            )
+            runCatching { pass.repairSetSegmentationFromLandmarks(current.id, allowAiReanalysis = false) }
+            if (_reviewDetailState.value.setEntity?.id == current.id) {
+                loadSetReview(current.id)
+            }
+        }
+    }
+
+    /** One-tap "How hard was that set?" rating; null clears it. */
+    fun updateCurrentSetRpe(rpe: Double?) {
+        val current = _reviewDetailState.value.setEntity ?: return
+        _reviewDetailState.value = _reviewDetailState.value.copy(setEntity = current.copy(userRpe = rpe))
+        scope.launch(Dispatchers.IO) {
+            database.dao().updateSetRpe(current.id, rpe)
+            val refreshed = database.dao().getSetById(current.id)
+            if (refreshed != null) {
+                _reviewDetailState.value = _reviewDetailState.value.copy(setEntity = refreshed)
+            }
+        }
+    }
+
     fun speakCurrentReviewSummary() {
         val summary = _reviewDetailState.value.report?.summary
             ?: _reviewDetailState.value.streamingSummary
@@ -1168,8 +1222,6 @@ class FormCoachController(
             }
         }
 
-        // 2. Repair any real live set whose trim bounds were inverted or counted 0 reps despite having landmarks
-        val remainingSets = dao.getAllSets()
         val pass = OfflinePosePass(
             context = context,
             database = database,
@@ -1178,6 +1230,19 @@ class FormCoachController(
             networkStatusProvider = networkStatusProvider,
             clock = clock
         )
+
+        // 2a. Low Bar is only kept when the lifter picked it: relabel earlier auto-detected Low Bar squats as High Bar
+        // and re-run their on-device form checks (idempotent; no AI call).
+        for (s in dao.getAllSets()) {
+            if (s.lift == LiftType.BACK_SQUAT.name && s.variant == LiftVariant.LOW_BAR.name && !s.variantUserSelected) {
+                dao.updateSetVariant(s.id, LiftVariant.HIGH_BAR.name, userSelected = false)
+                runCatching { pass.repairSetSegmentationFromLandmarks(s.id, allowAiReanalysis = false) }
+            }
+        }
+
+        // 2b. Repair any real live set whose trim bounds were inverted or counted 0 reps despite having landmarks
+        val remainingSets = dao.getAllSets()
+        val repairPrefs = context.getSharedPreferences(HISTORY_REPAIR_PREFS, android.content.Context.MODE_PRIVATE)
         for (s in remainingSets) {
             val reps = dao.getRepsForSet(s.id)
             val latestReport = dao.getLatestReportForSet(s.id)
@@ -1195,18 +1260,39 @@ class FormCoachController(
                 reps.any { it.maxBarDeviationCm > 12.0 || it.romCm < 50.0 } ||
                     (countedRoms.size >= 2 && (countedRoms.maxOrNull()!! - countedRoms.minOrNull()!!) > 15.0)
                 )
+            val hasDeadliftWalkAwayOrSwayArtifact = s.lift == LiftType.DEADLIFT.name &&
+                reps.any { it.counted && it.maxBarDeviationCm > 10.0 }
+            val hasPollutedCloseUpScale = s.scalePxPerCm > 5.2 &&
+                (s.videoUri?.contains("live_set_") == true || s.landmarkFileUri?.contains("live_set_") == true) &&
+                s.videoDurationMs > 12_000L
+            val hasUnpinnedLowBarMislabel = s.lift == LiftType.BACK_SQUAT.name &&
+                s.variant == LiftVariant.LOW_BAR.name &&
+                !s.variantUserSelected
+            val isShortAbortedNoVideoClip = s.videoUri == null && s.videoDurationMs in 1L..12_000L
             val hasImpossibleVelocityOrDefaultLoad = reps.any { it.meanVelocityMpS > 2.4 || it.peakVelocityMpS > 3.5 } ||
                 (s.load == 100.0 && s.videoUri?.contains("live_set_") == true) ||
-                hasLegacySquatWristArtifact
-            val needsRepair = lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
-                (s.trimmedStartMs > s.trimmedEndMs ||
-                    reps.none { it.counted } ||
-                    hasDuplicateRepIndices ||
-                    needsSixteenToFourteenTrimSync ||
-                    hasImpossibleVelocityOrDefaultLoad ||
-                    hasLegacyFakeOrJargonReport)
+                hasLegacySquatWristArtifact ||
+                hasDeadliftWalkAwayOrSwayArtifact ||
+                hasPollutedCloseUpScale ||
+                hasUnpinnedLowBarMislabel
+            // Each set is repaired at most once per repair-logic version, so repairs can never loop on every app launch
+            // (earlier builds re-repaired 0-rep / flagged sets on every launch, compounding any repair side effects).
+            val repairVersionKey = "repair_logic_version_set_${s.id}"
+            val appliedRepairVersion = repairPrefs.getInt(repairVersionKey, 0)
+            val hasLegacyArtifact = s.trimmedStartMs > s.trimmedEndMs ||
+                reps.none { it.counted } ||
+                hasDuplicateRepIndices ||
+                needsSixteenToFourteenTrimSync ||
+                hasImpossibleVelocityOrDefaultLoad ||
+                hasLegacyFakeOrJargonReport
+            val isLiveRecordedSet = s.videoUri?.contains("live_set_") == true || s.landmarkFileUri?.contains("live_set_") == true
+            val needsRepair = !isShortAbortedNoVideoClip &&
+                lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
+                appliedRepairVersion < HISTORY_REPAIR_LOGIC_VERSION &&
+                (hasLegacyArtifact || isLiveRecordedSet)
             if (needsRepair) {
-                runCatching { pass.repairSetSegmentationFromLandmarks(s.id) }
+                runCatching { pass.repairSetSegmentationFromLandmarks(s.id, allowAiReanalysis = false) }
+                repairPrefs.edit().putInt(repairVersionKey, HISTORY_REPAIR_LOGIC_VERSION).apply()
             }
         }
 
@@ -1380,6 +1466,11 @@ class FormCoachController(
 
     companion object {
         private val repairHistoryMutex = kotlinx.coroutines.sync.Mutex()
+        private const val HISTORY_REPAIR_PREFS = "formcoach_history_repair"
+
+        /** Bump whenever repair logic changes so every saved live set is re-processed exactly once with the new logic. */
+        /** v2: re-run form checks once so stored faults get exact moments and the PRD DL-7 window (no AI calls). */
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 2
 
         fun defaultFixtureSpecForLift(liftType: LiftType): SyntheticSetSpec = when (liftType) {
             LiftType.DEADLIFT -> SyntheticSetSpec(
@@ -1422,5 +1513,6 @@ private data class LoadedReviewDbData(
     val snippets: List<SnippetEntity>,
     val gtLabels: List<GroundTruthRepLabelEntity>,
     val fbMap: Map<Int, String>,
-    val baseline: BaselineEntity?
+    val baseline: BaselineEntity?,
+    val faults: List<FaultEntity> = emptyList()
 )

@@ -26,6 +26,18 @@ data class PointMeasurement2D(
     val usedFallback: Boolean = false
 )
 
+data class CleanedSquatSample(
+    val frame: PoseFrame,
+    val absXCm: Double,
+    val absYCm: Double,
+    val refStartXCm: Double
+)
+
+data class CleanedSquatTrajectory(
+    val samples: List<CleanedSquatSample>,
+    val hadPlateOrMirrorOcclusion: Boolean
+)
+
 /**
  * Pure-Kotlin geometry calculations implementing every quantity in PRD Appendix A and Section 5.3 (POSE-4..9).
  */
@@ -562,15 +574,29 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): Double? {
         if (scalePxPerCm <= 0.0) return null
-        val bar = barProxy(frame, nearSide, thresholds) ?: return null
-        val shoulder = effectiveJoint2D(
-            frame,
-            SideLandmarkIndices.shoulder(nearSide),
-            SideLandmarkIndices.shoulder(nearSide.opposite()),
-            thresholds
-        ) ?: return null
+        val farSide = nearSide.opposite()
+        val nearSh = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
+        val farSh = frame.imageLandmark(SideLandmarkIndices.shoulder(farSide))
+        val nearWr = frame.imageLandmark(SideLandmarkIndices.wrist(nearSide))
+        val farWr = frame.imageLandmark(SideLandmarkIndices.wrist(farSide))
+        if (nearSh.visibility < thresholds.minLandmarkVisibility) return null
+
+        // Match bilateral vs single-side pairing so slight oblique angles never mix single-side shoulder with midpoint wrists
+        val bothSidesValid = farSh.visibility >= thresholds.farSideBlendVisibility &&
+            nearWr.visibility >= thresholds.minLandmarkVisibility &&
+            farWr.visibility >= thresholds.farSideBlendVisibility
+        val shX = if (bothSidesValid) {
+            (nearSh.x + farSh.x) * 0.5 * frame.frameWidthPx
+        } else {
+            nearSh.x * frame.frameWidthPx
+        }
+        val barX = when {
+            bothSidesValid -> (nearWr.x + farWr.x) * 0.5 * frame.frameWidthPx
+            nearWr.visibility >= thresholds.minLandmarkVisibility -> nearWr.x * frame.frameWidthPx
+            else -> barProxy(frame, nearSide, thresholds)?.pointPx?.x ?: return null
+        }
         val toeSign = toeDirectionSign(frame, nearSide, thresholds)
-        return ((shoulder.pointPx.x - bar.pointPx.x) * toeSign) / scalePxPerCm
+        return ((shX - barX) * toeSign) / scalePxPerCm
     }
 
     /**
@@ -854,6 +880,203 @@ object Geometry {
     }
 
     /**
+     * Multi-gate occlusion-jump & torso-bone consistency filter (`POSE-6`, `POSE-13`) for Back Squat bar-path
+     * and horizontal drift:
+     * 1. Rejects wall-mirror / plate-occlusion frames where the pelvis landmark teleports forward onto the knee
+     *    (`> 8 cm` toward the toes during squat descent/bottom in side view).
+     * 2. De-snaps 90° side-view bumper-plate rim jumps: when `|L_SH.x - R_SH.x|` widens past `10 cm` in side view,
+     *    selects the shoulder preserving standing 2D torso bone length & plumb rather than the front `45 cm` plate rim.
+     * 3. Enforces rigid torso bone-length bounds (`0.52..1.26 × standingTorsoLen`) and `>= 10 cm` shoulder-above-hip height.
+     * 4. Applies adjacent-frame speed-spike rejection + 5-point X / 3-point Y median smoothing, and de-biases the
+     *    upright start reference across top-25% standing frames whenever plate occlusion occurred.
+     */
+    fun cleanSquatLoadTrajectory(
+        frames: List<PoseFrame>,
+        nearSide: BodySide,
+        variant: LiftVariant,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): CleanedSquatTrajectory {
+        if (scalePxPerCm <= 0.0) return CleanedSquatTrajectory(emptyList(), false)
+        val validFrames = frames.filter { it.numPosesDetected > 0 }
+        if (validFrames.isEmpty()) return CleanedSquatTrajectory(emptyList(), false)
+
+        val signVotes = validFrames.map { toeDirectionSign(it, nearSide, thresholds) }
+        val toeSign = if (signVotes.sum() >= 0.0) 1.0 else -1.0
+        val camberOffsetPx = if (variant.isSsb) toeSign * thresholds.sqSsbYokeForwardOffsetCm * scalePxPerCm else 0.0
+
+        val initWindow = (validFrames.take(6) + validFrames.takeLast(6)).distinctBy { it.timestampMs }
+        val spans = mutableListOf<Double>()
+        val torsoLens = mutableListOf<Double>()
+        val startShXs = mutableListOf<Double>()
+        val startHipXs = mutableListOf<Double>()
+        val startHipYs = mutableListOf<Double>()
+
+        for (f in initWindow) {
+            val w = f.frameWidthPx.toDouble()
+            val h = f.frameHeightPx.toDouble()
+            val lSh = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rSh = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lHip = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rHip = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            if (minOf(lSh.visibility, rSh.visibility) >= 0.25) {
+                spans += abs(lSh.x - rSh.x) * w
+            }
+            val hx = (lHip.x + rHip.x) * 0.5 * w
+            val hy = (lHip.y + rHip.y) * 0.5 * h
+            val sx = (lSh.x + rSh.x) * 0.5 * w
+            val sy = (lSh.y + rSh.y) * 0.5 * h
+            if (hy - sy >= 10.0 * scalePxPerCm) {
+                torsoLens += hypot(sx - hx, hy - sy)
+                startShXs += sx
+                startHipXs += hx
+                startHipYs += hy
+            }
+        }
+
+        fun medOrDefault(vals: List<Double>, fallback: Double): Double =
+            if (vals.isEmpty()) fallback else vals.sorted()[vals.size / 2]
+
+        val baseSpanPx = if (spans.isEmpty()) 20.0 else spans.sorted()[spans.size / 4]
+        val baseTorsoPx = medOrDefault(torsoLens, 50.0 * scalePxPerCm)
+        val refStartShX = medOrDefault(startShXs, validFrames.first().frameWidthPx * 0.5)
+        val baseHipX = medOrDefault(startHipXs, refStartShX)
+        val baseHipY = medOrDefault(startHipYs, validFrames.first().frameHeightPx * 0.55)
+        val isSideView = baseSpanPx < 15.0 * scalePxPerCm
+
+        var hadOcclusion = false
+        data class RawAccepted(val frame: PoseFrame, val absXCm: Double, val absYCm: Double)
+        val accepted = mutableListOf<RawAccepted>()
+
+        for (f in validFrames) {
+            val w = f.frameWidthPx.toDouble()
+            val h = f.frameHeightPx.toDouble()
+            val lSh = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rSh = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lHip = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rHip = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            if (maxOf(lSh.visibility, rSh.visibility) < thresholds.minLandmarkVisibility) {
+                hadOcclusion = true
+                continue
+            }
+            val hx = (lHip.x + rHip.x) * 0.5 * w
+            val hy = (lHip.y + rHip.y) * 0.5 * h
+
+            // Gate 1: In side view, pelvis sits back during squat flexion — never > 8 cm forward toward toes
+            if (isSideView && (hy - baseHipY) > 6.0 * scalePxPerCm && ((hx - baseHipX) * toeSign) > 8.0 * scalePxPerCm) {
+                hadOcclusion = true
+                continue
+            }
+            // Reject post-lockout walk-forward steps or full pelvis teleports (> 12 cm upright / > 26 cm flexed)
+            if ((isSideView && abs(hy - baseHipY) <= 8.0 * scalePxPerCm && abs(hx - baseHipX) > 12.0 * scalePxPerCm) ||
+                abs(hx - baseHipX) > 26.0 * scalePxPerCm
+            ) {
+                hadOcclusion = true
+                continue
+            }
+
+            val lx = lSh.x * w
+            val ly = lSh.y * h
+            val rx = rSh.x * w
+            val ry = rSh.y * h
+            val curSpanPx = abs(lx - rx)
+
+            // Gate 2: De-snap 90° side-view bumper-plate rim jumps when one shoulder splits > 10 cm away
+            val (baseSx, baseSy) = if (
+                minOf(lSh.visibility, rSh.visibility) >= 0.25 &&
+                isSideView &&
+                curSpanPx > maxOf(baseSpanPx + 8.0 * scalePxPerCm, 10.0 * scalePxPerCm)
+            ) {
+                hadOcclusion = true
+                val lJump = abs(lx - refStartShX)
+                val rJump = abs(rx - refStartShX)
+                if (maxOf(lJump, rJump) > 16.0 * scalePxPerCm && abs(lJump - rJump) > 8.0 * scalePxPerCm) {
+                    if (lJump <= rJump) lx to ly else rx to ry
+                } else {
+                    val lTorso = hypot(lx - hx, hy - ly)
+                    val rTorso = hypot(rx - hx, hy - ry)
+                    val lErr = abs(lTorso - baseTorsoPx) + 0.9 * lJump
+                    val rErr = abs(rTorso - baseTorsoPx) + 0.9 * rJump
+                    if (lErr <= rErr) lx to ly else rx to ry
+                }
+            } else if (minOf(lSh.visibility, rSh.visibility) >= 0.25) {
+                ((lx + rx) * 0.5) to ((ly + ry) * 0.5)
+            } else {
+                val single = squatLoadProxy(f, nearSide, LiftVariant.HIGH_BAR, scalePxPerCm, thresholds)?.pointPx
+                if (single == null) {
+                    hadOcclusion = true
+                    continue
+                }
+                single.x to single.y
+            }
+
+            // Gate 3: Rigid torso bone-length & shoulder-above-hip sanity check (POSE-6), plus sign-invariant
+            // mirror-fusion check (in a real squat, leaning shoulders forward shifts hips backward — never both > 8–9 cm same way!)
+            if ((hy - baseSy) < 10.0 * scalePxPerCm) {
+                hadOcclusion = true
+                continue
+            }
+            val shShiftPx = baseSx - refStartShX
+            val hipShiftPx = hx - baseHipX
+            if (isSideView &&
+                shShiftPx * hipShiftPx > 0.0 &&
+                abs(shShiftPx) > 9.0 * scalePxPerCm &&
+                abs(hipShiftPx) > 8.0 * scalePxPerCm
+            ) {
+                hadOcclusion = true
+                continue
+            }
+            val curTorsoPx = hypot(baseSx - hx, hy - baseSy)
+            if (curTorsoPx !in (0.52 * baseTorsoPx)..(1.28 * baseTorsoPx)) {
+                hadOcclusion = true
+                continue
+            }
+
+            val finalPxX = (baseSx + camberOffsetPx).coerceIn(0.0, w)
+            val candXCm = finalPxX / scalePxPerCm
+            val candYCm = baseSy / scalePxPerCm
+
+            // Gate 4: Adjacent-frame velocity spike guard (without locking across occlusion gaps)
+            val prev = accepted.lastOrNull()
+            if (prev != null) {
+                val dtSec = (f.timestampMs - prev.frame.timestampMs) / 1000.0
+                if (dtSec in 0.001..0.12) {
+                    val safeDt = dtSec.coerceAtLeast(0.016)
+                    val horizSpd = abs(candXCm - prev.absXCm) / safeDt
+                    val spd2d = hypot(candXCm - prev.absXCm, candYCm - prev.absYCm) / safeDt
+                    if (horizSpd > 150.0 || spd2d > 280.0) {
+                        hadOcclusion = true
+                        continue
+                    }
+                }
+            }
+            accepted += RawAccepted(f, candXCm, candYCm)
+        }
+
+        if (accepted.isEmpty()) return CleanedSquatTrajectory(emptyList(), hadOcclusion)
+
+        val smoothed = accepted.indices.map { idx ->
+            val winX = (-2..2).map { off -> accepted[(idx + off).coerceIn(0, accepted.lastIndex)].absXCm }.sorted()
+            val winY = (-1..1).map { off -> accepted[(idx + off).coerceIn(0, accepted.lastIndex)].absYCm }.sorted()
+            Triple(accepted[idx].frame, winX[winX.size / 2], winY[winY.size / 2])
+        }
+
+        val minY = smoothed.minOf { it.third }
+        val maxY = smoothed.maxOf { it.third }
+        val refStartXCm = if (hadOcclusion && (maxY - minY) > 10.0) {
+            val topXs = smoothed.filter { it.third <= minY + 0.25 * (maxY - minY) }.map { it.second }.sorted()
+            if (topXs.isNotEmpty()) topXs[topXs.size / 2] else smoothed.first().second
+        } else {
+            smoothed.first().second
+        }
+
+        return CleanedSquatTrajectory(
+            samples = smoothed.map { (f, sx, sy) -> CleanedSquatSample(f, sx, sy, refStartXCm) },
+            hadPlateOrMirrorOcclusion = hadOcclusion
+        )
+    }
+
+    /**
      * Horizontal squat load-to-midfoot offset in cm (positive = forward toward toes), using [squatLoadProxy]
      * so SSB front handles never masquerade as forward bar drift.
      */
@@ -955,7 +1178,8 @@ object Geometry {
 
     /**
      * POSE-8 & Appendix A: Scale = px/cm from standing pixel height / profile height,
-     * measured over a standing window during framing.
+     * measured over upright platform standing frames (excluding hinged/squatting postures and
+     * close-up walk-to-camera frames where nose-to-ankle spans > 82% of frame height).
      */
     fun standingScalePxPerCm(
         standingFrames: List<PoseFrame>,
@@ -963,9 +1187,49 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): Double? {
         if (standingFrames.isEmpty() || profileHeightCm <= 50.0) return null
-        val pixelHeights = standingFrames.mapNotNull { frame ->
-            standingPixelHeight(frame, thresholds)
+
+        val uprightPlatformHeights = standingFrames.mapNotNull { frame ->
+            if (frame.numPosesDetected < 1 || frame.frameHeightPx <= 0) return@mapNotNull null
+            val px = standingPixelHeight(frame, thresholds) ?: return@mapNotNull null
+            val heightRatio = px / frame.frameHeightPx.toDouble()
+            if (heightRatio !in 0.24..0.82) return@mapNotNull null
+
+            val nose = frame.imageLandmark(LandmarkIndex.NOSE)
+            if (nose.y !in 0.015..0.68) return@mapNotNull null
+
+            val lSh = frame.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rSh = frame.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lHip = frame.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rHip = frame.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            val lKnee = frame.imageLandmark(LandmarkIndex.LEFT_KNEE)
+            val rKnee = frame.imageLandmark(LandmarkIndex.RIGHT_KNEE)
+            val sh = if (lSh.visibility >= rSh.visibility) lSh else rSh
+            val hip = if (lHip.visibility >= rHip.visibility) lHip else rHip
+            val knee = if (lKnee.visibility >= rKnee.visibility) lKnee else rKnee
+            if (minOf(sh.visibility, hip.visibility, knee.visibility) < thresholds.frmMinVisibility) {
+                return@mapNotNull null
+            }
+            val torsoDy = hip.y - sh.y
+            val torsoDx = abs(sh.x - hip.x) * (frame.frameWidthPx.toDouble() / frame.frameHeightPx.toDouble())
+            val thighDy = knee.y - hip.y
+            if (torsoDy !in 0.08..0.32 || torsoDx > 0.32 * torsoDy || thighDy < 0.60 * torsoDy) {
+                return@mapNotNull null
+            }
+            px
         }.sorted()
+
+        val pixelHeights = if (uprightPlatformHeights.size >= 3) {
+            uprightPlatformHeights
+        } else {
+            val nonCloseupHeights = standingFrames.mapNotNull { frame ->
+                val px = standingPixelHeight(frame, thresholds) ?: return@mapNotNull null
+                val ratio = if (frame.frameHeightPx > 0) px / frame.frameHeightPx.toDouble() else 0.5
+                if (ratio in 0.20..0.84) px else null
+            }.sorted()
+            nonCloseupHeights.ifEmpty {
+                standingFrames.mapNotNull { standingPixelHeight(it, thresholds) }.sorted()
+            }
+        }
         if (pixelHeights.isEmpty()) return null
         val medianPx = pixelHeights[pixelHeights.size / 2]
         // Nose-to-heel/ankle spans ~92% of total stature; estimate full standing height in px

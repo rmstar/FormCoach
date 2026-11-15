@@ -116,8 +116,8 @@ class FormCoachEmulatorEndToEndTest {
         // Watch Slow-Motion Snippet (0.5x) on Video tab
         composeRule.onNodeWithTag("btn_play_snippet_1").performScrollTo().performClick()
         composeRule.onNodeWithTag("snippet_video_player").assertIsDisplayed()
-        composeRule.onNodeWithTag("fault_evidence_canvas").assertIsDisplayed()
-        composeRule.onNodeWithText("Form Guide").assertIsDisplayed()
+        composeRule.onNodeWithTag("row_video_issues").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_issue_caption").assertIsDisplayed()
         composeRule.onNodeWithTag("playback_overlay_controls").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_frame_next").performScrollTo().performClick()
 
@@ -130,6 +130,7 @@ class FormCoachEmulatorEndToEndTest {
         // Bar Path Comparison Tab
         composeRule.onNodeWithTag("tab_bar_path").performClick()
         composeRule.onNodeWithTag("bar_path_comparison_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_content_bar_path").performScrollToNode(hasTestTag("bar_path_rep_row_1"))
         composeRule.onNodeWithTag("bar_path_rep_row_1").assertIsDisplayed()
 
         // 5. Activity recreation mid-review preserves navigation state
@@ -240,6 +241,7 @@ class FormCoachEmulatorEndToEndTest {
                 composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("issue_visual_comparison_sq-1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_save_personal_baseline").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.activity.controller.allBaselinesState.value.isNotEmpty()

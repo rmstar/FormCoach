@@ -1,5 +1,9 @@
 package com.example.formcoach.ui
 
+import com.example.formcoach.core.overlay.RepAnnotationBuilder
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.example.formcoach.core.trends.RpeScale
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -24,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -131,6 +136,8 @@ import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.core.rules.NextSetFocusBuilder
+import com.example.formcoach.core.rules.NextSetFocusItem
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.PhaseTimestamps
@@ -138,6 +145,7 @@ import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.state.SetState
 import com.example.formcoach.core.trends.LongitudinalTrendsCalculator
+import com.example.formcoach.core.trends.VbtPlainLanguage
 import com.example.formcoach.core.trends.TrendDateRange
 import com.example.formcoach.core.trends.TrendRepInput
 import com.example.formcoach.core.trends.TrendSetInput
@@ -325,7 +333,16 @@ fun FormCoachApp(
     val repCountsBySetId = remember(allReps) {
         allReps.groupBy { it.setId }.mapValues { (_, reps) -> reps.count { it.counted } }
     }
-    val trendSetInputs = remember(visibleHistorySets, allReps, allFaults) {
+    val latestReportBySetId = remember(allReports) {
+        val map = mutableMapOf<Long, com.example.formcoach.data.db.CoachReportEntity>()
+        for (rep in allReports) {
+            if (rep.setId !in map) {
+                map[rep.setId] = rep
+            }
+        }
+        map
+    }
+    val trendSetInputs = remember(visibleHistorySets, allReps, allFaults, latestReportBySetId) {
         val repsBySet = allReps.groupBy { it.setId }
         val faultsByRep = allFaults.groupBy { it.repId }
         val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -334,15 +351,33 @@ fun FormCoachApp(
             val lv = runCatching { LiftVariant.valueOf(se.variant) }
                 .getOrDefault(SetProcessingRequest.defaultVariantFor(lt))
             val units = if (se.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+            val latestReport = latestReportBySetId[se.id]
+            val aiIssues: List<CoachReportIssueDto>? = if (latestReport != null && latestReport.mode != "rules_only") {
+                runCatching {
+                    lenientJson.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), latestReport.issuesJson)
+                }.getOrNull()
+            } else {
+                null
+            }
             val repInputs = repsBySet[se.id].orEmpty().map { re ->
                 val (ecc, dwell, conc) = LongitudinalTrendsCalculator.parseDurationsJson(re.durationsJson)
                 val depthCm = LongitudinalTrendsCalculator.parseSquatDepthFromAnglesJson(re.anglesAtKeyInstantsJson)
                 val dbFaults = faultsByRep[re.id].orEmpty().map { it.faultId to it.severity }
-                val effectiveFaults = dbFaults.ifEmpty {
-                    val summaryIds = runCatching {
-                        lenientJson.decodeFromString(ListSerializer(String.serializer()), re.faultsSummaryJson)
-                    }.getOrDefault(emptyList())
-                    summaryIds.map { fid -> fid to 2 }
+                val effectiveFaults = if (aiIssues != null) {
+                    val repDbFaultIds = dbFaults.map { it.first }.toSet()
+                    aiIssues.filter { iss ->
+                        re.repIndex in iss.reps &&
+                            (iss.source != com.example.formcoach.core.gemini.IssueSource.MEASURED ||
+                                dbFaults.isEmpty() ||
+                                iss.id in repDbFaultIds)
+                    }.map { it.id to it.severity }
+                } else {
+                    dbFaults.ifEmpty {
+                        val summaryIds = runCatching {
+                            lenientJson.decodeFromString(ListSerializer(String.serializer()), re.faultsSummaryJson)
+                        }.getOrDefault(emptyList())
+                        summaryIds.map { fid -> fid to 2 }
+                    }
                 }
                 TrendRepInput(
                     repIndex = re.repIndex,
@@ -367,8 +402,14 @@ fun FormCoachApp(
                 variant = lv,
                 load = se.load,
                 units = units,
-                reps = repInputs
+                reps = repInputs,
+                userRpe = se.userRpe
             )
+        }
+    }
+    val setSummariesBySetId = remember(trendSetInputs, thresholds) {
+        trendSetInputs.associate { input ->
+            input.setId to LongitudinalTrendsCalculator.summarizeSet(input, thresholds)
         }
     }
     val summariesBySetId = remember(allReports) {
@@ -601,6 +642,10 @@ fun FormCoachApp(
                         },
                         onSaveNotes = { notes -> controller.updateCurrentSetNotes(notes) },
                         onSaveLoad = { load, units -> controller.updateCurrentSetLoad(load, units) },
+                        onSaveRpe = { rpe -> controller.updateCurrentSetRpe(rpe) },
+                        onChangeVariant = { v -> controller.updateCurrentSetVariant(v) },
+                        variantHistory = trendSetInputs.filter { it.variant.name == reviewState.setEntity?.variant },
+                        displayUnits = appSettings.defaultUnits,
                         onSpeakSummary = { controller.speakCurrentReviewSummary() },
                         voiceCommandSource = controller.voiceCommandSource,
                         onSaveAsBaseline = { controller.saveCurrentSetAsBaseline() },
@@ -622,6 +667,7 @@ fun FormCoachApp(
                             trendSetInputs = trendSetInputs,
                             thresholds = thresholds,
                             repCountsBySetId = repCountsBySetId,
+                            setSummariesBySetId = setSummariesBySetId,
                             summariesBySetId = summariesBySetId,
                             onSelectSet = { setId ->
                                 initialReviewTab = 0
@@ -637,7 +683,8 @@ fun FormCoachApp(
                             },
                             onDeleteSet = { setId ->
                                 controller.deleteSet(setId)
-                            }
+                            },
+                            defaultUnits = appSettings.defaultUnits
                         )
                     }
 
@@ -1645,14 +1692,24 @@ fun FramingAndActiveSetScreen(
         }
     }
 
-    // Spoken voice countdown ("5 ... 4 ... 3 ... 2 ... 1 ... Recording.")
-    val activeVoiceContext = when {
-        !isRecordingSessionActive -> VoiceCommandContextState.FRAMING
-        latestOutcome?.stateSnapshot?.state == SetState.PAUSE -> VoiceCommandContextState.PAUSE
-        else -> VoiceCommandContextState.ACTIVE_REP
+    // Hands-Free Rack Voice Commands ("Coach, start" & "Coach, end set"):
+    // Keep SpeechRecognizer continuously active throughout the entire recording / countdown (never cycling off on rep transitions!)
+    val activeVoiceContext = if (!isRecordingSessionActive && voiceCountdownRemaining == 0) {
+        VoiceCommandContextState.FRAMING
+    } else {
+        VoiceCommandContextState.PAUSE
     }
     LaunchedEffect(voiceCommandSource, appSettings.voiceCommandsEnabled, activeVoiceContext) {
         voiceCommandSource?.updateListeningState(appSettings.voiceCommandsEnabled, activeVoiceContext)
+    }
+    DisposableEffect(voiceCommandSource) {
+        onDispose {
+            voiceCommandSource?.updateListeningState(false, VoiceCommandContextState.INACTIVE_SCREEN)
+        }
+    }
+    LaunchedEffect(activeCameraSourceRef, appSettings.recordAudio, appSettings.voiceCommandsEnabled) {
+        // Avoid microphone contention between CameraX VideoCapture AudioRecord and SpeechRecognizer when voice commands are enabled
+        activeCameraSourceRef?.recordAudio = appSettings.recordAudio && !appSettings.voiceCommandsEnabled
     }
     LaunchedEffect(voiceCommandSource) {
         voiceCommandSource?.commandsFlow?.collect { cmd ->
@@ -1671,7 +1728,6 @@ fun FramingAndActiveSetScreen(
                         stopRecordingAndAnalyze()
                     }
                 }
-                else -> {}
             }
         }
     }
@@ -1750,7 +1806,7 @@ fun FramingAndActiveSetScreen(
                 previewSurfaceProvider = previewView.surfaceProvider,
                 cameraFacing = setupState.cameraFacing,
                 recordingPreset = appSettings.recordingPreset,
-                recordAudio = appSettings.recordAudio,
+                recordAudio = appSettings.recordAudio && !appSettings.voiceCommandsEnabled,
                 hardCapSetDurationSec = thresholds.hardCapSetDurationSec,
                 poseDetector = detector
             )
@@ -2000,7 +2056,90 @@ fun FramingAndActiveSetScreen(
                 }
             }
 
-            FramingChecklistCard(framingStatus = activeFramingStatus)
+            var showAngleGuideSheet by remember { mutableStateOf(false) }
+            FramingChecklistCard(
+                framingStatus = activeFramingStatus,
+                liftType = setupState.liftType,
+                isRecording = recordingVisualActive,
+                onShowAngleGuide = { showAngleGuideSheet = true }
+            )
+
+            if (appSettings.voiceCommandsEnabled) {
+                val hintPhrase = if (recordingVisualActive || voiceCountdownRemaining > 0) {
+                    "🎙 Say \"Coach, end set\" when done"
+                } else {
+                    "🎙 Say \"Coach, start\" from the rack"
+                }
+                Surface(
+                    color = Color(0xCC0F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("badge_voice_command_hint")
+                ) {
+                    Text(
+                        text = hintPhrase,
+                        color = Color(0xFF69F0AE),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (showAngleGuideSheet) {
+                var previewGuideLift by remember(setupState.liftType) { mutableStateOf(setupState.liftType) }
+                ModalBottomSheet(
+                    onDismissRequest = { showAngleGuideSheet = false },
+                    containerColor = Color(0xFF111827),
+                    modifier = Modifier.testTag("sheet_camera_angle_guide")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Optimal Camera Angle by Lift",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                onClick = { showAngleGuideSheet = false },
+                                modifier = Modifier.testTag("btn_close_angle_guide")
+                            ) {
+                                Text("Done", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            for (lt in LiftType.entries) {
+                                FilterChip(
+                                    selected = previewGuideLift == lt,
+                                    onClick = { previewGuideLift = lt },
+                                    label = { Text(lt.displayName) },
+                                    modifier = Modifier.testTag("chip_angle_guide_${lt.name.lowercase()}")
+                                )
+                            }
+                        }
+                        FramingGuideCard(
+                            liftType = previewGuideLift,
+                            uploadPolicy = appSettings.uploadPolicy
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+            }
 
             if (lastObservedSetupGhost != null) {
                 Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
@@ -2465,6 +2604,10 @@ fun PostSetReviewScreen(
     onReanalyzeDeep: (Long) -> Unit = {},
     onSaveNotes: (String) -> Unit = {},
     onSaveLoad: (Double?, LoadUnits) -> Unit = { _, _ -> },
+    onSaveRpe: (Double?) -> Unit = {},
+    onChangeVariant: (LiftVariant) -> Unit = {},
+    variantHistory: List<TrendSetInput> = emptyList(),
+    displayUnits: LoadUnits = LoadUnits.LB,
     onSpeakSummary: () -> Unit = {},
     voiceCommandSource: VoiceCommandSource? = null,
     onSaveAsBaseline: () -> Unit = {},
@@ -2548,6 +2691,45 @@ fun PostSetReviewScreen(
         }
     }
 
+    // "Focus For Next Set": max 3 plain-English action items, highest-severity first, each tied to the reps it came from
+    val focusItems: List<NextSetFocusItem> = remember(issues, reviewState.report?.nextSetFocus, reviewState.reps) {
+        NextSetFocusBuilder.build(
+            issues = issues,
+            nextSetFocus = reviewState.report?.nextSetFocus,
+            countedRepCount = reviewState.reps.count { it.counted }
+        )
+    }
+    val videoIssueTargets: List<VideoIssueTarget> = remember(reviewState.faults, reviewState.reps, issues) {
+        buildVideoIssueTargets(reviewState.faults, reviewState.reps, issues)
+    }
+    val cameraTipText: String? = remember(reviewState.report?.cameraFeedback) {
+        reviewState.report?.cameraFeedback
+            ?.let { FaultDisplayNames.sanitizeUserText(it) }
+            ?.takeIf { it.isNotBlank() }
+    }
+    var showSetTools by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
+    // Clickable header tiles: Reps / Avg bar speed jump into Details › Reps & Speed; Slowdown opens the effort sheet
+    var showEffortSheet by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
+    var showVariationPicker by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
+    // Video tab Issues: selected issue/rep, exact moment to auto-pause on, and a pending seek for paused playback
+    var selectedIssueKey by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf<String?>(null) }
+    var selectedIssueRepNum by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf<Int?>(null) }
+    var issuePauseAtRawMs by remember(reviewState.setEntity?.id) { mutableStateOf<Long?>(null) }
+    var issuePauseDoneThisLoop by remember(reviewState.setEntity?.id) { mutableStateOf(false) }
+    var issueAutoPaused by remember(reviewState.setEntity?.id) { mutableStateOf(false) }
+    var issueAutoPauseNonce by remember(reviewState.setEntity?.id) { mutableIntStateOf(0) }
+    var pendingIssueSeekRawMs by remember(reviewState.setEntity?.id) { mutableStateOf<Long?>(null) }
+    var pendingRepsScrollTarget by remember { mutableStateOf<String?>(null) }
+    val repsListState = rememberLazyListState()
+    var weightEditRequestNonce by remember { mutableIntStateOf(0) }
+    val rpePromptFresh = remember(reviewState.setEntity?.id) {
+        val se = reviewState.setEntity
+        se != null && se.userRpe == null &&
+            (System.currentTimeMillis() - se.createdAt) in 0L..(thresholds.vbtRpePromptFreshWindowSec * 1000.0).toLong()
+    }
+    var rpePickerExpanded by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(rpePromptFresh) }
+    var expandedIssueDetails by remember(reviewState.setEntity?.id) { mutableStateOf(setOf<Int>()) }
+
     val nearSideForReview = remember(reviewState.setEntity?.nearSide) {
         runCatching { BodySide.valueOf(reviewState.setEntity?.nearSide ?: "LEFT") }.getOrDefault(BodySide.LEFT)
     }
@@ -2609,6 +2791,37 @@ fun PostSetReviewScreen(
     }
     var loopEnabled by rememberSaveable { mutableStateOf(true) }
 
+    // Jump to an issue: open its rep in slow motion and pause at the exact moment the rule measured it
+    val jumpToIssue: (String, Int?) -> Unit = { key, repNum ->
+        val target = videoIssueTargets.firstOrNull { it.key == key }
+        val rm = target?.momentFor(repNum)
+        if (target != null && rm != null) {
+            selectedIssueKey = target.key
+            selectedIssueRepNum = rm.repIndex
+            activeSnippetStartRawMs = minOf(rm.phases.repStartMs - 300L, rm.momentMs - 800L).coerceAtLeast(0L)
+            activeSnippetEndRawMs = maxOf(rm.phases.repEndMs, rm.momentMs) + 300L
+            selectedRepClipNumber = rm.repIndex
+            playingIssueSnippetMode = false
+            videoSelectionNonce += 1
+            currentFrameIdx = 0
+            playbackSpeed = thresholds.ovlIssueSlowMoSpeed.toFloat()
+            loopEnabled = true
+            issuePauseAtRawMs = rm.momentMs
+            issuePauseDoneThisLoop = false
+            issueAutoPaused = false
+            isPlaying = !isRobolectricTest
+            // When playback isn't running, show the exact moment right away
+            pendingIssueSeekRawMs = if (isRobolectricTest) rm.momentMs else null
+            selectedTab = 2
+        }
+    }
+    val clearSelectedIssue: () -> Unit = {
+        selectedIssueKey = null
+        selectedIssueRepNum = null
+        issuePauseAtRawMs = null
+        issueAutoPaused = false
+    }
+
     // Only run synthetic frame ticker when no real MP4 video exists (otherwise ExoPlayer drives currentFrameIdx cleanly)
     LaunchedEffect(isPlaying, playbackSpeed, loopEnabled, displayedPlaybackFrames.size, hasRealSetVideo) {
         if (isPlaying && !hasRealSetVideo && !isRobolectricTest && displayedPlaybackFrames.size > 1) {
@@ -2664,41 +2877,21 @@ fun PostSetReviewScreen(
                 variant = lv,
                 load = se.load,
                 units = u,
-                reps = repInputs
+                reps = repInputs,
+                userRpe = se.userRpe
             ),
             thresholds = thresholds
         )
     }
 
-    LaunchedEffect(voiceCommandSource, appSettings.voiceCommandsEnabled) {
-        voiceCommandSource?.updateListeningState(appSettings.voiceCommandsEnabled, VoiceCommandContextState.REVIEW)
+    LaunchedEffect(voiceCommandSource) {
+        voiceCommandSource?.updateListeningState(false, VoiceCommandContextState.REVIEW)
     }
-    LaunchedEffect(voiceCommandSource, countedReps) {
-        voiceCommandSource?.commandsFlow?.collect { cmd ->
-            when (cmd) {
-                VoiceCommand.WHAT_HAPPENED -> onSpeakSummary()
-                VoiceCommand.REPLAY_LAST_REP -> {
-                    val lastRep = countedReps.lastOrNull()
-                    if (lastRep != null) {
-                        val pts = runCatching {
-                            json.decodeFromString(PhaseTimestamps.serializer(), lastRep.phaseTimestampsJson)
-                        }.getOrNull()
-                        if (pts != null && pts.repEndMs > pts.repStartMs) {
-                            activeSnippetStartRawMs = (pts.repStartMs - 400L).coerceAtLeast(0L)
-                            activeSnippetEndRawMs = pts.repEndMs + 400L
-                        } else {
-                            activeSnippetStartRawMs = null
-                            activeSnippetEndRawMs = null
-                        }
-                        selectedRepClipNumber = lastRep.repIndex
-                        playingIssueSnippetMode = false
-                        videoSelectionNonce += 1
-                        selectedTab = 2
-                    }
-                }
-                else -> {}
-            }
-        }
+    val reviewLiftType = remember(reviewState.setEntity?.lift) {
+        runCatching { LiftType.valueOf(reviewState.setEntity?.lift ?: "") }.getOrDefault(LiftType.DEADLIFT)
+    }
+    val effortAdvice = remember(setVbtSummary, displayUnits, thresholds) {
+        setVbtSummary?.let { VbtPlainLanguage.effortAdvice(it, displayUnits, thresholds) }
     }
     val meanVel = remember(countedReps) {
         if (countedReps.isEmpty()) 0.0 else countedReps.map { it.meanVelocityMpS }.average()
@@ -2724,7 +2917,7 @@ fun PostSetReviewScreen(
             .getOrDefault(reviewState.setEntity?.lift ?: "Set")
     }
     val friendlyVariantName = remember(reviewState.setEntity?.variant) {
-        runCatching { LiftVariant.valueOf(reviewState.setEntity?.variant ?: "").displayName }
+        runCatching { LiftVariant.valueOf(reviewState.setEntity?.variant ?: "").fullName }
             .getOrDefault("")
     }
     val friendlyStatusLabel = remember(
@@ -2772,13 +2965,30 @@ fun PostSetReviewScreen(
                         softWrap = false
                     )
                 }
-                Text(
-                    text = "$friendlyLiftName Review",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1
-                )
+                // Tap the exercise name to correct the variation (e.g. Low Bar vs High Bar)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            enabled = reviewState.setEntity != null,
+                            role = Role.Button,
+                            onClickLabel = "Change variation"
+                        ) { showVariationPicker = true }
+                        .testTag("btn_change_variation")
+                ) {
+                    Text(
+                        text = friendlyVariantName.ifBlank { friendlyLiftName },
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).testTag("review_exercise_title")
+                    )
+                    Text(" ✎", fontSize = 15.sp, color = Color(0xFF64748B), maxLines = 1)
+                }
             }
             Text(
                 text = friendlyStatusLabel,
@@ -2793,34 +3003,110 @@ fun PostSetReviewScreen(
             )
         }
 
-        // Clean, weight-free Set Metrics Header + Workout Timestamp
+        // Set-at-a-glance header: timestamp + weight chip, one-line variant subtitle, and 3 big stat tiles a lifter can read in 1 second
         reviewState.setEntity?.let { se ->
-            val repSummary = "${countedReps.size} ${if (countedReps.size == 1) "rep" else "reps"}"
-            val variantPrefix = if (friendlyVariantName.isNotBlank()) "$friendlyVariantName • " else ""
-            val speedLossSuffix = if (countedReps.size >= 2 && velocityLossPct >= 3.0) {
-                String.format(Locale.US, " • %.0f%% speed drop", velocityLossPct)
-            } else ""
+            val firstVel = countedReps.firstOrNull()?.meanVelocityMpS ?: 0.0
+            val lastVel = countedReps.lastOrNull()?.meanVelocityMpS ?: 0.0
             val tsFormatted = formatWorkoutTimestamp(se.createdAt)
             OptionalPostSetWeightChipRow(
                 timestampLabel = tsFormatted,
                 currentLoad = se.load,
                 currentUnits = se.units,
-                onSaveLoad = onSaveLoad
+                onSaveLoad = onSaveLoad,
+                defaultUnits = displayUnits,
+                editRequestNonce = weightEditRequestNonce,
+                rpeChipLabel = if (countedReps.isEmpty()) null else se.userRpe?.let { "${RpeScale.displayLabel(it)} ✎" } ?: "+ Rate RPE",
+                onRpeChipClick = { rpePickerExpanded = !rpePickerExpanded }
             )
             Text(
-                text = String.format(
-                    Locale.US,
-                    "%s%s • %.0fs set • Avg bar speed %.2f m/s%s",
-                    variantPrefix,
-                    repSummary,
-                    clipDurationSec,
-                    meanVel,
-                    speedLossSuffix
-                ),
-                color = Color(0xFFB0BEC5),
-                fontSize = 13.sp,
+                text = String.format(Locale.US, "%s • %.0fs set", friendlyLiftName, clipDurationSec),
+                color = Color(0xFF94A3B8),
+                fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp).testTag("review_metrics_header")
             )
+            if (countedReps.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .then(if (countedReps.size >= 2) Modifier.testTag("review_speed_breakdown") else Modifier),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReviewStatTile(
+                        label = "Reps",
+                        value = "${countedReps.size}",
+                        caption = if (countedReps.size == 1) "completed rep" else "completed",
+                        accent = Color.White,
+                        onClick = {
+                            selectedTab = 1
+                            pendingRepsScrollTarget = "top"
+                        },
+                        onClickLabel = "Show each rep",
+                        modifier = Modifier.weight(1f).testTag("tile_review_reps")
+                    )
+                    ReviewStatTile(
+                        label = "Avg bar speed",
+                        value = String.format(Locale.US, "%.2f m/s", meanVel),
+                        caption = if (countedReps.size >= 2) {
+                            String.format(Locale.US, "1st %.2f → last %.2f", firstVel, lastVel)
+                        } else {
+                            "upward speed"
+                        },
+                        accent = Color(0xFF38BDF8),
+                        onClick = {
+                            selectedTab = 1
+                            pendingRepsScrollTarget = "speed_table"
+                        },
+                        onClickLabel = "Show the rep speed table",
+                        modifier = Modifier.weight(1f).testTag("tile_review_avg_speed")
+                    )
+                    if (countedReps.size >= 2) {
+                        val fatigueColor = when {
+                            velocityLossPct < thresholds.vbtLowFatigueSlowdownPct -> Color(0xFF00E676)
+                            velocityLossPct < thresholds.velocityLossWarnFractionFor(reviewLiftType) * 100.0 -> Color(0xFF38BDF8)
+                            velocityLossPct < thresholds.vbtVeryHighFatigueSlowdownPct -> Color(0xFFFFCA28)
+                            else -> Color(0xFFFF7043)
+                        }
+                        ReviewStatTile(
+                            label = "Slowdown",
+                            value = String.format(Locale.US, "%.0f%%", velocityLossPct),
+                            caption = "last vs fastest rep\n" +
+                                VbtPlainLanguage.fatigueLabel(velocityLossPct, reviewLiftType, thresholds).lowercase(Locale.US),
+                            accent = fatigueColor,
+                            onClick = { showEffortSheet = true },
+                            onClickLabel = "Show how hard this set was",
+                            modifier = Modifier.weight(1f).testTag("tile_review_slowdown")
+                        )
+                    } else {
+                        ReviewStatTile(
+                            label = "Effort",
+                            value = se.userRpe?.let { RpeScale.displayLabel(it) } ?: "Rate",
+                            caption = "how hard was it?",
+                            accent = Color(0xFF69F0AE),
+                            onClick = { showEffortSheet = true },
+                            onClickLabel = "Show how hard this set was",
+                            modifier = Modifier.weight(1f).testTag("tile_review_effort")
+                        )
+                    }
+                }
+                if (rpePickerExpanded) {
+                    Surface(
+                        color = Color(0xFF14202E),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        RpeQuickPicker(
+                            selectedRpe = se.userRpe,
+                            onSelect = { value ->
+                                onSaveRpe(value)
+                                rpePickerExpanded = false
+                            },
+                            onDismiss = { rpePickerExpanded = false },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
         }
 
         if (reviewState.report?.safetyFlag == true) {
@@ -2837,21 +3123,22 @@ fun PostSetReviewScreen(
             }
         }
 
-        PrimaryTabRow(selectedTabIndex = selectedTab) {
+        // Simplified 3-tab IA: Coach (actionable) | Video | Details (rep stats + bar path for power users).
+        // Internal indices: 0 = Coach, 2 = Video, 1 = Details › Reps & Speed, 3 = Details › Bar Path.
+        val tabPosition = when (selectedTab) {
+            0 -> 0
+            2 -> 1
+            else -> 2
+        }
+        PrimaryTabRow(selectedTabIndex = tabPosition) {
             Tab(
-                selected = selectedTab == 0,
+                selected = tabPosition == 0,
                 onClick = { selectedTab = 0 },
-                text = { Text("Summary", maxLines = 1, softWrap = false) },
+                text = { Text("Coach", maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("tab_debrief")
             )
             Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("Reps (${countedReps.size})", maxLines = 1, softWrap = false) },
-                modifier = Modifier.testTag("tab_reps")
-            )
-            Tab(
-                selected = selectedTab == 2,
+                selected = tabPosition == 1,
                 onClick = {
                     activeSnippetStartRawMs = null
                     activeSnippetEndRawMs = null
@@ -2865,14 +3152,34 @@ fun PostSetReviewScreen(
                 modifier = Modifier.testTag("tab_video_overlay")
             )
             Tab(
-                selected = selectedTab == 3,
-                onClick = { selectedTab = 3 },
-                text = { Text("Bar Path", maxLines = 1, softWrap = false) },
-                modifier = Modifier.testTag("tab_bar_path")
+                selected = tabPosition == 2,
+                onClick = { if (selectedTab != 1 && selectedTab != 3) selectedTab = 1 },
+                text = { Text("Details", maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("tab_reps")
             )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+
+        if (selectedTab == 1 || selectedTab == 3) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    label = { Text("Reps & Speed", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("chip_details_reps")
+                )
+                FilterChip(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    label = { Text("Bar Path", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("tab_bar_path")
+                )
+            }
+        }
 
         when (selectedTab) {
             0 -> Column(
@@ -2970,41 +3277,6 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                // Upgrade to Gemini Carbon video review in one tap when API key is present on an on-device set
-                if (hasApiKey && setEnt != null && setEnt.videoUri != null && reviewState.report?.mode == "rules_only") {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A283B)),
-                        modifier = Modifier.fillMaxWidth().testTag("card_run_carbon_review")
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = "Gemini Carbon Video Review Ready",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = "Send your set video to Gemini Carbon for deeper visual form coaching.",
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Button(
-                                onClick = { onAnalyzeNow(setEnt.id) },
-                                enabled = !reviewState.isAnalyzing,
-                                modifier = Modifier.testTag("btn_run_carbon_review")
-                            ) {
-                                Text("Analyze Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
-
                 // Positive habit reinforcement: highlight what went well on the lift!
                 if (positives.isNotEmpty()) {
                     Card(
@@ -3040,6 +3312,160 @@ fun PostSetReviewScreen(
                                         lineHeight = 20.sp
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Focus For Next Set: numbered, plain-English action items right below What You Did Well
+                if (focusItems.isNotEmpty() || cameraTipText != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF14202E)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("card_next_set_focus")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Focus For Next Set",
+                                color = Color(0xFF38BDF8),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            focusItems.forEachIndexed { fIdx, item ->
+                                val watchRepIdx = item.reps.firstOrNull()
+                                val watchRepPts = watchRepIdx?.let { rIdx ->
+                                    reviewState.reps.firstOrNull { it.repIndex == rIdx }?.let { re ->
+                                        runCatching { json.decodeFromString(PhaseTimestamps.serializer(), re.phaseTimestampsJson) }.getOrNull()
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().testTag("focus_item_${fIdx + 1}"),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .background(Color(0xFF1E3A5F), CircleShape)
+                                    ) {
+                                        Text(
+                                            text = "${fIdx + 1}",
+                                            color = Color(0xFF7DD3FC),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.action,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp
+                                        )
+                                        val itemContext = item.context
+                                        if (!itemContext.isNullOrBlank()) {
+                                            Text(
+                                                text = itemContext,
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                    }
+                                    if (watchRepPts != null && (setEnt?.videoUri != null || playbackFrames.isNotEmpty())) {
+                                        TextButton(
+                                            onClick = {
+                                                val focusIssueId = item.issueIndex?.let { issues.getOrNull(it)?.id?.uppercase() }
+                                                val focusTarget = focusIssueId?.let { fid -> videoIssueTargets.firstOrNull { it.faultId == fid } }
+                                                if (focusTarget != null) {
+                                                    // Annotated issue view: slow motion, paused at the exact moment
+                                                    jumpToIssue(focusTarget.key, watchRepIdx)
+                                                } else {
+                                                    activeSnippetStartRawMs = (watchRepPts.repStartMs - 300L).coerceAtLeast(0L)
+                                                    activeSnippetEndRawMs = watchRepPts.repEndMs + 300L
+                                                    selectedRepClipNumber = watchRepIdx
+                                                    playingIssueSnippetMode = item.issueIndex != null
+                                                    val focusIssueIdx = item.issueIndex
+                                                    if (focusIssueIdx != null && focusIssueIdx in overlaySpecs.indices) {
+                                                        selectedOverlayIdx = focusIssueIdx
+                                                    }
+                                                    clearSelectedIssue()
+                                                    videoSelectionNonce += 1
+                                                    currentFrameIdx = 0
+                                                    playbackSpeed = thresholds.ovlIssueSlowMoSpeed.toFloat()
+                                                    loopEnabled = true
+                                                    isPlaying = !isRobolectricTest
+                                                    selectedTab = 2
+                                                }
+                                            },
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.testTag("btn_focus_watch_${fIdx + 1}")
+                                        ) {
+                                            Text("▶ See it", color = Color(0xFF38BDF8), fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            }
+                            if (cameraTipText != null) {
+                                HorizontalDivider(color = Color(0xFF243447))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.testTag("focus_camera_tip")
+                                ) {
+                                    Text("📷", fontSize = 14.sp)
+                                    Text(
+                                        text = "Camera tip: $cameraTipText",
+                                        color = Color(0xFF80CBC4),
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Effort: big-slowdown fatigue warning or "more in the tank" (tap for the full effort breakdown)
+                effortAdvice?.let { adv ->
+                    EffortAdviceCard(advice = adv, onOpenDetails = { showEffortSheet = true })
+                }
+
+                // Upgrade to AI video review in one tap when API key is present on an on-device set
+                if (hasApiKey && setEnt != null && setEnt.videoUri != null && reviewState.report?.mode == "rules_only") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A283B)),
+                        modifier = Modifier.fillMaxWidth().testTag("card_run_carbon_review")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "AI Video Review Ready",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "Send your set video to Gemini for deeper visual form coaching.",
+                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Button(
+                                onClick = { onAnalyzeNow(setEnt.id) },
+                                enabled = !reviewState.isAnalyzing,
+                                modifier = Modifier.testTag("btn_run_carbon_review")
+                            ) {
+                                Text("Analyze Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -3143,6 +3569,26 @@ fun PostSetReviewScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (issues.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "See It On Your Video",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            modifier = Modifier.testTag("section_issue_breakdown")
+                        )
+                        Text(
+                            text = "Freeze-frames from your set showing what to fix, with a slow-motion replay.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
                     }
                 }
 
@@ -3292,10 +3738,18 @@ fun PostSetReviewScreen(
                             playingIssueSnippetMode = true
                             videoSelectionNonce += 1
                             currentFrameIdx = 0
-                            playbackSpeed = 0.5f
+                            playbackSpeed = thresholds.ovlIssueSlowMoSpeed.toFloat()
                             loopEnabled = true
                             isPlaying = !isRobolectricTest
                             if (idx in overlaySpecs.indices) selectedOverlayIdx = idx
+                            val matchingTarget = videoIssueTargets.firstOrNull { it.faultId == issue.id.uppercase() }
+                            if (matchingTarget != null) {
+                                selectedIssueKey = matchingTarget.key
+                                selectedIssueRepNum = issue.reps.firstOrNull()
+                                issuePauseAtRawMs = matchingTarget.momentFor(issue.reps.firstOrNull())?.momentMs
+                                issuePauseDoneThisLoop = false
+                                issueAutoPaused = false
+                            }
                             selectedTab = 2
                         }
                     } else {
@@ -3371,20 +3825,19 @@ fun PostSetReviewScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text("Next-set cue", color = Color(0xFF69F0AE), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Fix it:", color = Color(0xFF69F0AE), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     Text(
-                                        text = "\"$cleanCue\"",
+                                        text = cleanCue,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp
+                                        fontSize = 14.sp
                                     )
                                 }
-                            }
-
-                            Text("Why it matters: $cleanWhy", color = Color(0xFFD1D5DB), fontSize = 13.sp)
-                            if (cleanDrill.isNotBlank()) {
-                                Text("Helpful drill: $cleanDrill", color = Color(0xFF80CBC4), fontSize = 13.sp)
                             }
 
                             if (matchingSnippet != null && triggerWatchIssueSlowMo != null) {
@@ -3400,12 +3853,42 @@ fun PostSetReviewScreen(
                                         .testTag("btn_play_snippet_${idx + 1}")
                                 ) {
                                     Text(
-                                        text = "▶ Watch $repNumbersLabel Clip in Slow Motion (0.5× • $clipDurationLabel)",
+                                        text = "▶ Watch $repNumbersLabel in Slow Motion ($clipDurationLabel)",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                }
+                            }
+
+                            // Progressive disclosure: "why it matters" + drill for lifters who want to learn more
+                            val detailsOpen = (idx + 1) in expandedIssueDetails
+                            if (cleanWhy.isNotBlank() || cleanDrill.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        expandedIssueDetails = if (detailsOpen) {
+                                            expandedIssueDetails - (idx + 1)
+                                        } else {
+                                            expandedIssueDetails + (idx + 1)
+                                        }
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("btn_issue_more_${idx + 1}")
+                                ) {
+                                    Text(
+                                        text = if (detailsOpen) "Hide why it matters ▴" else "Why it matters & a drill to fix it ▾",
+                                        color = Color(0xFF7DD3FC),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (detailsOpen) {
+                                    if (cleanWhy.isNotBlank()) {
+                                        Text("Why it matters: $cleanWhy", color = Color(0xFFD1D5DB), fontSize = 13.sp)
+                                    }
+                                    if (cleanDrill.isNotBlank()) {
+                                        Text("Helpful drill: $cleanDrill", color = Color(0xFF80CBC4), fontSize = 13.sp)
+                                    }
                                 }
                             }
 
@@ -3454,93 +3937,7 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                if (reviewState.report != null) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Focus for Next Set", color = Color(0xFF00E676), fontWeight = FontWeight.Bold)
-                            Text(
-                                text = FaultDisplayNames.sanitizeUserText(reviewState.report.nextSetFocus),
-                                color = Color.White,
-                                fontSize = 15.sp
-                            )
-                            if (!reviewState.report.disagreementNotes.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Note: ${reviewState.report.disagreementNotes}",
-                                    color = Color(0xFFFFB300),
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.testTag("review_disagreement_note")
-                                )
-                            }
-                            if (!reviewState.report.cameraFeedback.isNullOrBlank()) {
-                                Text(
-                                    text = "Camera tip: ${reviewState.report.cameraFeedback}",
-                                    color = Color(0xFF80CBC4),
-                                    fontSize = 12.sp
-                                )
-                            }
-                            if (appSettings.developerModeEnabled) {
-                                Text(
-                                    text = String.format(
-                                        Locale.US,
-                                        "Model: %s (%s) • TTFS: %d ms • Total: %d ms • Tokens: %,d in / %,d out / %,d cached • Cost: $%.4f",
-                                        reviewState.report.model,
-                                        reviewState.report.mode,
-                                        reviewState.report.timeToSummaryMs,
-                                        reviewState.report.latencyMs,
-                                        reviewState.report.promptTokenCount,
-                                        reviewState.report.candidatesTokenCount,
-                                        reviewState.report.cachedTokenCount,
-                                        reviewState.report.actualCostUsd
-                                    ),
-                                    color = Color(0xFF9CA3AF),
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 4.dp).testTag("txt_report_telemetry_footer")
-                                )
-                            }
-                        }
-                    }
-
-                    if (appSettings.developerModeEnabled && !reviewState.report.schemaFailedRawOutput.isNullOrBlank()) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF311B1B)),
-                            modifier = Modifier.fillMaxWidth().testTag("card_schema_failed_raw")
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Raw Model Output (Fallback)",
-                                        color = Color(0xFFFF8A80),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    TextButton(
-                                        onClick = { showRawSchemaOutput = !showRawSchemaOutput },
-                                        modifier = Modifier.testTag("btn_toggle_raw_schema_output")
-                                    ) {
-                                        Text(if (showRawSchemaOutput) "Hide" else "Show")
-                                    }
-                                }
-                                if (showRawSchemaOutput) {
-                                    Text(
-                                        text = reviewState.report.schemaFailedRawOutput,
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.testTag("txt_raw_schema_output")
-                                    )
-                                }
-                            }
-                        }
-                    }
-
+                    if (reviewState.report != null) {
                     // Overall coaching feedback card — equal-width horizontal buttons so text NEVER wraps vertically!
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF161D26)),
@@ -3592,101 +3989,193 @@ fun PostSetReviewScreen(
                         }
                     }
 
-                    // Personal Baseline Calibration (BASE-1..3)
-                    if (countedReps.isNotEmpty()) {
-                        val activeBl = reviewState.activeBaselineEntity
-                        val setRefRepId = countedReps.firstOrNull { it.isReference }?.id
-                        val isCurrentSetSavedBaseline = activeBl != null &&
-                            activeBl.lift == reviewState.setEntity?.lift &&
-                            activeBl.variant == reviewState.setEntity?.variant &&
-                            (setRefRepId != null && activeBl.referenceRepId == setRefRepId)
-                        OutlinedButton(
-                            onClick = onSaveAsBaseline,
-                            modifier = Modifier.fillMaxWidth().testTag("btn_save_personal_baseline")
+                        // Progressive disclosure: power-user tools & AI notes live behind a single "More options" row
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF161D26)),
+                            modifier = Modifier.fillMaxWidth().testTag("card_set_tools")
                         ) {
-                            Text(
-                                text = if (isCurrentSetSavedBaseline) {
-                                    "✓ Saved as Personal Baseline"
-                                } else {
-                                    "Save Set as Personal Baseline"
-                                },
-                                color = if (isCurrentSetSavedBaseline) Color(0xFF00E676) else Color(0xFF38BDF8),
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 40.dp)
+                                        .clickable { showSetTools = !showSetTools }
+                                        .testTag("btn_toggle_set_tools"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("More options", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("Set notes, personal baseline, AI notes & storage", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                    }
+                                    Text(if (showSetTools) "▴" else "▾", color = Color(0xFF94A3B8), fontSize = 16.sp)
+                                }
+                                if (showSetTools) {
+                                    if (!reviewState.report.disagreementNotes.isNullOrBlank()) {
+                                        Text(
+                                            text = "Note from the AI video review: ${FaultDisplayNames.sanitizeUserText(reviewState.report.disagreementNotes)}",
+                                            color = Color(0xFFFFCA28),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.testTag("review_disagreement_note")
+                                        )
+                                    }
+                                    if (appSettings.developerModeEnabled) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "Model: %s (%s) • TTFS: %d ms • Total: %d ms • Tokens: %,d in / %,d out / %,d cached • Cost: $%.4f",
+                                                reviewState.report.model,
+                                                reviewState.report.mode,
+                                                reviewState.report.timeToSummaryMs,
+                                                reviewState.report.latencyMs,
+                                                reviewState.report.promptTokenCount,
+                                                reviewState.report.candidatesTokenCount,
+                                                reviewState.report.cachedTokenCount,
+                                                reviewState.report.actualCostUsd
+                                            ),
+                                            color = Color(0xFF9CA3AF),
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.testTag("txt_report_telemetry_footer")
+                                        )
+                                    }
+                                if (appSettings.developerModeEnabled && !reviewState.report.schemaFailedRawOutput.isNullOrBlank()) {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF311B1B)),
+                                        modifier = Modifier.fillMaxWidth().testTag("card_schema_failed_raw")
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Raw Model Output (Fallback)",
+                                                    color = Color(0xFFFF8A80),
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp
+                                                )
+                                                TextButton(
+                                                    onClick = { showRawSchemaOutput = !showRawSchemaOutput },
+                                                    modifier = Modifier.testTag("btn_toggle_raw_schema_output")
+                                                ) {
+                                                    Text(if (showRawSchemaOutput) "Hide" else "Show")
+                                                }
+                                            }
+                                            if (showRawSchemaOutput) {
+                                                Text(
+                                                    text = reviewState.report.schemaFailedRawOutput,
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    modifier = Modifier.testTag("txt_raw_schema_output")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
 
-                    // Set Notes & Storage Management (clear plain-English labels, no "Keep Metrics" or "DEV-6" jargon)
-                    val reviewFocus = LocalFocusManager.current
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = notesInput,
-                            onValueChange = { notesInput = it },
-                            label = { Text("Personal Set Notes (optional)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { reviewFocus.clearFocus() }),
-                            modifier = Modifier.weight(1f).testTag("input_set_notes")
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                reviewFocus.clearFocus()
-                                onSaveNotes(notesInput)
-                            },
-                            modifier = Modifier.testTag("btn_save_set_notes")
-                        ) {
-                            Text("Save", maxLines = 1, softWrap = false)
-                        }
-                    }
+                                // Personal Baseline Calibration (BASE-1..3)
+                                if (countedReps.isNotEmpty()) {
+                                    val activeBl = reviewState.activeBaselineEntity
+                                    val setRefRepId = countedReps.firstOrNull { it.isReference }?.id
+                                    val isCurrentSetSavedBaseline = activeBl != null &&
+                                        activeBl.lift == reviewState.setEntity?.lift &&
+                                        activeBl.variant == reviewState.setEntity?.variant &&
+                                        (setRefRepId != null && activeBl.referenceRepId == setRefRepId)
+                                    OutlinedButton(
+                                        onClick = onSaveAsBaseline,
+                                        modifier = Modifier.fillMaxWidth().testTag("btn_save_personal_baseline")
+                                    ) {
+                                        Text(
+                                            text = if (isCurrentSetSavedBaseline) {
+                                                "✓ Saved as Personal Baseline"
+                                            } else {
+                                                "Save Set as Personal Baseline"
+                                            },
+                                            color = if (isCurrentSetSavedBaseline) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedButton(
-                            onClick = onDeleteVideoKeepMetrics,
-                            enabled = reviewState.setEntity?.videoUri != null,
-                            modifier = Modifier.fillMaxWidth().testTag("btn_delete_video_keep_metrics")
-                        ) {
-                            Text(
-                                text = if (reviewState.setEntity?.videoUri == null) {
-                                    "Video Deleted • Coaching Summary Saved"
-                                } else {
-                                    "Delete Video from Phone"
-                                },
-                                color = if (reviewState.setEntity?.videoUri == null) Color.Gray else Color(0xFFFF8A80),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        Text(
-                            text = "Frees storage space on your phone while keeping your coaching summary and rep history.",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 11.sp
-                        )
-                    }
+                                // Set Notes & Storage Management (clear plain-English labels, no "Keep Metrics" or "DEV-6" jargon)
+                                val reviewFocus = LocalFocusManager.current
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = notesInput,
+                                        onValueChange = { notesInput = it },
+                                        label = { Text("Personal Set Notes (optional)") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { reviewFocus.clearFocus() }),
+                                        modifier = Modifier.weight(1f).testTag("input_set_notes")
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            reviewFocus.clearFocus()
+                                            onSaveNotes(notesInput)
+                                        },
+                                        modifier = Modifier.testTag("btn_save_set_notes")
+                                    ) {
+                                        Text("Save", maxLines = 1, softWrap = false)
+                                    }
+                                }
 
-                    if (appSettings.developerModeEnabled) {
-                        OutlinedButton(
-                            onClick = onExportFixture,
-                            modifier = Modifier.fillMaxWidth().testTag("btn_export_fixture")
-                        ) {
-                            Text(
-                                text = if (reviewState.exportedFixtureName != null) {
-                                    "Exported Test Recording: ${reviewState.exportedFixtureName}"
-                                } else {
-                                    "Export Landmark Test Recording"
-                                },
-                                fontSize = 12.sp
-                            )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDeleteVideoKeepMetrics,
+                                        enabled = reviewState.setEntity?.videoUri != null,
+                                        modifier = Modifier.fillMaxWidth().testTag("btn_delete_video_keep_metrics")
+                                    ) {
+                                        Text(
+                                            text = if (reviewState.setEntity?.videoUri == null) {
+                                                "Video Deleted • Coaching Summary Saved"
+                                            } else {
+                                                "Delete Video from Phone"
+                                            },
+                                            color = if (reviewState.setEntity?.videoUri == null) Color.Gray else Color(0xFFFF8A80),
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Text(
+                                        text = "Frees storage space on your phone while keeping your coaching summary and rep history.",
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                if (appSettings.developerModeEnabled) {
+                                    OutlinedButton(
+                                        onClick = onExportFixture,
+                                        modifier = Modifier.fillMaxWidth().testTag("btn_export_fixture")
+                                    ) {
+                                        Text(
+                                            text = if (reviewState.exportedFixtureName != null) {
+                                                "Exported Test Recording: ${reviewState.exportedFixtureName}"
+                                            } else {
+                                                "Export Landmark Test Recording"
+                                            },
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                                }
+                            }
                         }
                     }
-                }
             }
 
             1 -> Column(
@@ -3699,7 +4188,7 @@ fun PostSetReviewScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Rep-by-Rep Breakdown",
+                        text = "Your Reps",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
@@ -3712,7 +4201,22 @@ fun PostSetReviewScreen(
                     }
                 }
 
+                Text(
+                    text = "Each bar shows how fast you drove the weight up. ★ = fastest rep. Bars getting shorter = you were tiring.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp
+                )
+                val bestRepSpeedForBars = countedReps.maxOfOrNull { it.meanVelocityMpS } ?: 0.0
+                LaunchedEffect(pendingRepsScrollTarget, selectedTab, reviewState.reps.size) {
+                    when (pendingRepsScrollTarget) {
+                        "top" -> repsListState.animateScrollToItem(0)
+                        // The rep speed table is the footer item right after the rep cards
+                        "speed_table" -> repsListState.animateScrollToItem(reviewState.reps.size)
+                    }
+                    pendingRepsScrollTarget = null
+                }
                 LazyColumn(
+                    state = repsListState,
                     modifier = Modifier.weight(1f).testTag("reps_lazy_list"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -3767,37 +4271,59 @@ fun PostSetReviewScreen(
                                     }
                                 }
                                 Text(
-                                    text = String.format(
-                                        Locale.US,
-                                        "Vertical travel: %.0f cm • Upward speed: %.2f m/s • Horiz. drift: %.1f cm",
-                                        rep.romCm,
-                                        rep.meanVelocityMpS,
-                                        rep.maxBarDeviationCm
-                                    ),
-                                    color = Color(0xFFB0BEC5),
-                                    fontSize = 13.sp
-                                )
-                                if (durations != null) {
-                                    Text(
-                                        text = String.format(
-                                            Locale.US,
-                                            "Lowering: %.1fs • Lifting: %.1fs",
-                                            durations.eccentricSec,
-                                            durations.concentricSec
-                                        ),
-                                        color = Color(0xFF80CBC4),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                Text(
                                     text = if (humanFaultNames.isEmpty()) {
                                         "✓ Clean rep"
                                     } else {
-                                        "Form note: ${humanFaultNames.joinToString(", ")}"
+                                        "⚠ ${humanFaultNames.joinToString(", ")}"
                                     },
                                     color = if (humanFaultNames.isEmpty()) Color(0xFF00E676) else Color(0xFFFFB300),
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
+                                )
+                                if (rep.counted && bestRepSpeedForBars > 0.01) {
+                                    val speedFrac = (rep.meanVelocityMpS / bestRepSpeedForBars).toFloat().coerceIn(0.05f, 1f)
+                                    val isFastest = rep.meanVelocityMpS >= bestRepSpeedForBars - 1e-6
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(8.dp)
+                                                .background(Color(0xFF0F172A), RoundedCornerShape(4.dp))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(speedFrac)
+                                                    .height(8.dp)
+                                                    .background(
+                                                        if (isFastest) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                                        RoundedCornerShape(4.dp)
+                                                    )
+                                            )
+                                        }
+                                        Text(
+                                            text = String.format(Locale.US, "%.2f m/s%s", rep.meanVelocityMpS, if (isFastest) " ★" else ""),
+                                            color = if (isFastest) Color(0xFF00E676) else Color(0xFFE2E8F0),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(String.format(Locale.US, "%.0f cm bar travel", rep.romCm))
+                                        if (durations != null) {
+                                            append(String.format(Locale.US, " • %.1fs down • %.1fs up", durations.eccentricSec, durations.concentricSec))
+                                        }
+                                        append(String.format(Locale.US, " • %.1f cm drift", rep.maxBarDeviationCm))
+                                    },
+                                    color = Color(0xFF7C8A9C),
+                                    fontSize = 11.sp
                                 )
                                 if (matchingCue != null && matchingCue.text.isNotBlank()) {
                                     Text(
@@ -3904,50 +4430,87 @@ fun PostSetReviewScreen(
                         null
                     }
                 }
-                val faultFrameIndices: List<Pair<Int, String>> = remember(
-                    displayedPlaybackFrames,
-                    repPhaseList,
-                    issues
-                ) {
+                // Scrub markers at each issue's exact moment (labeled "R3", tap to jump there)
+                val issueMarkers: List<Triple<Int, String, Int>> = remember(displayedPlaybackFrames, videoIssueTargets) {
                     if (displayedPlaybackFrames.isEmpty()) {
                         emptyList()
                     } else {
-                        buildList {
-                            for ((repEnt, pts) in repPhaseList) {
-                                val fIds = runCatching {
-                                    json.decodeFromString(ListSerializer(String.serializer()), repEnt.faultsSummaryJson)
-                                }.getOrDefault(emptyList())
-                                for (fid in fIds) {
-                                    val anchorTs = when (fid.uppercase()) {
-                                        "DL-1", "DL-2", "DL-3", "DL-4", "DL-5", "BP-2", "BP-6", "OP-4", "OP-6" -> pts.repStartMs
-                                        "SQ-1", "SQ-4", "SQ-5", "SQ-7", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-1", "BP-4" -> pts.bottomMs ?: pts.midPointMs
-                                        "DL-9", "DL-10", "SQ-6", "BP-7", "OP-1", "OP-3" -> pts.lockoutMs
-                                        else -> (pts.concentricStartMs + pts.lockoutMs) / 2L
-                                    }
-                                    val nearestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
-                                        kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - anchorTs)
-                                    }
-                                    if (nearestIdx != null && kotlin.math.abs(displayedPlaybackFrames[nearestIdx].timestampMs - anchorTs) <= 1_500L) {
-                                        add(nearestIdx to fid)
-                                    }
+                        videoIssueTargets.flatMap { t ->
+                            t.reps.mapNotNull { rm ->
+                                val nearestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
+                                    kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - rm.momentMs)
+                                } ?: return@mapNotNull null
+                                if (kotlin.math.abs(displayedPlaybackFrames[nearestIdx].timestampMs - rm.momentMs) <= 400L) {
+                                    Triple(nearestIdx, t.key, rm.repIndex)
+                                } else {
+                                    null
                                 }
                             }
-                            if (isEmpty() && issues.isNotEmpty()) {
-                                for (iss in issues) {
-                                    for (rNum in iss.reps) {
-                                        val pts = repPhaseList.firstOrNull { it.first.repIndex == rNum }?.second ?: continue
-                                        val anchorTs = pts.bottomMs ?: pts.midPointMs
-                                        val nearestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
-                                            kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - anchorTs)
-                                        }
-                                        if (nearestIdx != null) add(nearestIdx to iss.id)
-                                    }
-                                }
-                            }
+                        }.sortedBy { it.first }
+                    }
+                }
+                val faultFrameIndices: List<Pair<Int, String>> = issueMarkers.map { (idx, key, _) ->
+                    idx to (videoIssueTargets.firstOrNull { it.key == key }?.faultId ?: key)
+                }
+                // Phase ring follows the playing frame (setup / down / bottom / up / top)
+                val playbackPhase: RepPhase = remember(curFrame, currentSegRepForFrame, liftType) {
+                    val ts = curFrame?.timestampMs
+                    val pts = currentSegRepForFrame?.phaseTimestamps
+                    if (ts == null || pts == null) {
+                        RepPhase.SETUP
+                    } else if (liftType == LiftType.BACK_SQUAT || liftType == LiftType.BENCH_PRESS) {
+                        val bottom = pts.bottomMs ?: pts.midPointMs
+                        when {
+                            ts < pts.eccentricStartMs -> RepPhase.SETUP
+                            ts < bottom -> RepPhase.ECCENTRIC
+                            ts < pts.concentricStartMs -> RepPhase.BOTTOM
+                            ts <= pts.lockoutMs -> RepPhase.CONCENTRIC
+                            else -> RepPhase.LOCKOUT
+                        }
+                    } else {
+                        when {
+                            ts < pts.concentricStartMs -> RepPhase.SETUP
+                            ts <= pts.lockoutMs -> RepPhase.CONCENTRIC
+                            ts < pts.eccentricStartMs -> RepPhase.LOCKOUT
+                            else -> RepPhase.ECCENTRIC
                         }
                     }
                 }
-                val activeSpec = overlaySpecs.getOrNull(selectedOverlayIdx)
+                val selectedIssueTarget = videoIssueTargets.firstOrNull { it.key == selectedIssueKey }
+                val selectedIssueMoment = selectedIssueTarget?.momentFor(selectedIssueRepNum)
+                val issueAnnotation = remember(curFrame, selectedIssueTarget, selectedIssueMoment, playbackFrames, nearSideForReview, thresholds) {
+                    if (selectedIssueTarget == null || selectedIssueMoment == null) {
+                        null
+                    } else {
+                        val ph = selectedIssueMoment.phases
+                        val repFrames = playbackFrames.filter { it.timestampMs in (ph.repStartMs - 1_500L)..(ph.repEndMs + 300L) }
+                        val built = RepAnnotationBuilder.build(
+                            faultId = selectedIssueTarget.faultId,
+                            repFrames = repFrames,
+                            phases = ph,
+                            currentFrame = curFrame,
+                            faultMomentMs = selectedIssueMoment.momentMs,
+                            nearSide = nearSideForReview,
+                            scalePxPerCm = reviewState.setEntity?.scalePxPerCm ?: 3.5,
+                            thresholds = thresholds,
+                            measuredValue = selectedIssueMoment.measuredValue,
+                            thresholdUsed = selectedIssueMoment.thresholdUsed
+                        )
+                        if (selectedIssueTarget.fromAiReview) {
+                            val aiIssue = issues.firstOrNull { it.id.uppercase() == selectedIssueTarget.faultId }
+                            built.copy(
+                                title = selectedIssueTarget.title,
+                                cue = built.cue ?: aiIssue?.correctionCue?.let { FaultDisplayNames.sanitizeUserText(it) }?.takeIf { it.isNotBlank() },
+                                metricsText = null,
+                                segments = emptyList(),
+                                texts = emptyList(),
+                                isVisualOnly = true
+                            )
+                        } else {
+                            built
+                        }
+                    }
+                }
                 val fullSetVideoFile = reviewState.setEntity?.videoUri?.let(::File)
                 val hasFullSetVideo = fullSetVideoFile != null && fullSetVideoFile.exists() && fullSetVideoFile.length() > 1024L
                 val matchingIssueSnippet = if (playingIssueSnippetMode && !hasFullSetVideo && activeSnippetStartRawMs != null) {
@@ -3977,10 +4540,50 @@ fun PostSetReviewScreen(
                 } else {
                     null
                 }
-                val refFrame = remember(displayedPlaybackFrames, activeSpec) {
-                    if (displayedPlaybackFrames.isEmpty()) null else {
-                        val frac = activeSpec?.visualHighlight?.referencePhaseFraction ?: 0.25
-                        displayedPlaybackFrames[(frac.coerceIn(0.0, 1.0) * displayedPlaybackFrames.lastIndex).roundToInt()]
+                // Auto-pause at the selected issue's exact moment, then resume (and pause again on the next loop)
+                val curFrameTs = curFrame?.timestampMs
+                LaunchedEffect(curFrameTs, issuePauseAtRawMs) {
+                    val target = issuePauseAtRawMs ?: return@LaunchedEffect
+                    val ts = curFrameTs ?: return@LaunchedEffect
+                    if (ts < target - 400L) {
+                        issuePauseDoneThisLoop = false
+                    } else if (isPlaying && !issuePauseDoneThisLoop && ts >= target - 20L) {
+                        issuePauseDoneThisLoop = true
+                        isPlaying = false
+                        issueAutoPaused = true
+                        val idx = displayedPlaybackFrames.indices.minByOrNull { i ->
+                            kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - target)
+                        }
+                        if (idx != null) {
+                            currentFrameIdx = idx
+                            externalSeekOffsetMs = (displayedPlaybackFrames[idx].timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
+                            externalSeekNonce += 1
+                        }
+                        issueAutoPauseNonce += 1
+                    }
+                }
+                LaunchedEffect(issueAutoPauseNonce) {
+                    if (issueAutoPauseNonce > 0) {
+                        delay((thresholds.ovlIssuePauseSec * 1000.0).toLong().milliseconds)
+                        if (issueAutoPaused && issuePauseAtRawMs != null) {
+                            issueAutoPaused = false
+                            isPlaying = true
+                        }
+                    }
+                }
+                // Paused / no playback: show the selected issue's exact moment immediately
+                LaunchedEffect(pendingIssueSeekRawMs, displayedPlaybackFrames) {
+                    val target = pendingIssueSeekRawMs ?: return@LaunchedEffect
+                    if (displayedPlaybackFrames.isNotEmpty()) {
+                        val idx = displayedPlaybackFrames.indices.minByOrNull { i ->
+                            kotlin.math.abs(displayedPlaybackFrames[i].timestampMs - target)
+                        }
+                        if (idx != null) {
+                            currentFrameIdx = idx
+                            externalSeekOffsetMs = (displayedPlaybackFrames[idx].timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
+                            externalSeekNonce += 1
+                        }
+                        pendingIssueSeekRawMs = null
                     }
                 }
 
@@ -4000,6 +4603,7 @@ fun PostSetReviewScreen(
                                 activeSnippetEndRawMs = null
                                 selectedRepClipNumber = null
                                 playingIssueSnippetMode = false
+                                clearSelectedIssue()
                                 videoSelectionNonce += 1
                                 currentFrameIdx = 0
                                 isPlaying = !isRobolectricTest
@@ -4012,7 +4616,7 @@ fun PostSetReviewScreen(
                                 json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
                             }.getOrNull()
                             FilterChip(
-                                selected = selectedRepClipNumber == rep.repIndex && !playingIssueSnippetMode,
+                                selected = selectedRepClipNumber == rep.repIndex && !playingIssueSnippetMode && selectedIssueKey == null,
                                 onClick = {
                                     if (pts != null) {
                                         activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
@@ -4023,6 +4627,7 @@ fun PostSetReviewScreen(
                                     }
                                     selectedRepClipNumber = rep.repIndex
                                     playingIssueSnippetMode = false
+                                    clearSelectedIssue()
                                     videoSelectionNonce += 1
                                     currentFrameIdx = 0
                                     loopEnabled = true
@@ -4039,26 +4644,11 @@ fun PostSetReviewScreen(
                     videoFile = activeSnippetFile,
                     currentFrame = curFrame,
                     recentFramesForTrail = displayedPlaybackFrames.take((currentFrameIdx + 1).coerceAtLeast(1)),
-                    referenceFrame = refFrame,
                     liftType = liftType,
                     nearSide = nearSideForReview,
                     scalePxPerCm = reviewState.setEntity?.scalePxPerCm ?: 3.5,
                     countedRepCount = countedReps.size,
-                    currentPhase = RepPhase.CONCENTRIC,
-                    activeOverlaySpec = activeSpec,
-                    availableOverlaySpecs = overlaySpecs,
-                    selectedOverlayIndex = selectedOverlayIdx,
-                    onSelectOverlayIndex = { idx ->
-                        selectedOverlayIdx = idx
-                        val snip = reviewState.snippets.getOrNull(idx)
-                        if (snip != null) {
-                            activeSnippetStartRawMs = snip.startTsRawMs
-                            activeSnippetEndRawMs = snip.endTsRawMs
-                            playingIssueSnippetMode = true
-                            videoSelectionNonce += 1
-                            currentFrameIdx = 0
-                        }
-                    },
+                    currentPhase = playbackPhase,
                     isPlaying = isPlaying,
                     loopEnabled = loopEnabled,
                     playbackSpeed = playbackSpeed,
@@ -4070,12 +4660,23 @@ fun PostSetReviewScreen(
                     selectionNonce = videoSelectionNonce,
                     externalSeekOffsetMs = externalSeekOffsetMs,
                     externalSeekNonce = externalSeekNonce,
-                    showFormGuideInitially = playingIssueSnippetMode,
+                    issueChips = videoIssueTargets.map { it.chip() },
+                    selectedIssueKey = selectedIssueKey,
+                    onSelectIssue = { key ->
+                        if (key == selectedIssueKey) clearSelectedIssue() else jumpToIssue(key, null)
+                    },
+                    issueRepOptions = selectedIssueTarget?.reps?.map { it.repIndex }.orEmpty(),
+                    selectedIssueRep = selectedIssueMoment?.repIndex,
+                    onSelectIssueRep = { repNum -> selectedIssueKey?.let { key -> jumpToIssue(key, repNum) } },
+                    annotation = issueAnnotation,
                     liftVariant = liftVariant,
                     squatDepthMode = appSettings.squatDepthMode,
                     referenceGhostSpec = liveGhostSpec,
                     hasReferenceGhostAvailable = reviewState.referenceGhostSequence != null,
-                    onTogglePlayPause = { isPlaying = !isPlaying },
+                    onTogglePlayPause = {
+                        issueAutoPaused = false
+                        isPlaying = !isPlaying
+                    },
                     videoHeight = 360.dp,
                     onPlaybackPositionRawMs = { rawMs ->
                         if (displayedPlaybackFrames.isNotEmpty()) {
@@ -4097,10 +4698,15 @@ fun PostSetReviewScreen(
                     nearSide = nearSideForReview,
                     playbackSpeed = playbackSpeed,
                     faultFrameIndices = faultFrameIndices,
+                    faultMarkerLabels = issueMarkers.map { "R${it.third}" },
+                    onMarkerTap = { i -> issueMarkers.getOrNull(i)?.let { (_, key, repNum) -> jumpToIssue(key, repNum) } },
                     thresholds = thresholds,
                     isPlaying = isPlaying,
                     loopEnabled = loopEnabled,
-                    onTogglePlay = { isPlaying = !isPlaying },
+                    onTogglePlay = {
+                        issueAutoPaused = false
+                        isPlaying = !isPlaying
+                    },
                     onToggleLoop = { loopEnabled = !loopEnabled },
                     onScrubToFrame = { targetIdx ->
                         isPlaying = false
@@ -4130,6 +4736,8 @@ fun PostSetReviewScreen(
             3 -> BarPathComparisonTab(
                 reps = reviewState.reps,
                 referenceStillJpeg = reviewState.processedBundle?.phaseStills?.firstOrNull()?.jpegBytes,
+                liftType = runCatching { LiftType.valueOf(reviewState.setEntity?.lift ?: "") }.getOrNull(),
+                thresholds = thresholds,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -4149,6 +4757,41 @@ fun PostSetReviewScreen(
                 Text("All History", maxLines = 1, softWrap = false)
             }
         }
+    }
+
+    val variationSet = reviewState.setEntity
+    if (showVariationPicker && variationSet != null) {
+        ChangeVariationSheet(
+            liftType = reviewLiftType,
+            currentVariant = runCatching { LiftVariant.valueOf(variationSet.variant) }.getOrNull(),
+            onPick = { v ->
+                showVariationPicker = false
+                if (v.name != variationSet.variant || !variationSet.variantUserSelected) onChangeVariant(v)
+            },
+            onDismiss = { showVariationPicker = false }
+        )
+    }
+
+    val effortSummaryForSheet = setVbtSummary
+    if (showEffortSheet && effortSummaryForSheet != null && effortSummaryForSheet.countedRepCount > 0) {
+        val sheetState = remember(effortSummaryForSheet, variantHistory, displayUnits, thresholds, friendlyVariantName) {
+            buildEffortSheetState(
+                exerciseName = friendlyVariantName.ifBlank { friendlyLiftName },
+                summary = effortSummaryForSheet,
+                variantHistory = variantHistory,
+                displayUnits = displayUnits,
+                thresholds = thresholds
+            )
+        }
+        EffortDetailsSheet(
+            state = sheetState,
+            onSelectRpe = { value -> onSaveRpe(value) },
+            onAddWeight = {
+                showEffortSheet = false
+                weightEditRequestNonce += 1
+            },
+            onDismiss = { showEffortSheet = false }
+        )
     }
 
     if (showWhyDialog) {
@@ -4199,22 +4842,52 @@ fun HistoryScreen(
     trendSetInputs: List<TrendSetInput> = emptyList(),
     thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     repCountsBySetId: Map<Long, Int> = emptyMap(),
+    setSummariesBySetId: Map<Long, com.example.formcoach.core.trends.SetVbtAndTechniqueSummary> = emptyMap(),
     summariesBySetId: Map<Long, String> = emptyMap(),
     onSelectSet: (Long) -> Unit,
     onWatchSetVideo: (Long) -> Unit = onSelectSet,
-    onDeleteSet: (Long) -> Unit = {}
+    onDeleteSet: (Long) -> Unit = {},
+    defaultUnits: LoadUnits = LoadUnits.LB
 ) {
     var selectedViewMode by rememberSaveable { mutableStateOf("SETS") }
     var selectedLiftFilter by rememberSaveable { mutableStateOf("ALL") }
     var selectedDateRangeName by rememberSaveable { mutableStateOf(TrendDateRange.ALL_TIME.name) }
     var minLoadText by rememberSaveable { mutableStateOf("") }
     var maxLoadText by rememberSaveable { mutableStateOf("") }
-    var filterUnitsName by rememberSaveable { mutableStateOf(LoadUnits.KG.name) }
+    var filterUnitsName by rememberSaveable(defaultUnits) { mutableStateOf(defaultUnits.name) }
 
     val selectedDateRange = runCatching { TrendDateRange.valueOf(selectedDateRangeName) }
         .getOrDefault(TrendDateRange.ALL_TIME)
-    val filterUnits = runCatching { LoadUnits.valueOf(filterUnitsName) }.getOrDefault(LoadUnits.KG)
+    val filterUnits = runCatching { LoadUnits.valueOf(filterUnitsName) }.getOrDefault(defaultUnits)
     val selectedLiftEnum = if (selectedLiftFilter == "ALL") null else runCatching { LiftType.valueOf(selectedLiftFilter) }.getOrNull()
+    // Variation tabs (e.g. High Bar vs SSB Box Squat): bar speeds of different variations are not comparable,
+    // so each variation gets its own Trends & VBT scope. Options are newest-first with set counts.
+    val variantOptions: List<Pair<LiftVariant, Int>> = remember(sets, selectedLiftEnum) {
+        if (selectedLiftEnum == null) {
+            emptyList()
+        } else {
+            sets.asSequence()
+                .filter { it.lift.equals(selectedLiftEnum.name, ignoreCase = true) }
+                .sortedByDescending { it.createdAt }
+                .mapNotNull { s -> runCatching { LiftVariant.valueOf(s.variant) }.getOrNull() }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .map { it.key to it.value }
+        }
+    }
+    var selectedVariantFilter by rememberSaveable { mutableStateOf("ALL") }
+    val pickedVariantEnum = if (selectedVariantFilter == "ALL") null else {
+        runCatching { LiftVariant.valueOf(selectedVariantFilter) }.getOrNull()
+            ?.takeIf { v -> variantOptions.any { it.first == v } }
+    }
+    val isTrendsMode = selectedViewMode == "TRENDS"
+    // Trends never mix variations: with a lift picked, fall back to its most recent variation
+    val selectedVariantEnum: LiftVariant? = if (isTrendsMode && selectedLiftEnum != null) {
+        pickedVariantEnum ?: variantOptions.firstOrNull()?.first
+    } else {
+        pickedVariantEnum
+    }
     val minLoadVal = minLoadText.trim().toDoubleOrNull()
     val maxLoadVal = maxLoadText.trim().toDoubleOrNull()
     val nowAnchorMs = remember(sets) {
@@ -4224,6 +4897,7 @@ fun HistoryScreen(
     val trendReport = remember(
         trendSetInputs,
         selectedLiftEnum,
+        selectedVariantEnum,
         selectedDateRange,
         minLoadVal,
         maxLoadVal,
@@ -4239,14 +4913,39 @@ fun HistoryScreen(
             minLoadFilter = minLoadVal,
             maxLoadFilter = maxLoadVal,
             filterUnits = filterUnits,
-            thresholds = thresholds
+            thresholds = thresholds,
+            variantFilter = selectedVariantEnum
         )
     }
 
-    val filteredSets = remember(sets, selectedLiftFilter, selectedDateRange, minLoadVal, maxLoadVal, filterUnits, nowAnchorMs) {
+    val variantOverviewReports = remember(
+        trendSetInputs, isTrendsMode, selectedLiftEnum, selectedDateRange, minLoadVal, maxLoadVal, filterUnits, thresholds, nowAnchorMs
+    ) {
+        if (!isTrendsMode || selectedLiftEnum != null) {
+            emptyList()
+        } else {
+            trendSetInputs.map { it.variant }.distinct().map { v ->
+                LongitudinalTrendsCalculator.buildReport(
+                    sets = trendSetInputs,
+                    nowMs = nowAnchorMs,
+                    liftFilter = v.liftType,
+                    dateRange = selectedDateRange,
+                    minLoadFilter = minLoadVal,
+                    maxLoadFilter = maxLoadVal,
+                    filterUnits = filterUnits,
+                    thresholds = thresholds,
+                    variantFilter = v
+                )
+            }.filter { it.chronologicalSets.isNotEmpty() }
+                .sortedByDescending { it.chronologicalSets.last().createdAtMs }
+        }
+    }
+
+    val filteredSets = remember(sets, selectedLiftFilter, selectedVariantEnum, selectedDateRange, minLoadVal, maxLoadVal, filterUnits, nowAnchorMs) {
         val cutoffMs = selectedDateRange.maxAgeDays?.let { nowAnchorMs - it * 86_400_000L }
         sets.filter { s ->
-            val liftOk = selectedLiftFilter == "ALL" || s.lift.equals(selectedLiftFilter, ignoreCase = true)
+            val liftOk = (selectedLiftFilter == "ALL" || s.lift.equals(selectedLiftFilter, ignoreCase = true)) &&
+                (selectedVariantEnum == null || s.variant.equals(selectedVariantEnum.name, ignoreCase = true))
             val dateOk = cutoffMs == null || s.createdAt >= cutoffMs
             val loadOk = if (minLoadVal == null && maxLoadVal == null) {
                 true
@@ -4284,7 +4983,22 @@ fun HistoryScreen(
             selectedViewMode = selectedViewMode,
             onSelectViewMode = { selectedViewMode = it },
             selectedLiftFilter = selectedLiftFilter,
-            onSelectLiftFilter = { selectedLiftFilter = it },
+            onSelectLiftFilter = { lift ->
+                selectedLiftFilter = lift
+                // Default to the most recent variation when a lift has several, so Trends never silently
+                // mixes non-comparable bar speeds (e.g. SSB Box Squat vs High Bar Squat).
+                val liftEnum = runCatching { LiftType.valueOf(lift) }.getOrNull()
+                val liftVariants = if (liftEnum == null) emptyList() else sets
+                    .filter { it.lift.equals(liftEnum.name, ignoreCase = true) }
+                    .sortedByDescending { it.createdAt }
+                    .mapNotNull { s -> runCatching { LiftVariant.valueOf(s.variant) }.getOrNull() }
+                    .distinct()
+                selectedVariantFilter = if (liftVariants.size > 1) liftVariants.first().name else "ALL"
+            },
+            variantOptions = variantOptions,
+            selectedVariantFilter = selectedVariantEnum?.name ?: "ALL",
+            onSelectVariantFilter = { selectedVariantFilter = it },
+            showAllVariationsChip = !isTrendsMode,
             selectedDateRange = selectedDateRange,
             onSelectDateRange = { selectedDateRangeName = it.name },
             minLoadText = minLoadText,
@@ -4304,11 +5018,23 @@ fun HistoryScreen(
                     .verticalScroll(rememberScrollState())
                     .testTag("history_trends_scroll")
             ) {
-                LongitudinalTrendsHybridSection(
-                    report = trendReport,
-                    totalMatchingSetsCount = filteredSets.size,
-                    onOpenSetReview = onSelectSet
-                )
+                if (selectedLiftEnum == null) {
+                    TrendsVariantOverview(
+                        reports = variantOverviewReports,
+                        totalMatchingSetsCount = filteredSets.size,
+                        onSelectVariant = { v ->
+                            selectedLiftFilter = v.liftType.name
+                            selectedVariantFilter = v.name
+                        }
+                    )
+                } else {
+                    LongitudinalTrendsHybridSection(
+                        report = trendReport,
+                        totalMatchingSetsCount = filteredSets.size,
+                        displayUnits = defaultUnits,
+                        onOpenSetReview = onSelectSet
+                    )
+                }
             }
         } else if (filteredSets.isEmpty()) {
             Text("No recorded sets yet. Tap Record below to film your first set.", color = Color(0xFFB0BEC5))
@@ -4319,7 +5045,7 @@ fun HistoryScreen(
             ) {
                 items(filteredSets, key = { it.id }) { set ->
                     val liftLabel = runCatching { LiftType.valueOf(set.lift).displayName }.getOrDefault(set.lift)
-                    val variantLabel = runCatching { LiftVariant.valueOf(set.variant).displayName }.getOrDefault("")
+                    val variantFullName = runCatching { LiftVariant.valueOf(set.variant).fullName }.getOrDefault("")
                     val trimmedSpan = set.trimmedEndMs - set.trimmedStartMs
                     val durationSec = ((if (trimmedSpan > 500L) trimmedSpan else set.videoDurationMs.coerceAtLeast(1000L))) / 1000L
                     val repCount = repCountsBySetId[set.id] ?: 0
@@ -4355,7 +5081,7 @@ fun HistoryScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (variantLabel.isNotBlank()) "$liftLabel • $variantLabel" else liftLabel,
+                                    text = variantFullName.ifBlank { liftLabel },
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     fontSize = 17.sp,
@@ -4410,6 +5136,39 @@ fun HistoryScreen(
                                         fontSize = 14.sp,
                                         modifier = Modifier.testTag("history_reps_${set.id}")
                                     )
+                                    val setSummary = setSummariesBySetId[set.id]
+                                    if (setSummary != null && setSummary.countedRepCount >= 1) {
+                                        Text(
+                                            text = if (setSummary.countedRepCount >= 2) {
+                                                String.format(
+                                                    Locale.US,
+                                                    "Avg %.2f m/s • 1st rep %.2f • Last rep %.2f",
+                                                    setSummary.meanSetVelocityMpS,
+                                                    setSummary.firstRepVelocityMpS,
+                                                    setSummary.lastRepVelocityMpS
+                                                )
+                                            } else {
+                                                String.format(
+                                                    Locale.US,
+                                                    "Avg speed %.2f m/s • Peak %.2f m/s",
+                                                    setSummary.meanSetVelocityMpS,
+                                                    setSummary.peakSetVelocityMpS
+                                                )
+                                            },
+                                            color = Color(0xFF38BDF8),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.testTag("history_speeds_${set.id}")
+                                        )
+                                        if (setSummary.countedRepCount >= 2) {
+                                            Text(
+                                                text = VbtPlainLanguage.slowdownVsFastestSentence(setSummary),
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.testTag("history_slowdown_${set.id}")
+                                            )
+                                        }
+                                    }
                                     if (!summaryPreview.isNullOrBlank()) {
                                         Text(
                                             text = summaryPreview,
@@ -4843,7 +5602,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Hands-Free Voice Commands", color = Color.White, fontSize = 14.sp)
                         Text(
-                            text = "Say \"Coach, start\", \"Coach, end set\", \"Coach, replay last rep\", or \"Coach, what happened\" during framing, rest, or review",
+                            text = "Say \"Coach, start\" to begin recording and \"Coach, end set\" from the rack when you finish",
                             color = Color(0xFF94A3B8),
                             fontSize = 12.sp
                         )
@@ -5240,6 +5999,61 @@ fun ThresholdEditorScreen(
             modifier = Modifier.fillMaxWidth().testTag("btn_threshold_back")
         ) {
             Text("Done")
+        }
+    }
+}
+
+/**
+ * Post-Set Review "set at a glance" stat tile: one big number a lifter can read in one second,
+ * a short label above it, and a plain-English caption below it.
+ */
+@Composable
+private fun ReviewStatTile(
+    label: String,
+    value: String,
+    caption: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null
+) {
+    Surface(
+        color = Color(0xFF16202C),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClickLabel = onClickLabel) { onClick() }
+                } else {
+                    Modifier
+                }
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$label: $value, $caption"
+            }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    label,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onClick != null) {
+                    Text("›", color = Color(0xFF64748B), fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            Text(value, color = accent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+            Text(caption, color = Color(0xFFCBD5E1), fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp)
         }
     }
 }

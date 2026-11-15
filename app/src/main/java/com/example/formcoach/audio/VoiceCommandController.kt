@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -23,10 +24,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * PRD Section 11 (line 344 — P1 Hands-Free Voice Commands):
- * Wraps SpeechRecognizer behind an injectable [VoiceCommandSource] so emulator/Robolectric tests
- * can dispatch spoken transcripts deterministically, while production activates the microphone
- * strictly in FRAMING, PAUSE, and REVIEW states when `voiceCommandsEnabled == true`.
+ * Hands-Free Rack Voice Commands ("Coach, start" & "Coach, end set"):
+ * Wraps SpeechRecognizer behind an injectable [VoiceCommandSource] so tests can dispatch spoken
+ * transcripts deterministically, while production keeps a self-healing SpeechRecognizer session
+ * active strictly on the Camera screen (FRAMING & active set RECORDING/PAUSE).
  */
 interface VoiceCommandSource {
     val commandsFlow: SharedFlow<VoiceCommand>
@@ -89,6 +90,9 @@ class AndroidSpeechVoiceCommandController(
 ) : VoiceCommandSource {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var sessionInFlight: Boolean = false
+    private var lastEmittedCommand: VoiceCommand? = null
+    private var lastEmittedAtElapsedMs: Long = 0L
 
     private val _commandsFlow = MutableSharedFlow<VoiceCommand>(extraBufferCapacity = 8)
     override val commandsFlow: SharedFlow<VoiceCommand> = _commandsFlow.asSharedFlow()
@@ -102,6 +106,16 @@ class AndroidSpeechVoiceCommandController(
     @Volatile
     private var desiredEnabled: Boolean = false
 
+    private val restartRunnable = Runnable {
+        if (VoiceCommandParser.isListeningAllowed(desiredEnabled, _contextState.value) &&
+            hasRecordAudioPermission()
+        ) {
+            startRecognizerOnMain(forceRestart = false)
+        } else {
+            stopRecognizerOnMain()
+        }
+    }
+
     override fun updateListeningState(
         voiceCommandsEnabled: Boolean,
         contextState: VoiceCommandContextState
@@ -112,7 +126,11 @@ class AndroidSpeechVoiceCommandController(
             hasRecordAudioPermission()
         mainHandler.post {
             if (shouldListen) {
-                startRecognizerOnMain()
+                if (!sessionInFlight) {
+                    startRecognizerOnMain(forceRestart = false)
+                } else {
+                    _isListening.value = true
+                }
             } else {
                 stopRecognizerOnMain()
             }
@@ -128,8 +146,7 @@ class AndroidSpeechVoiceCommandController(
         desiredEnabled = false
         mainHandler.post {
             stopRecognizerOnMain()
-            runCatching { recognizer?.destroy() }
-            recognizer = null
+            destroyRecognizerOnMain()
         }
     }
 
@@ -137,10 +154,10 @@ class AndroidSpeechVoiceCommandController(
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun startRecognizerOnMain() {
+    private fun ensureRecognizerCreatedOnMain(): SpeechRecognizer? {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             _isListening.value = false
-            return
+            return null
         }
         if (recognizer == null) {
             recognizer = runCatching {
@@ -149,28 +166,77 @@ class AndroidSpeechVoiceCommandController(
                 }
             }.getOrNull()
         }
-        val sr = recognizer ?: return
+        return recognizer
+    }
+
+    private fun destroyRecognizerOnMain() {
+        sessionInFlight = false
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+    }
+
+    private fun startRecognizerOnMain(forceRestart: Boolean) {
+        mainHandler.removeCallbacks(restartRunnable)
+        if (sessionInFlight && !forceRestart) {
+            _isListening.value = true
+            return
+        }
+        val sr = ensureRecognizerCreatedOnMain() ?: return
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
         }
         runCatching {
+            sessionInFlight = true
             sr.startListening(intent)
             _isListening.value = true
         }.onFailure {
+            sessionInFlight = false
             _isListening.value = false
+            destroyRecognizerOnMain()
+            scheduleRestartIfStillAllowed(delayMs = 600L)
         }
     }
 
     private fun stopRecognizerOnMain() {
+        mainHandler.removeCallbacks(restartRunnable)
+        sessionInFlight = false
         _isListening.value = false
         runCatching { recognizer?.cancel() }
     }
 
+    private fun tryEmitMatches(candidates: List<String>?): Boolean {
+        if (candidates.isNullOrEmpty()) return false
+        val nowElapsed = SystemClock.elapsedRealtime()
+        for (candidate in candidates) {
+            val cmd = VoiceCommandParser.parseTranscript(
+                rawTranscript = candidate,
+                contextState = _contextState.value,
+                voiceCommandsEnabled = desiredEnabled
+            )
+            if (cmd != null) {
+                val isDuplicateCooldown = (cmd == lastEmittedCommand) && (nowElapsed - lastEmittedAtElapsedMs < 1_800L)
+                if (!isDuplicateCooldown) {
+                    lastEmittedCommand = cmd
+                    lastEmittedAtElapsedMs = nowElapsed
+                    _commandsFlow.tryEmit(cmd)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            sessionInFlight = true
+            _isListening.value = true
+        }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -178,39 +244,39 @@ class AndroidSpeechVoiceCommandController(
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
-            // Wait for final results to avoid duplicate triggers on partial prefixes
+            val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            if (tryEmitMatches(partials)) {
+                // Command already recognized from partial speech (critical when background gym music delays VAD end-of-speech);
+                // cycle cleanly into a fresh session after cooldown.
+                sessionInFlight = false
+                runCatching { recognizer?.cancel() }
+                scheduleRestartIfStillAllowed(delayMs = 500L)
+            }
         }
 
         override fun onResults(results: Bundle?) {
-            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-            for (candidate in matches) {
-                val cmd = VoiceCommandParser.parseTranscript(
-                    rawTranscript = candidate,
-                    contextState = _contextState.value,
-                    voiceCommandsEnabled = desiredEnabled
-                )
-                if (cmd != null) {
-                    _commandsFlow.tryEmit(cmd)
-                    break
-                }
-            }
-            scheduleRestartIfStillAllowed()
+            sessionInFlight = false
+            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            tryEmitMatches(matches)
+            scheduleRestartIfStillAllowed(delayMs = 250L)
         }
 
         override fun onError(error: Int) {
-            scheduleRestartIfStillAllowed()
+            sessionInFlight = false
+            val needsRecreate = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_CLIENT ||
+                error == SpeechRecognizer.ERROR_AUDIO ||
+                error == 11 // ERROR_SERVER_DISCONNECTED (API 31+)
+            if (needsRecreate) {
+                destroyRecognizerOnMain()
+            }
+            val backoffMs = if (needsRecreate) 650L else 300L
+            scheduleRestartIfStillAllowed(delayMs = backoffMs)
         }
     }
 
-    private fun scheduleRestartIfStillAllowed() {
-        mainHandler.postDelayed({
-            if (VoiceCommandParser.isListeningAllowed(desiredEnabled, _contextState.value) &&
-                hasRecordAudioPermission()
-            ) {
-                startRecognizerOnMain()
-            } else {
-                _isListening.value = false
-            }
-        }, 450L)
+    private fun scheduleRestartIfStillAllowed(delayMs: Long = 350L) {
+        mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.postDelayed(restartRunnable, delayMs)
     }
 }

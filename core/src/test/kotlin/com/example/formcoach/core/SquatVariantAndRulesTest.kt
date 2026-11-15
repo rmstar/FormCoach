@@ -29,7 +29,10 @@ import org.junit.Test
 
 class SquatVariantAndRulesTest {
 
-    private fun segmentAndClassify(spec: SyntheticSetSpec): Pair<LiftStateMachine, com.example.formcoach.core.state.SquatClassificationResult> {
+    private fun segmentAndClassify(
+        spec: SyntheticSetSpec,
+        fallback: LiftVariant = LiftVariant.HIGH_BAR
+    ): Pair<LiftStateMachine, com.example.formcoach.core.state.SquatClassificationResult> {
         val raw = SyntheticLiftGenerator.generateRawFrames(spec)
         val smoother = PoseFrameSmoother(ThresholdConfig.DEFAULTS)
         val smoothed = raw.map { smoother.smooth(it) }
@@ -47,7 +50,8 @@ class SquatVariantAndRulesTest {
             frames = smoothed,
             completedReps = snap.completedReps,
             nearSide = spec.nearSide,
-            scalePxPerCm = spec.scalePxPerCm
+            scalePxPerCm = spec.scalePxPerCm,
+            fallbackVariant = fallback
         )
         return sm to cls
     }
@@ -67,7 +71,14 @@ class SquatVariantAndRulesTest {
                 SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.LOW_BAR, anthropometry = anth, repCount = 3)
             )
             assertEquals(3, smLow.snapshot().repCount)
-            assertEquals(LiftVariant.LOW_BAR, clsLow.detectedVariant)
+            // Bar position can't be read from a side view (forward-leaning High Bar looks like Low Bar):
+            // unpicked low-bar kinematics stay High Bar; Low Bar only when the lifter picks it.
+            assertEquals(LiftVariant.HIGH_BAR, clsLow.detectedVariant)
+            val (_, clsLowPicked) = segmentAndClassify(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.LOW_BAR, anthropometry = anth, repCount = 3),
+                fallback = LiftVariant.LOW_BAR
+            )
+            assertEquals(LiftVariant.LOW_BAR, clsLowPicked.detectedVariant)
 
             val (smSsb, clsSsb) = segmentAndClassify(
                 SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, anthropometry = anth, repCount = 3)
@@ -103,10 +114,42 @@ class SquatVariantAndRulesTest {
             LiftVariant.BOX_SSB,
             SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "box squat", userPinnedVariant = false)
         )
+        // A user pin sets the bar type; a box the AI visually sees is added on top (pinned Low Bar + box -> Box Squat)
         assertEquals(
-            LiftVariant.LOW_BAR,
+            LiftVariant.BOX_BARBELL,
             SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "BOX_SSB", userPinnedVariant = true, pinnedVariant = LiftVariant.LOW_BAR)
         )
+        assertEquals(
+            LiftVariant.BOX_SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "box squat", userPinnedVariant = true, pinnedVariant = LiftVariant.SSB)
+        )
+        // A pin is never overridden by a non-box model guess
+        assertEquals(
+            LiftVariant.LOW_BAR,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "SSB", userPinnedVariant = true, pinnedVariant = LiftVariant.LOW_BAR)
+        )
+        // Unpinned HIGH_BAR must never be overwritten to LOW_BAR by a forward-lean model guess
+        val (_, highCls) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.HIGH_BAR, repCount = 2)
+        )
+        assertEquals(
+            LiftVariant.HIGH_BAR,
+            SquatVariantClassifier.reconcileWithModelVariant(highCls, "LOW_BAR", userPinnedVariant = false)
+        )
+        // Even a kinematic Low Bar (from a stale fallback) is never kept unless the lifter picked it
+        val (_, staleLowCls) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.HIGH_BAR, repCount = 2),
+            fallback = LiftVariant.LOW_BAR
+        )
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.reconcileWithModelVariant(staleLowCls, "LOW_BAR", userPinnedVariant = false))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.reconcileWithModelVariant(staleLowCls, null, userPinnedVariant = false))
+        assertEquals(
+            LiftVariant.LOW_BAR,
+            SquatVariantClassifier.reconcileWithModelVariant(staleLowCls, "HIGH_BAR", userPinnedVariant = true, pinnedVariant = LiftVariant.LOW_BAR)
+        )
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.lowBarOnlyWhenPicked(LiftVariant.LOW_BAR, userSelected = false))
+        assertEquals(LiftVariant.LOW_BAR, SquatVariantClassifier.lowBarOnlyWhenPicked(LiftVariant.LOW_BAR, userSelected = true))
+        assertEquals(LiftVariant.SSB, SquatVariantClassifier.lowBarOnlyWhenPicked(LiftVariant.SSB, userSelected = false))
     }
 
     @Test
@@ -395,6 +438,59 @@ class SquatVariantAndRulesTest {
         assertTrue(
             "Flickering wide-grip wrists must never create horizontal bar-path loops or inflated drift",
             kinPayload.reps.all { it.maxHorizontalBarDeviationCm <= 6.0 }
+        )
+
+        // 3. Side-view 45 lb bumper-plate rim shoulder split + mirror pelvis-to-knee forward jump
+        val sideMirrorSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 2
+        )
+        val sideMirrorFrames = SyntheticLiftGenerator.generateRawFrames(sideMirrorSpec).mapIndexed { idx, f ->
+            // Inject front-rim L_SH jump (+32 cm toward toes) at Rep 1 bottom (62..69) and mirror hip-to-knee jump on Rep 2 bottom (175..181)
+            val lms = f.imageLandmarks.mapIndexed { lmIdx, lm ->
+                when {
+                    idx in 62..69 && lmIdx == LandmarkIndex.LEFT_SHOULDER.index ->
+                        lm.copy(x = (lm.x + 0.16).coerceIn(0.05, 0.95))
+                    idx in 175..181 && (lmIdx == LandmarkIndex.LEFT_HIP.index || lmIdx == LandmarkIndex.RIGHT_HIP.index) ->
+                        lm.copy(x = (lm.x + 0.18).coerceIn(0.05, 0.95))
+                    idx in 175..181 && (lmIdx == LandmarkIndex.LEFT_SHOULDER.index || lmIdx == LandmarkIndex.RIGHT_SHOULDER.index) ->
+                        lm.copy(x = (lm.x + 0.22).coerceIn(0.05, 0.95))
+                    else -> lm
+                }
+            }
+            f.copy(imageLandmarks = lms)
+        }
+        val locMirror = SetLocalizer.localizeAndSegment(
+            rawFrames = sideMirrorFrames,
+            liftType = LiftType.BACK_SQUAT,
+            overrideScalePxPerCm = sideMirrorSpec.scalePxPerCm
+        )
+        val mirrorEval = RulesEngine.evaluateSet(
+            reps = locMirror.stateMachineSnapshot.completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = locMirror.nearSide,
+            scalePxPerCm = locMirror.scalePxPerCm
+        )
+        val mirrorPayload = com.example.formcoach.core.gemini.KinematicJsonBuilder.buildPayload(
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.HIGH_BAR,
+            load = null,
+            units = com.example.formcoach.core.config.LoadUnits.KG,
+            nearSide = locMirror.nearSide,
+            framingState = com.example.formcoach.core.pose.FramingOverallState.GREEN,
+            scalePxPerCm = locMirror.scalePxPerCm,
+            poseFpsStats = com.example.formcoach.core.gemini.PoseFpsStats(30.0, 27.0),
+            segmentedReps = locMirror.stateMachineSnapshot.completedReps,
+            ruleEvaluation = mirrorEval,
+            timeMapping = com.example.formcoach.core.time.RecordingTimeMapping(
+                actualSyncTrimStartMs = 0L,
+                storedClipDurationMs = 16_000L,
+                restCompressionTable = com.example.formcoach.core.time.RestCompressionTable.identity(16_000L)
+            )
+        )
+        assertTrue(
+            "45 lb plate rim & mirror jumps must be rejected from horizontal bar drift: ${mirrorPayload.reps.map { it.maxHorizontalBarDeviationCm }}",
+            mirrorPayload.reps.all { it.maxHorizontalBarDeviationCm <= 6.0 }
         )
     }
 }

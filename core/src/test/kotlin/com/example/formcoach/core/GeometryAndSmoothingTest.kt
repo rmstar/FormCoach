@@ -265,6 +265,14 @@ class GeometryAndSmoothingTest {
             assertNotNull(SideLandmarkIndices.heel(side))
             assertNotNull(SideLandmarkIndices.footIndex(side))
         }
-        assertNotNull( baseFrame.pixelPoint(LandmarkIndex.NOSE))
+        assertNotNull(baseFrame.pixelPoint(LandmarkIndex.NOSE))
+        for (lift in LiftType.entries) {
+            val guide = FramingEvaluator.cameraSetupGuideFor(lift)
+            assertTrue(guide.optimalAngleBadge.isNotBlank())
+            assertTrue(guide.quickBannerTip.isNotBlank())
+            assertTrue(guide.poseAccuracyReason.isNotBlank())
+            assertTrue(guide.avoidTip.isNotBlank())
+            assertTrue(guide.recommendedAngleDegRange.second > guide.recommendedAngleDegRange.first)
+        }
     }
 }

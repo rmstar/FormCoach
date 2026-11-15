@@ -555,7 +555,8 @@ class PipelineIntegrationTest {
                 overrideScalePxPerCm = ssbSpec.scalePxPerCm
             )
         )
-        assertEquals("LOW_BAR", database.dao().getSetById(lockedBundle.setId)?.variant)
+        // User pin keeps the bar type (straight bar, not SSB); the box the AI visually sees is added on top
+        assertEquals("BOX_BARBELL", database.dao().getSetById(lockedBundle.setId)?.variant)
         fakeGemini.simulatedDetectedVariant = null
 
         // 3. FRONT_REAR camera view detects SQ-8 (knee cave) & SQ-11 (left hip shift) with directional plain-English coaching + OVL-7 specs

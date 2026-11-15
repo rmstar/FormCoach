@@ -32,6 +32,28 @@ enum class LiftVariant(val displayName: String, val liftType: LiftType) {
     STRICT_PRESS("Strict Press", LiftType.OVERHEAD_PRESS),
     PUSH_PRESS("Push Press", LiftType.OVERHEAD_PRESS);
 
+    /**
+     * Lifter-facing exercise name used for set titles, Trends & VBT variation tabs, and tables
+     * (e.g. "SSB Box Squat", "Sumo Deadlift", "Close-Grip Bench Press").
+     */
+    val fullName: String
+        get() = when (this) {
+            CONVENTIONAL -> "Conventional Deadlift"
+            SUMO -> "Sumo Deadlift"
+            STRAIGHT_LEG -> "Straight-Leg Deadlift / RDL"
+            HIGH_BAR -> "High Bar Squat"
+            LOW_BAR -> "Low Bar Squat"
+            SSB -> "SSB Squat"
+            BOX_BARBELL -> "Box Squat"
+            BOX_SSB -> "SSB Box Squat"
+            FLAT_BENCH -> "Bench Press"
+            PAUSED_BENCH -> "Paused Bench Press"
+            CLOSE_GRIP_BENCH -> "Close-Grip Bench Press"
+            INCLINE_BENCH -> "Incline Bench Press"
+            STRICT_PRESS -> "Strict Press"
+            PUSH_PRESS -> "Push Press"
+        }
+
     val isSsb: Boolean
         get() = this == SSB || this == BOX_SSB
 
@@ -126,7 +148,9 @@ data class ModelAndAppSettings(
     val positiveReinforcementEnabled: Boolean = true,
     val countRepsAloud: Boolean = false,
     val dimPreviewDuringSet: Boolean = false,
-    val defaultUnits: LoadUnits = LoadUnits.KG,
+    val defaultUnits: LoadUnits = LoadUnits.LB,
+    /** True once the lifter explicitly picks kg/lb; until then the app default (lb) applies. */
+    val defaultUnitsUserSelected: Boolean = false,
     val rawVideoRetentionDays: Int = 14,
     val retainUntrimmedRecordingHours: Int = 0,
     val developerModeEnabled: Boolean = false,
@@ -166,6 +190,68 @@ data class ThresholdDescriptor(
     val defaultValue: Double,
     val minValue: Double,
     val maxValue: Double
+)
+
+@Serializable
+data class ReviewOverlayThresholds(
+    /** DL-7 (a): hip vs shoulder rise is compared over this fraction of the bar's travel to the knee (PRD). */
+    val dl7EarlyBarTravelFraction: Double = 0.30,
+    /** Video tab Issues: how long playback pauses at the exact fault moment. */
+    val ovlIssuePauseSec: Double = 1.5,
+    /** Video tab Issues: playback speed when jumping to an issue. */
+    val ovlIssueSlowMoSpeed: Double = 0.5,
+    /** Video tab: the fault-moment drawing (current vs start torso) shows within this many seconds of the moment. */
+    val ovlAnnotationMomentWindowSec: Double = 0.25
+)
+
+@Serializable
+data class VbtEffortThresholds(
+    /** Effort advice: below this slowdown (and with fast last rep) the set had more in the tank. */
+    val vbtLowFatigueSlowdownPct: Double = 10.0,
+    /** Effort advice: at/above this slowdown the lifter was close to their limit. */
+    val vbtVeryHighFatigueSlowdownPct: Double = 35.0,
+    /** Effort advice: last rep must be at least this much faster than the lift's MVT to suggest adding weight. */
+    val vbtMoreInTankMinReserveMpS: Double = 0.18,
+    /** Effort advice: suggested load increase (low end, kg; lb rounds to nearest 5). */
+    val vbtAddWeightMinKg: Double = 2.5,
+    /** Effort advice: suggested load increase (high end, kg; lb rounds to nearest 5). */
+    val vbtAddWeightMaxKg: Double = 5.0,
+    /** Personal RPE model: logged sets (per variation) needed before bar speed predicts RPE. */
+    val vbtRpeModelMinSets: Double = 6.0,
+    /** Personal RPE model: logged RPEs must span at least this range. */
+    val vbtRpeModelMinSpanRpe: Double = 1.5,
+    /** Personal RPE model: minimum fit quality. */
+    val vbtRpeModelMinRSquared: Double = 0.5,
+    /** Personal RPE model: maximum typical prediction error (RPE points). */
+    val vbtRpeModelMaxResidualRpe: Double = 1.0,
+    /** Personal RPE model: logged RPEs below this (warm-ups) are excluded. */
+    val vbtRpeModelMinLoggedRpe: Double = 6.0,
+    /** Personal RPE model: no prediction beyond logged speeds +/- this margin. */
+    val vbtRpeModelExtrapolationMarginMpS: Double = 0.05,
+    /** Estimated max (reps + RPE): minimum logged RPE. */
+    val vbtE1rmMinLoggedRpe: Double = 7.0,
+    /** Estimated max (reps + RPE): maximum reps + reps-in-reserve. */
+    val vbtE1rmMaxRepsToFailure: Double = 10.0,
+    /** Estimated max (reps + RPE): assumed rating error used for the range. */
+    val vbtE1rmRpeUncertaintyRpe: Double = 0.5,
+    /** Estimated max (reps + RPE): chart model error added to the range. */
+    val vbtE1rmModelErrorPct: Double = 3.0,
+    /** Estimated max: hide unless the range is within +/- this percent. */
+    val vbtE1rmMaxRangeHalfWidthPct: Double = 7.5,
+    /** Estimated max (bar speed): sets at different weights needed (same variation, same day). */
+    val vbtE1rmLvMinSets: Double = 2.0,
+    /** Estimated max (bar speed): lightest set must be at least this % lighter than the heaviest. */
+    val vbtE1rmLvMinLoadSpreadPct: Double = 20.0,
+    /** Estimated max (bar speed): minimum fit quality with 3+ sets. */
+    val vbtE1rmLvMinRSquared: Double = 0.90,
+    /** Estimated max (bar speed): heaviest set must be at least this % of the estimate. */
+    val vbtE1rmLvMinTopSetPct: Double = 70.0,
+    /** Estimated max (bar speed): individual MVT uncertainty used for the range. */
+    val vbtE1rmLvMvtUncertaintyMpS: Double = 0.05,
+    /** Estimated max (bar speed): camera bar-speed error used for the range. */
+    val vbtE1rmLvVelocityErrorMpS: Double = 0.03,
+    /** Review: auto-open the RPE picker for sets recorded within this window. */
+    val vbtRpePromptFreshWindowSec: Double = 1800.0
 )
 
 @Serializable
@@ -288,6 +374,10 @@ data class ThresholdConfig(
     val vbtMvtDeadliftMpS: Double = 0.18,
     val vbtMvtBenchMpS: Double = 0.17,
     val vbtMvtOhpMpS: Double = 0.20,
+    /** Effort, RPE & estimated-max thresholds (nested to stay under the JVM 255-slot constructor limit). */
+    val vbtEffort: VbtEffortThresholds = VbtEffortThresholds(),
+    /** Rule-window and review-overlay settings (nested to stay under the JVM 255-slot constructor limit). */
+    val reviewOverlay: ReviewOverlayThresholds = ReviewOverlayThresholds(),
     val gem13MaxDeliveryLatencySec: Double = 4.0,
     val gem14MinPauseDurationSec: Double = 3.0,
     val nfr5MinFreeStorageGb: Double = 2.0
@@ -394,10 +484,74 @@ data class ThresholdConfig(
         "vbtMvtDeadliftMpS" to vbtMvtDeadliftMpS,
         "vbtMvtBenchMpS" to vbtMvtBenchMpS,
         "vbtMvtOhpMpS" to vbtMvtOhpMpS,
+        "vbtLowFatigueSlowdownPct" to vbtLowFatigueSlowdownPct,
+        "vbtVeryHighFatigueSlowdownPct" to vbtVeryHighFatigueSlowdownPct,
+        "vbtMoreInTankMinReserveMpS" to vbtMoreInTankMinReserveMpS,
+        "vbtAddWeightMinKg" to vbtAddWeightMinKg,
+        "vbtAddWeightMaxKg" to vbtAddWeightMaxKg,
+        "vbtRpeModelMinSets" to vbtRpeModelMinSets,
+        "vbtRpeModelMinSpanRpe" to vbtRpeModelMinSpanRpe,
+        "vbtRpeModelMinRSquared" to vbtRpeModelMinRSquared,
+        "vbtRpeModelMaxResidualRpe" to vbtRpeModelMaxResidualRpe,
+        "vbtRpeModelMinLoggedRpe" to vbtRpeModelMinLoggedRpe,
+        "vbtRpeModelExtrapolationMarginMpS" to vbtRpeModelExtrapolationMarginMpS,
+        "vbtE1rmMinLoggedRpe" to vbtE1rmMinLoggedRpe,
+        "vbtE1rmMaxRepsToFailure" to vbtE1rmMaxRepsToFailure,
+        "vbtE1rmRpeUncertaintyRpe" to vbtE1rmRpeUncertaintyRpe,
+        "vbtE1rmModelErrorPct" to vbtE1rmModelErrorPct,
+        "vbtE1rmMaxRangeHalfWidthPct" to vbtE1rmMaxRangeHalfWidthPct,
+        "vbtE1rmLvMinSets" to vbtE1rmLvMinSets,
+        "vbtE1rmLvMinLoadSpreadPct" to vbtE1rmLvMinLoadSpreadPct,
+        "vbtE1rmLvMinRSquared" to vbtE1rmLvMinRSquared,
+        "vbtE1rmLvMinTopSetPct" to vbtE1rmLvMinTopSetPct,
+        "vbtE1rmLvMvtUncertaintyMpS" to vbtE1rmLvMvtUncertaintyMpS,
+        "vbtE1rmLvVelocityErrorMpS" to vbtE1rmLvVelocityErrorMpS,
+        "vbtRpePromptFreshWindowSec" to vbtRpePromptFreshWindowSec,
+        "dl7EarlyBarTravelFraction" to dl7EarlyBarTravelFraction,
+        "ovlIssuePauseSec" to ovlIssuePauseSec,
+        "ovlIssueSlowMoSpeed" to ovlIssueSlowMoSpeed,
+        "ovlAnnotationMomentWindowSec" to ovlAnnotationMomentWindowSec,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
     )
+
+    val vbtLowFatigueSlowdownPct: Double get() = vbtEffort.vbtLowFatigueSlowdownPct
+    val vbtVeryHighFatigueSlowdownPct: Double get() = vbtEffort.vbtVeryHighFatigueSlowdownPct
+    val vbtMoreInTankMinReserveMpS: Double get() = vbtEffort.vbtMoreInTankMinReserveMpS
+    val vbtAddWeightMinKg: Double get() = vbtEffort.vbtAddWeightMinKg
+    val vbtAddWeightMaxKg: Double get() = vbtEffort.vbtAddWeightMaxKg
+    val vbtRpeModelMinSets: Double get() = vbtEffort.vbtRpeModelMinSets
+    val vbtRpeModelMinSpanRpe: Double get() = vbtEffort.vbtRpeModelMinSpanRpe
+    val vbtRpeModelMinRSquared: Double get() = vbtEffort.vbtRpeModelMinRSquared
+    val vbtRpeModelMaxResidualRpe: Double get() = vbtEffort.vbtRpeModelMaxResidualRpe
+    val vbtRpeModelMinLoggedRpe: Double get() = vbtEffort.vbtRpeModelMinLoggedRpe
+    val vbtRpeModelExtrapolationMarginMpS: Double get() = vbtEffort.vbtRpeModelExtrapolationMarginMpS
+    val vbtE1rmMinLoggedRpe: Double get() = vbtEffort.vbtE1rmMinLoggedRpe
+    val vbtE1rmMaxRepsToFailure: Double get() = vbtEffort.vbtE1rmMaxRepsToFailure
+    val vbtE1rmRpeUncertaintyRpe: Double get() = vbtEffort.vbtE1rmRpeUncertaintyRpe
+    val vbtE1rmModelErrorPct: Double get() = vbtEffort.vbtE1rmModelErrorPct
+    val vbtE1rmMaxRangeHalfWidthPct: Double get() = vbtEffort.vbtE1rmMaxRangeHalfWidthPct
+    val vbtE1rmLvMinSets: Double get() = vbtEffort.vbtE1rmLvMinSets
+    val vbtE1rmLvMinLoadSpreadPct: Double get() = vbtEffort.vbtE1rmLvMinLoadSpreadPct
+    val vbtE1rmLvMinRSquared: Double get() = vbtEffort.vbtE1rmLvMinRSquared
+    val vbtE1rmLvMinTopSetPct: Double get() = vbtEffort.vbtE1rmLvMinTopSetPct
+    val vbtE1rmLvMvtUncertaintyMpS: Double get() = vbtEffort.vbtE1rmLvMvtUncertaintyMpS
+    val vbtE1rmLvVelocityErrorMpS: Double get() = vbtEffort.vbtE1rmLvVelocityErrorMpS
+    val vbtRpePromptFreshWindowSec: Double get() = vbtEffort.vbtRpePromptFreshWindowSec
+
+    val dl7EarlyBarTravelFraction: Double get() = reviewOverlay.dl7EarlyBarTravelFraction
+    val ovlIssuePauseSec: Double get() = reviewOverlay.ovlIssuePauseSec
+    val ovlIssueSlowMoSpeed: Double get() = reviewOverlay.ovlIssueSlowMoSpeed
+    val ovlAnnotationMomentWindowSec: Double get() = reviewOverlay.ovlAnnotationMomentWindowSec
+
+    /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
+    fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
+        LiftType.DEADLIFT -> dl13VelocityLossWarnFraction
+        LiftType.BACK_SQUAT -> sq10VelocityLossWarnFraction
+        LiftType.BENCH_PRESS -> bp10VelocityLossWarnFraction
+        LiftType.OVERHEAD_PRESS -> op7VelocityLossWarnFraction
+    }
 
     fun mvtForLift(liftType: LiftType): Double = when (liftType) {
         LiftType.BACK_SQUAT -> vbtMvtSquatMpS
@@ -535,6 +689,37 @@ data class ThresholdConfig(
                 vbtMvtDeadliftMpS = map["vbtMvtDeadliftMpS"] ?: d.vbtMvtDeadliftMpS,
                 vbtMvtBenchMpS = map["vbtMvtBenchMpS"] ?: d.vbtMvtBenchMpS,
                 vbtMvtOhpMpS = map["vbtMvtOhpMpS"] ?: d.vbtMvtOhpMpS,
+                reviewOverlay = ReviewOverlayThresholds(
+                    dl7EarlyBarTravelFraction = map["dl7EarlyBarTravelFraction"] ?: d.reviewOverlay.dl7EarlyBarTravelFraction,
+                    ovlIssuePauseSec = map["ovlIssuePauseSec"] ?: d.reviewOverlay.ovlIssuePauseSec,
+                    ovlIssueSlowMoSpeed = map["ovlIssueSlowMoSpeed"] ?: d.reviewOverlay.ovlIssueSlowMoSpeed,
+                    ovlAnnotationMomentWindowSec = map["ovlAnnotationMomentWindowSec"] ?: d.reviewOverlay.ovlAnnotationMomentWindowSec,
+                ),
+                vbtEffort = VbtEffortThresholds(
+                    vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,
+                    vbtVeryHighFatigueSlowdownPct = map["vbtVeryHighFatigueSlowdownPct"] ?: d.vbtEffort.vbtVeryHighFatigueSlowdownPct,
+                    vbtMoreInTankMinReserveMpS = map["vbtMoreInTankMinReserveMpS"] ?: d.vbtEffort.vbtMoreInTankMinReserveMpS,
+                    vbtAddWeightMinKg = map["vbtAddWeightMinKg"] ?: d.vbtEffort.vbtAddWeightMinKg,
+                    vbtAddWeightMaxKg = map["vbtAddWeightMaxKg"] ?: d.vbtEffort.vbtAddWeightMaxKg,
+                    vbtRpeModelMinSets = map["vbtRpeModelMinSets"] ?: d.vbtEffort.vbtRpeModelMinSets,
+                    vbtRpeModelMinSpanRpe = map["vbtRpeModelMinSpanRpe"] ?: d.vbtEffort.vbtRpeModelMinSpanRpe,
+                    vbtRpeModelMinRSquared = map["vbtRpeModelMinRSquared"] ?: d.vbtEffort.vbtRpeModelMinRSquared,
+                    vbtRpeModelMaxResidualRpe = map["vbtRpeModelMaxResidualRpe"] ?: d.vbtEffort.vbtRpeModelMaxResidualRpe,
+                    vbtRpeModelMinLoggedRpe = map["vbtRpeModelMinLoggedRpe"] ?: d.vbtEffort.vbtRpeModelMinLoggedRpe,
+                    vbtRpeModelExtrapolationMarginMpS = map["vbtRpeModelExtrapolationMarginMpS"] ?: d.vbtEffort.vbtRpeModelExtrapolationMarginMpS,
+                    vbtE1rmMinLoggedRpe = map["vbtE1rmMinLoggedRpe"] ?: d.vbtEffort.vbtE1rmMinLoggedRpe,
+                    vbtE1rmMaxRepsToFailure = map["vbtE1rmMaxRepsToFailure"] ?: d.vbtEffort.vbtE1rmMaxRepsToFailure,
+                    vbtE1rmRpeUncertaintyRpe = map["vbtE1rmRpeUncertaintyRpe"] ?: d.vbtEffort.vbtE1rmRpeUncertaintyRpe,
+                    vbtE1rmModelErrorPct = map["vbtE1rmModelErrorPct"] ?: d.vbtEffort.vbtE1rmModelErrorPct,
+                    vbtE1rmMaxRangeHalfWidthPct = map["vbtE1rmMaxRangeHalfWidthPct"] ?: d.vbtEffort.vbtE1rmMaxRangeHalfWidthPct,
+                    vbtE1rmLvMinSets = map["vbtE1rmLvMinSets"] ?: d.vbtEffort.vbtE1rmLvMinSets,
+                    vbtE1rmLvMinLoadSpreadPct = map["vbtE1rmLvMinLoadSpreadPct"] ?: d.vbtEffort.vbtE1rmLvMinLoadSpreadPct,
+                    vbtE1rmLvMinRSquared = map["vbtE1rmLvMinRSquared"] ?: d.vbtEffort.vbtE1rmLvMinRSquared,
+                    vbtE1rmLvMinTopSetPct = map["vbtE1rmLvMinTopSetPct"] ?: d.vbtEffort.vbtE1rmLvMinTopSetPct,
+                    vbtE1rmLvMvtUncertaintyMpS = map["vbtE1rmLvMvtUncertaintyMpS"] ?: d.vbtEffort.vbtE1rmLvMvtUncertaintyMpS,
+                    vbtE1rmLvVelocityErrorMpS = map["vbtE1rmLvVelocityErrorMpS"] ?: d.vbtEffort.vbtE1rmLvVelocityErrorMpS,
+                    vbtRpePromptFreshWindowSec = map["vbtRpePromptFreshWindowSec"] ?: d.vbtEffort.vbtRpePromptFreshWindowSec,
+                ),
                 gem13MaxDeliveryLatencySec = map["gem13MaxDeliveryLatencySec"] ?: d.gem13MaxDeliveryLatencySec,
                 gem14MinPauseDurationSec = map["gem14MinPauseDurationSec"] ?: d.gem14MinPauseDurationSec,
                 nfr5MinFreeStorageGb = map["nfr5MinFreeStorageGb"] ?: d.nfr5MinFreeStorageGb
@@ -553,10 +738,16 @@ data class ThresholdConfig(
                     key.startsWith("bp") -> "Bench Press"
                     key.startsWith("op") -> "Overhead Press"
                     key.startsWith("vbt") -> "VBT & Trends"
+                    key.startsWith("ovl") -> "Overlays"
                     key.startsWith("gem") || key.startsWith("nfr") -> "Gemini & Storage"
                     else -> "Cue Engine"
                 }
                 val unit = when {
+                    key.endsWith("Pct") -> "%"
+                    key.endsWith("Kg") -> "kg"
+                    key.endsWith("Rpe") -> "RPE"
+                    key.endsWith("Sets") -> "sets"
+                    key.endsWith("RepsToFailure") -> "reps"
                     key.endsWith("Cm") -> "cm"
                     key.endsWith("Deg") -> "deg"
                     key.endsWith("Sec") -> "s"
