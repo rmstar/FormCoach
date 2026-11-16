@@ -3,6 +3,7 @@ package com.example.formcoach.core.overlay
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.PointMeasurement2D
 import com.example.formcoach.core.pose.PoseFrame
@@ -45,7 +46,9 @@ data class RepAnnotation(
     val texts: List<AnnotationText> = emptyList(),
     val atFaultMoment: Boolean = false,
     val hiddenReason: String? = null,
-    val isVisualOnly: Boolean = false
+    val isVisualOnly: Boolean = false,
+    /** One plain-English line explaining this drawing's colors (shown only when something is drawn). */
+    val legend: String? = null
 ) {
     val hasDrawing: Boolean get() = hiddenReason == null && (segments.isNotEmpty() || texts.isNotEmpty())
 }
@@ -53,7 +56,32 @@ data class RepAnnotation(
 object RepAnnotationBuilder {
 
     /** Faults with frame-synced geometry (reliable from a side view). Everything else gets title + cue only. */
-    val DRAWN_FAULT_IDS: Set<String> = setOf("DL-7", "SQ-2", "DL-4", "DL-5", "DL-10", "OP-1", "SQ-1")
+    val DRAWN_FAULT_IDS: Set<String> = setOf("DL-7", "SQ-2", "DL-4", "DL-5", "DL-10", "OP-1", "SQ-1", "DL-9", "SQ-6")
+
+    /** Drawings that compare heights / angles in the side-on (sagittal) plane: only trustworthy from a side view. */
+    val SIDE_VIEW_ONLY_FAULT_IDS: Set<String> = setOf("DL-7", "SQ-2", "DL-4", "DL-5", "DL-10", "OP-1", "SQ-1")
+
+    const val ANGLED_VIEW_REASON =
+        "Filmed at an angle (not side-on), so this can't be drawn reliably. Film from the side, phone level with your hips, to see it."
+    const val FRONT_VIEW_REASON =
+        "Filmed from the front or back, so this can't be drawn. Film from the side to see it."
+
+    const val LEGEND_HIPS_RISE = "Red = what you did • green dashed = where you started (at lift-off)."
+    const val LEGEND_VERTICAL = "Red = your torso • light dashed line = straight up (vertical)."
+    const val LEGEND_DEPTH = "Light dashed line = knee level • red arrow = how far your hip is from it."
+    const val LEGEND_LOCKOUT = "Red = the joint that didn't fully straighten • light = straight enough."
+
+    /**
+     * The instant to show for an issue flagged only by the AI review (no rule moment): the same point in the rep the
+     * matching rule would measure at, so the drawing shows what the lifter's joints did there.
+     */
+    fun defaultMomentForIssue(faultId: String, phases: PhaseTimestamps): Long = when (faultId.uppercase()) {
+        "DL-7" -> phases.concentricStartMs + ((phases.midPointMs - phases.concentricStartMs) * 0.3).toLong()
+        "SQ-2" -> phases.concentricStartMs + (phases.lockoutMs - phases.concentricStartMs) / 2
+        "DL-9", "SQ-6", "DL-10", "OP-1" -> phases.lockoutMs
+        "DL-4", "DL-5" -> phases.concentricStartMs
+        else -> phases.bottomMs ?: phases.midPointMs
+    }
 
     private const val TICK_HALF_WIDTH = 0.035
     private const val LIVE_WINDOW_PAD_MS = 300L
@@ -71,7 +99,8 @@ object RepAnnotationBuilder {
         scalePxPerCm: Double,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         measuredValue: Double? = null,
-        thresholdUsed: Double? = null
+        thresholdUsed: Double? = null,
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
     ): RepAnnotation {
         val id = faultId.uppercase()
         val base = RepAnnotation(
@@ -81,12 +110,18 @@ object RepAnnotationBuilder {
             isVisualOnly = id in RulesEngine.VISUAL_ONLY_FAULT_IDS
         )
         if (id !in DRAWN_FAULT_IDS || repFrames.isEmpty()) return base
+        // Same camera-angle routing as the rules: side-on comparisons are never drawn from angled / front views
+        if (cameraViewAngle == CameraViewAngle.FRONT_REAR) return base.copy(hiddenReason = FRONT_VIEW_REASON)
+        if (cameraViewAngle == CameraViewAngle.OBLIQUE && id in SIDE_VIEW_ONLY_FAULT_IDS) {
+            return base.copy(hiddenReason = ANGLED_VIEW_REASON)
+        }
         val momentWindowMs = (thresholds.ovlAnnotationMomentWindowSec * 1000.0).toLong()
         val atMoment = currentFrame != null && abs(currentFrame.timestampMs - faultMomentMs) <= momentWindowMs
         return when (id) {
             "DL-7", "SQ-2" -> hipsRiseEarly(base, repFrames, phases, currentFrame, faultMomentMs, atMoment, nearSide, scalePxPerCm, thresholds)
             "DL-4", "DL-5" -> setupBackAngle(base, repFrames, phases, currentFrame, faultMomentMs, nearSide, thresholds, measuredValue, thresholdUsed)
             "DL-10", "OP-1" -> leanBack(base, repFrames, currentFrame, faultMomentMs, atMoment, nearSide, thresholds, measuredValue, thresholdUsed)
+            "DL-9", "SQ-6" -> lockout(base, repFrames, currentFrame, faultMomentMs, atMoment, nearSide, thresholds, measuredValue, thresholdUsed)
             else -> squatDepth(base, repFrames, phases, currentFrame, faultMomentMs, atMoment, nearSide, scalePxPerCm, thresholds, measuredValue, thresholdUsed)
         }
     }
@@ -102,6 +137,9 @@ object RepAnnotationBuilder {
 
     private fun knee(f: PoseFrame, side: BodySide, t: ThresholdConfig): PointMeasurement2D? =
         Geometry.effectiveJoint2D(f, SideLandmarkIndices.knee(side), SideLandmarkIndices.knee(side.opposite()), t)
+
+    private fun ankle(f: PoseFrame, side: BodySide, t: ThresholdConfig): PointMeasurement2D? =
+        Geometry.effectiveJoint2D(f, SideLandmarkIndices.ankle(side), SideLandmarkIndices.ankle(side.opposite()), t)
 
     private fun PointMeasurement2D.norm() = NormPoint(normalizedPoint.x, normalizedPoint.y)
 
@@ -180,7 +218,7 @@ object RepAnnotationBuilder {
                 )
             }
         }
-        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment)
+        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment, legend = LEGEND_HIPS_RISE)
     }
 
     /** DL-4 / DL-5: back angle at setup vs the acceptable range, read against vertical. */
@@ -224,7 +262,7 @@ object RepAnnotationBuilder {
                 texts += AnnotationText(NormPoint(curHip.normalizedPoint.x + 0.02, curHip.normalizedPoint.y - 0.02), "Back ${live.roundToInt()}°", AnnotationRole.CURRENT)
             }
         }
-        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = inSetup)
+        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = inSetup, legend = LEGEND_VERTICAL)
     }
 
     /** DL-10 / OP-1: leaning back past vertical at lockout / during the press. */
@@ -265,7 +303,50 @@ object RepAnnotationBuilder {
                 }
             }
         }
-        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment)
+        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment, legend = LEGEND_VERTICAL)
+    }
+
+    /** DL-9 / SQ-6: not fully standing at the top — hip and knee angles at the top frame (PRD OVL-7 lockout overlay). */
+    private fun lockout(
+        base: RepAnnotation,
+        frames: List<PoseFrame>,
+        current: PoseFrame?,
+        momentMs: Long,
+        atMoment: Boolean,
+        side: BodySide,
+        t: ThresholdConfig,
+        measured: Double?,
+        threshold: Double?
+    ): RepAnnotation {
+        val mom = frameNear(frames, momentMs)
+        if (mom == null || shoulder(mom, side, t) == null || hip(mom, side, t) == null || knee(mom, side, t) == null ||
+            ankle(mom, side, t) == null
+        ) {
+            return base.copy(hiddenReason = "Couldn't see your hips, knees and ankles clearly at the top, so nothing is drawn.")
+        }
+        val limit = threshold ?: if (base.faultId == "DL-9") t.dl9MinLockoutAngleDeg else t.sq6MinLockoutAngleDeg
+        val metrics = measured?.let {
+            "Straightest at the top: ${it.roundToInt()}° (standing tall = ${limit.roundToInt()}°+)"
+        }
+        val segments = mutableListOf<AnnotationSegment>()
+        val texts = mutableListOf<AnnotationText>()
+        val near = current != null && abs(current.timestampMs - momentMs) <= 2 * LIVE_WINDOW_PAD_MS
+        val curSh = current?.let { shoulder(it, side, t) }
+        val curHip = current?.let { hip(it, side, t) }
+        val curKnee = current?.let { knee(it, side, t) }
+        val curAnkle = current?.let { ankle(it, side, t) }
+        if (near && curSh != null && curHip != null && curKnee != null && curAnkle != null) {
+            val hipDeg = Geometry.hipAngle(current, side, t)?.degrees
+            val kneeDeg = Geometry.kneeAngle(current, side, t)?.degrees
+            val hipRole = if (hipDeg != null && hipDeg < limit) AnnotationRole.CURRENT else AnnotationRole.REFERENCE
+            val kneeRole = if (kneeDeg != null && kneeDeg < limit) AnnotationRole.CURRENT else AnnotationRole.REFERENCE
+            segments += AnnotationSegment(curSh.norm(), curHip.norm(), hipRole)
+            segments += AnnotationSegment(curHip.norm(), curKnee.norm(), if (hipRole == AnnotationRole.CURRENT || kneeRole == AnnotationRole.CURRENT) AnnotationRole.CURRENT else AnnotationRole.REFERENCE)
+            segments += AnnotationSegment(curKnee.norm(), curAnkle.norm(), kneeRole)
+            hipDeg?.let { texts += AnnotationText(NormPoint(curHip.normalizedPoint.x + 0.025, curHip.normalizedPoint.y), "Hip ${it.roundToInt()}°", hipRole) }
+            kneeDeg?.let { texts += AnnotationText(NormPoint(curKnee.normalizedPoint.x + 0.025, curKnee.normalizedPoint.y), "Knee ${it.roundToInt()}°", kneeRole) }
+        }
+        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment, legend = LEGEND_LOCKOUT)
     }
 
     /** SQ-1: hip vs knee height at the bottom (2D estimate; the number comes from the rule). */
@@ -304,7 +385,7 @@ object RepAnnotationBuilder {
             segments += AnnotationSegment(NormPoint(curHip.normalizedPoint.x, curHip.normalizedPoint.y), NormPoint(curHip.normalizedPoint.x, ky), AnnotationRole.CURRENT, arrowHead = true)
             texts += AnnotationText(NormPoint(curKnee.normalizedPoint.x + 0.13, ky), "Knee level", AnnotationRole.REFERENCE)
         }
-        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment)
+        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment, legend = LEGEND_DEPTH)
     }
 
     /** "Rep 3" / "Reps 3, 5" label for issue chips and markers. */

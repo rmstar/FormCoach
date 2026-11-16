@@ -82,6 +82,8 @@ fun SkeletonOverlay(
     isRecording: Boolean,
     setupGhostSpec: CorrectedPoseGhostSpec? = null,
     referenceGhostSpec: ReferenceRepGhostSpec? = null,
+    /** When an issue drawing is shown, the skeleton turns neutral grey so red / green only mean the issue colors. */
+    mutedForIssue: Boolean = false,
     liftVariant: LiftVariant? = null,
     squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
     currentSetState: SetState? = null,
@@ -126,8 +128,9 @@ fun SkeletonOverlay(
                 )
             }
 
-            // 2. Squat depth line at target hip-crease depth (turns green when target depth is met)
-            if (liftType == LiftType.BACK_SQUAT) {
+            // 2. Squat depth line at target hip-crease depth (turns green when target depth is met);
+            //    hidden while an issue drawing is shown so only the issue's red / green colors remain
+            if (liftType == LiftType.BACK_SQUAT && !mutedForIssue) {
                 val kneeOff = lmOffset(SideLandmarkIndices.knee(nearSide))
                 val hipOff = lmOffset(SideLandmarkIndices.hip(nearSide))
                 if (kneeOff != null && hipOff != null) {
@@ -154,7 +157,12 @@ fun SkeletonOverlay(
             for (side in listOf(nearSide.opposite(), nearSide)) {
                 val isNear = side == nearSide
                 val strokeW = if (isNear) 8f else 3f
-                val boneColor = if (isNear) Color(0xFF00E676) else Color(0x7790A4AE)
+                val boneColor = when {
+                    mutedForIssue && isNear -> Color(0x99CBD5E1)
+                    mutedForIssue -> Color(0x4490A4AE)
+                    isNear -> Color(0xFF00E676)
+                    else -> Color(0x7790A4AE)
+                }
                 val pairs = listOf(
                     SideLandmarkIndices.shoulder(side) to SideLandmarkIndices.elbow(side),
                     SideLandmarkIndices.elbow(side) to SideLandmarkIndices.wrist(side),
@@ -229,7 +237,7 @@ fun SkeletonOverlay(
                     ((currentBp.pointPx.x / currentFrame.frameWidthPx) * w).toFloat(),
                     ((currentBp.pointPx.y / currentFrame.frameHeightPx) * h).toFloat()
                 )
-                val ringColor = when (currentPhase) {
+                val ringColor = if (mutedForIssue) Color(0x99CBD5E1) else when (currentPhase) {
                     RepPhase.SETUP -> Color(0xFFFFB300) // Amber
                     RepPhase.ECCENTRIC, RepPhase.BOTTOM, RepPhase.TOUCH -> Color(0xFF29B6F6) // Blue
                     RepPhase.CONCENTRIC, RepPhase.BAR_AT_KNEE -> Color(0xFF00E676) // Green

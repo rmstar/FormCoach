@@ -1,5 +1,6 @@
 package com.example.formcoach.ui
 
+import com.example.formcoach.core.state.SquatVariantClassifier
 import com.example.formcoach.core.overlay.RepAnnotationBuilder
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -4476,9 +4477,13 @@ fun PostSetReviewScreen(
                         }
                     }
                 }
+                // Camera angle of this set (same detector the rules use) so drawings follow the rules' view routing
+                val reviewViewAngle = remember(playbackFrames, thresholds) {
+                    SquatVariantClassifier.dominantViewAngle(playbackFrames.filter { it.numPosesDetected > 0 }, thresholds)
+                }
                 val selectedIssueTarget = videoIssueTargets.firstOrNull { it.key == selectedIssueKey }
                 val selectedIssueMoment = selectedIssueTarget?.momentFor(selectedIssueRepNum)
-                val issueAnnotation = remember(curFrame, selectedIssueTarget, selectedIssueMoment, playbackFrames, nearSideForReview, thresholds) {
+                val issueAnnotation = remember(curFrame, selectedIssueTarget, selectedIssueMoment, playbackFrames, nearSideForReview, thresholds, reviewViewAngle) {
                     if (selectedIssueTarget == null || selectedIssueMoment == null) {
                         null
                     } else {
@@ -4494,16 +4499,16 @@ fun PostSetReviewScreen(
                             scalePxPerCm = reviewState.setEntity?.scalePxPerCm ?: 3.5,
                             thresholds = thresholds,
                             measuredValue = selectedIssueMoment.measuredValue,
-                            thresholdUsed = selectedIssueMoment.thresholdUsed
+                            thresholdUsed = selectedIssueMoment.thresholdUsed,
+                            cameraViewAngle = reviewViewAngle
                         )
                         if (selectedIssueTarget.fromAiReview) {
+                            // Spotted by the AI review: still draw what the lifter's own joints did at that point (when
+                            // the issue has a drawing), labeled as AI-spotted; numbers are measured, not the AI's.
                             val aiIssue = issues.firstOrNull { it.id.uppercase() == selectedIssueTarget.faultId }
                             built.copy(
                                 title = selectedIssueTarget.title,
                                 cue = built.cue ?: aiIssue?.correctionCue?.let { FaultDisplayNames.sanitizeUserText(it) }?.takeIf { it.isNotBlank() },
-                                metricsText = null,
-                                segments = emptyList(),
-                                texts = emptyList(),
                                 isVisualOnly = true
                             )
                         } else {

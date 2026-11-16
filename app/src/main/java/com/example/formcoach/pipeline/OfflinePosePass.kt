@@ -420,7 +420,11 @@ class OfflinePosePass(
         )
 
         for (repSeg in segmentedReps) {
-            val repEval = ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber }
+            val repEval = if (repSeg.counted && !repSeg.isFailedRep) {
+                ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber && it.counted && !it.isFailedRep }
+            } else {
+                null
+            }
             val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
             val repId = dao.insertRep(
                 RepEntity(
@@ -1456,7 +1460,11 @@ class OfflinePosePass(
 
         dao.deleteRepsForSet(setId)
         for (repSeg in segmentedReps) {
-            val repEval = ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber }
+            val repEval = if (repSeg.counted && !repSeg.isFailedRep) {
+                ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber && it.counted && !it.isFailedRep }
+            } else {
+                null
+            }
             val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
             val repId = dao.insertRep(
                 RepEntity(

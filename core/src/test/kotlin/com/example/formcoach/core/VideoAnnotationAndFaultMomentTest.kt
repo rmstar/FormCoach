@@ -243,4 +243,79 @@ class VideoAnnotationAndFaultMomentTest {
         assertEquals(0.4, t.withOverride("dl7EarlyBarTravelFraction", 0.4).dl7EarlyBarTravelFraction, 1e-9)
         assertEquals(2.0, t.withOverride("ovlIssuePauseSec", 2.0).ovlIssuePauseSec, 1e-9)
     }
+
+    @Test
+    fun `lockout issues draw hip and knee angles with the joint that did not straighten in red, and every drawing has a legend`() {
+        val sq6 = run(LiftType.BACK_SQUAT, "SQ-6", 152.0)
+        val f = sq6.fault!!
+        assertEquals("deg", FaultMoments.metricUnitFor(f.faultId, f.metricUnit))
+        val moment = FaultMoments.momentFor(f)
+        val ann = RepAnnotationBuilder.build(
+            "SQ-6", sq6.rep.frames, sq6.rep.phaseTimestamps, frameAt(sq6.rep, moment), moment, sq6.localized.nearSide,
+            sq6.localized.scalePxPerCm, t, f.measuredValue, f.thresholdUsed
+        )
+        assertTrue(ann.hasDrawing)
+        assertEquals(RepAnnotationBuilder.LEGEND_LOCKOUT, ann.legend)
+        assertTrue(ann.metricsText!!.startsWith("Straightest at the top: "))
+        assertTrue(ann.metricsText!!.contains("standing tall = 165°+"))
+        assertTrue("the short joint must be red", ann.segments.any { it.role == AnnotationRole.CURRENT })
+        assertTrue(ann.texts.any { it.text.startsWith("Hip ") } && ann.texts.any { it.text.startsWith("Knee ") })
+        // Away from the top: nothing drawn, but the numbers and legend stay
+        val bottom = frameAt(sq6.rep, sq6.rep.phaseTimestamps.bottomMs ?: sq6.rep.phaseTimestamps.midPointMs)
+        val away = RepAnnotationBuilder.build("SQ-6", sq6.rep.frames, sq6.rep.phaseTimestamps, bottom, moment, sq6.localized.nearSide, sq6.localized.scalePxPerCm, t)
+        assertTrue(away.segments.isEmpty())
+        assertTrue(away.metricsText == null) // no measured value passed
+        // Hidden joints -> nothing drawn, with a reason
+        val side = sq6.localized.nearSide
+        val hidden = sq6.rep.frames.map { withHidden(withHidden(it, SideLandmarkIndices.ankle(side)), SideLandmarkIndices.ankle(side.opposite())) }
+        val hiddenAnn = RepAnnotationBuilder.build("DL-9", hidden, sq6.rep.phaseTimestamps, frameAt(sq6.rep, moment), moment, side, sq6.localized.scalePxPerCm, t)
+        assertNotNull(hiddenAnn.hiddenReason)
+        assertFalse(hiddenAnn.hasDrawing)
+
+        // Legends exist for each drawing family
+        val dl7 = run(LiftType.DEADLIFT, "DL-7", 1.9)
+        val m7 = dl7.fault!!.momentTimestampMs!!
+        assertEquals(
+            RepAnnotationBuilder.LEGEND_HIPS_RISE,
+            RepAnnotationBuilder.build("DL-7", dl7.rep.frames, dl7.rep.phaseTimestamps, frameAt(dl7.rep, m7), m7, dl7.localized.nearSide, dl7.localized.scalePxPerCm, t).legend
+        )
+        assertTrue(RepAnnotationBuilder.LEGEND_HIPS_RISE.contains("green dashed = where you started"))
+        assertTrue(RepAnnotationBuilder.LEGEND_DEPTH.contains("knee level"))
+        assertTrue(RepAnnotationBuilder.LEGEND_VERTICAL.contains("vertical"))
+    }
+
+    @Test
+    fun `AI-only issues are shown at the point in the rep where the matching rule would measure`() {
+        val ph = com.example.formcoach.core.state.PhaseTimestamps(
+            repStartMs = 1_000, concentricStartMs = 2_000, midPointMs = 2_400, lockoutMs = 3_000,
+            eccentricStartMs = 3_200, bottomMs = 1_800, repEndMs = 3_600
+        )
+        assertEquals(2_500L, RepAnnotationBuilder.defaultMomentForIssue("SQ-2", ph))
+        assertEquals(2_120L, RepAnnotationBuilder.defaultMomentForIssue("dl-7", ph))
+        assertEquals(3_000L, RepAnnotationBuilder.defaultMomentForIssue("SQ-6", ph))
+        assertEquals(3_000L, RepAnnotationBuilder.defaultMomentForIssue("OP-1", ph))
+        assertEquals(2_000L, RepAnnotationBuilder.defaultMomentForIssue("DL-4", ph))
+        assertEquals(1_800L, RepAnnotationBuilder.defaultMomentForIssue("SQ-9", ph))
+        assertEquals(2_400L, RepAnnotationBuilder.defaultMomentForIssue("SQ-9", ph.copy(bottomMs = null)))
+    }
+
+    @Test
+    fun `side-on drawings follow the rules' camera-angle routing and are never drawn from angled or front views`() {
+        val r = run(LiftType.DEADLIFT, "DL-7", 1.9)
+        val m = r.fault!!.momentTimestampMs!!
+        fun build(id: String, view: com.example.formcoach.core.pose.CameraViewAngle) = RepAnnotationBuilder.build(
+            id, r.rep.frames, r.rep.phaseTimestamps, frameAt(r.rep, m), m, r.localized.nearSide, r.localized.scalePxPerCm, t,
+            cameraViewAngle = view
+        )
+        val angled = build("DL-7", com.example.formcoach.core.pose.CameraViewAngle.OBLIQUE)
+        assertEquals(RepAnnotationBuilder.ANGLED_VIEW_REASON, angled.hiddenReason)
+        assertFalse(angled.hasDrawing)
+        assertNull(angled.metricsText)
+        assertEquals("Hips shot up early — push the floor away.", angled.cue) // the cue is still shown
+        assertEquals(RepAnnotationBuilder.FRONT_VIEW_REASON, build("SQ-6", com.example.formcoach.core.pose.CameraViewAngle.FRONT_REAR).hiddenReason)
+        // Lockout joint angles (3D-first) are not side-only, so an angled view still draws them
+        assertNull(build("SQ-6", com.example.formcoach.core.pose.CameraViewAngle.OBLIQUE).hiddenReason?.takeIf { it == RepAnnotationBuilder.ANGLED_VIEW_REASON })
+        assertTrue(build("DL-7", com.example.formcoach.core.pose.CameraViewAngle.SIDE).hasDrawing)
+        assertTrue("SQ-2" in RepAnnotationBuilder.SIDE_VIEW_ONLY_FAULT_IDS && "SQ-6" !in RepAnnotationBuilder.SIDE_VIEW_ONLY_FAULT_IDS)
+    }
 }

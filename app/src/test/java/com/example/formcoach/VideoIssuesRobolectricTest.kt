@@ -148,7 +148,7 @@ class VideoIssuesRobolectricTest {
         composeRule.onNodeWithTag("video_issue_metrics").assertTextContains("Hips +", substring = true)
         composeRule.onNodeWithText("Cue: \"Hips shot up early — push the floor away.\"").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("rep_annotation_canvas").assertExists()
-        composeRule.onNodeWithText("red = what you did", substring = true).assertExists()
+        composeRule.onNodeWithText("Red = what you did • green dashed = where you started", substring = true).assertExists()
         // Labeled marker at the fault's exact moment on the scrub bar
         composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
 
@@ -190,6 +190,17 @@ class VideoIssuesRobolectricTest {
         assertEquals(1500L, targets.first().momentFor(2)!!.momentMs) // middle of the 1200–1800 window
         assertEquals(1800L, targets[1].reps.first().momentMs) // setup faults: end of the setup window
         assertEquals("Reps 1, 2", targets.first().chip().repsLabel)
+
+        // AI-only issues: listed after measured ones and placed where the matching rule would measure (SQ-2: mid-drive)
+        val ai = com.example.formcoach.core.gemini.CoachReportIssueDto(
+            id = "SQ-2", title = "Hips rise faster than chest", severity = 2,
+            source = com.example.formcoach.core.gemini.IssueSource.VISUAL, confidence = 0.8, reps = listOf(2),
+            timestamps = emptyList(), whatISee = "", whyItMatters = "", correctionCue = "Chest up out of the hole.", drill = ""
+        )
+        val withAi = buildVideoIssueTargets(emptyList(), reps, listOf(ai))
+        assertEquals(1, withAi.size)
+        assertTrue(withAi.first().fromAiReview)
+        assertEquals(1600L, withAi.first().reps.first().momentMs) // 1200 + (2000 - 1200) / 2
     }
 
     @Test

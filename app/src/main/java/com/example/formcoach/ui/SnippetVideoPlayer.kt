@@ -370,15 +370,31 @@ fun SnippetVideoPlayer(
         }
 
         // One plain-English line per active overlay so lifters know what they're looking at
+        val issueDrawingShown = selectedIssueKey != null && annotation?.hasDrawing == true
         val overlayExplainers = buildList {
             if (showSkeletonOverlay) {
-                add("Skeleton: your joints, bar path (yellow trail) and balance line (dashed).")
+                add(
+                    buildString {
+                        append("Skeleton: your joints")
+                        if (issueDrawingShown) append(" (dimmed so the issue drawing stands out)")
+                        append(", bar path (yellow trail) and balance line (dashed blue)")
+                        if (liftType == LiftType.BACK_SQUAT && !issueDrawingShown) {
+                            append(". Dashed depth line: amber until your hip gets low enough, then green")
+                        }
+                        append(".")
+                    }
+                )
             }
             if (hasReferenceGhostAvailable && showReferenceGhost) {
                 add("Compare to best rep: the dashed outline is your best rep in this set at the same point. Orange/red joints = noticeably different angle. It's your own rep, not a perfect-form model.")
             }
-            if (selectedIssueKey != null) {
-                add("Issue view: red = what you did, green dashed = where you started. The video pauses at the moment it happened.")
+            if (selectedIssueKey != null && annotation != null) {
+                when {
+                    annotation.hasDrawing ->
+                        add("Issue view: ${annotation.legend ?: "red = what you did."} The video pauses at the moment it happened.")
+                    annotation.hiddenReason == null ->
+                        add("Issue view: no drawing for this issue — the video pauses at the moment it happened; the cue below says what to fix.")
+                }
             }
         }
         if (overlayExplainers.isNotEmpty()) {
@@ -437,6 +453,7 @@ fun SnippetVideoPlayer(
                         lowConfidence = false,
                         isRecording = false,
                         referenceGhostSpec = if (showReferenceGhost) referenceGhostSpec else null,
+                        mutedForIssue = issueDrawingShown,
                         liftVariant = liftVariant,
                         squatDepthMode = squatDepthMode,
                         showHudBadges = false,
@@ -481,7 +498,16 @@ fun SnippetVideoPlayer(
                     Text(it, color = Color(0xFFFFCA28), fontSize = 12.sp, modifier = Modifier.testTag("video_issue_hidden_reason"))
                 }
                 if (annotation.isVisualOnly) {
-                    Text("Spotted by the AI video review (not measured from your joints).", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                    Text(
+                        text = if (annotation.hasDrawing) {
+                            "Spotted by the AI video review. The drawing and numbers show what your joints did — the on-device check didn't flag it."
+                        } else {
+                            "Spotted by the AI video review (not measured from your joints)."
+                        },
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag("video_issue_ai_note")
+                    )
                 }
                 annotation.cue?.let {
                     Text("Cue: \"$it\"", color = Color(0xFF69F0AE), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

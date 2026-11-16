@@ -86,7 +86,7 @@ fun buildVideoIssueTargets(
         .mapNotNull { iss ->
             val moments = iss.reps.mapNotNull { r ->
                 val phases = repsByIndex[r]?.let(::parsePhases) ?: return@mapNotNull null
-                VideoIssueRepMoment(r, phases.bottomMs ?: phases.midPointMs, null, null, phases)
+                VideoIssueRepMoment(r, RepAnnotationBuilder.defaultMomentForIssue(iss.id, phases), null, null, phases)
             }
             if (moments.isEmpty()) {
                 null
