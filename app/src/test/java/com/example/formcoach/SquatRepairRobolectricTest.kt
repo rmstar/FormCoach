@@ -1,0 +1,226 @@
+package com.example.formcoach
+
+import android.content.Context
+import androidx.compose.ui.geometry.Offset
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.formcoach.audio.FakeCueAudioPlayer
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.dev.LandmarkStreamFile
+import com.example.formcoach.core.dev.RecordedLandmarkFrame
+import com.example.formcoach.core.dev.SyntheticLiftGenerator
+import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.LandmarkIndex
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.time.FakeClock
+import com.example.formcoach.data.db.FormCoachDatabase
+import com.example.formcoach.data.db.SessionEntity
+import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.data.settings.InMemoryApiKeyStore
+import com.example.formcoach.data.settings.SettingsRepository
+import com.example.formcoach.gemini.FakeGeminiClient
+import com.example.formcoach.ui.FormCoachController
+import com.example.formcoach.ui.overlay.hipShiftArrowEndpoints
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Owner feedback 2026-11-16 (squats filmed from behind through a rack): saved sets are re-checked once with
+ * the sturdier rep detection, an unpicked safety-bar label that only came from the camera angle is dropped,
+ * and the hip-shift drawing points the way the hips went.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xhdpi")
+class SquatRepairRobolectricTest {
+
+    private lateinit var context: Context
+    private lateinit var database: FormCoachDatabase
+    private lateinit var dsScope: CoroutineScope
+    private lateinit var controllerScope: CoroutineScope
+    private lateinit var controller: FormCoachController
+    private lateinit var fakeGemini: FakeGeminiClient
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var tempDir: File
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        tempDir = File(context.cacheDir, "squat_repair_${System.nanoTime()}").apply { mkdirs() }
+        database = Room.inMemoryDatabaseBuilder(context, FormCoachDatabase::class.java)
+            .allowMainThreadQueries()
+            .setQueryExecutor { it.run() }
+            .setTransactionExecutor { it.run() }
+            .build()
+        dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "squat_repair_settings.preferences_pb") }
+        )
+        fakeGemini = FakeGeminiClient()
+        settingsRepository = SettingsRepository(dataStore = dataStore, apiKeyStore = InMemoryApiKeyStore())
+        controller = FormCoachController(
+            context = context,
+            database = database,
+            settingsRepository = settingsRepository,
+            geminiClient = fakeGemini,
+            cueAudioPlayer = FakeCueAudioPlayer(),
+            preferLiveCameraByDefault = false,
+            clock = FakeClock(1_794_861_908_639L),
+            scope = controllerScope
+        )
+    }
+
+    @After
+    fun tearDown() {
+        controllerScope.cancel()
+        dsScope.cancel()
+        database.close()
+        tempDir.deleteRecursively()
+    }
+
+    /** See CountOnlyBenchRobolectricTest: the first settings load finishes on the main looper. */
+    private fun awaitSettingsLoaded() {
+        val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
+        dsScope.launch {
+            settingsRepository.getAppSettings()
+            loaded.set(true)
+        }
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (!loaded.get() && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        assertTrue("settings finished loading", loaded.get())
+    }
+
+    private val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, cameraViewAngle = CameraViewAngle.FRONT_REAR)
+
+    /** Three straight-bar squats from an angled camera: the wide grip sits ~27 cm to the side of the shoulders. */
+    private fun angledStraightBarSquat(): List<PoseFrame> {
+        val wideGrip = 27.0 * spec.scalePxPerCm / spec.frameWidthPx
+        return SyntheticLiftGenerator.generateRawFrames(spec).map { f ->
+            val midShoulderX = (f.imageLandmark(LandmarkIndex.LEFT_SHOULDER).x + f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER).x) / 2.0
+            f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                when (i) {
+                    LandmarkIndex.LEFT_WRIST.index, LandmarkIndex.RIGHT_WRIST.index -> lm.copy(x = midShoulderX + wideGrip, visibility = 0.95)
+                    LandmarkIndex.RIGHT_ANKLE.index -> lm.copy(y = (lm.y + 0.06).coerceAtMost(0.95))
+                    else -> lm
+                }
+            })
+        }
+    }
+
+    private fun seedSavedSquat(epoch: Long, storedVariant: LiftVariant, pickedByLifter: Boolean): Long {
+        val frames = angledStraightBarSquat()
+        val smoother = PoseFrameSmoother()
+        val setsDir = File(context.filesDir, "sets").apply { mkdirs() }
+        val video = File(setsDir, "live_set_${epoch}_back_squat_trimmed.mp4").apply { writeBytes(ByteArray(8_192) { 0x42 }) }
+        val landmarks = File(setsDir, "live_set_${epoch}_back_squat_landmarks.json")
+        landmarks.writeText(
+            LandmarkStreamFile.toJsonString(
+                LandmarkStreamFile(
+                    liftType = LiftType.BACK_SQUAT,
+                    variant = storedVariant,
+                    nearSide = BodySide.LEFT,
+                    scalePxPerCm = spec.scalePxPerCm,
+                    profileHeightCm = 175.0,
+                    recordingFps = 30,
+                    frames = frames.map { raw ->
+                        val smoothed = smoother.smooth(raw)
+                        RecordedLandmarkFrame(raw, smoothed, FramingEvaluator.evaluate(smoothed, LiftType.BACK_SQUAT))
+                    }
+                )
+            )
+        )
+        val dao = database.dao()
+        val sessionId = runBlocking { dao.insertSession(SessionEntity(lifterId = 1L, startedAt = epoch, endedAt = epoch)) }
+        return runBlocking {
+            dao.insertSet(
+                SetEntity(
+                    sessionId = sessionId,
+                    lift = LiftType.BACK_SQUAT.name,
+                    variant = storedVariant.name,
+                    load = 205.0,
+                    units = "lb",
+                    targetReps = null,
+                    cueMode = "MODE_A",
+                    cameraFacing = "REAR",
+                    nearSide = "LEFT",
+                    framingStatus = "AMBER",
+                    scalePxPerCm = spec.scalePxPerCm,
+                    videoUri = video.absolutePath,
+                    landmarkFileUri = landmarks.absolutePath,
+                    videoDurationMs = frames.last().timestampMs,
+                    trimmedStartMs = 0L,
+                    trimmedEndMs = frames.last().timestampMs,
+                    recordingFps = 30,
+                    poseFpsStatsJson = """{"mean_fps":30.0,"min_fps":27.0}""",
+                    status = "rules_only",
+                    createdAt = epoch,
+                    variantUserSelected = pickedByLifter
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `saved squats are re-checked once and an unpicked safety-bar guess from an angled camera becomes High Bar`() {
+        val dao = database.dao()
+        val guessedId = seedSavedSquat(1_794_861_908_639L, LiftVariant.SSB, pickedByLifter = false)
+        val pickedId = seedSavedSquat(1_794_862_319_183L, LiftVariant.SSB, pickedByLifter = true)
+        // Both sets were already repaired by the previous repair logic.
+        val prefs = context.getSharedPreferences("formcoach_history_repair", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putInt("repair_logic_version_set_$guessedId", FormCoachController.HISTORY_REPAIR_LOGIC_VERSION - 1)
+            .putInt("repair_logic_version_set_$pickedId", FormCoachController.HISTORY_REPAIR_LOGIC_VERSION - 1)
+            .commit()
+
+        awaitSettingsLoaded()
+        runBlocking { controller.reconcileAndRepairRealWorkoutHistory() }
+
+        val guessed = runBlocking { dao.getSetById(guessedId) }!!
+        assertEquals(LiftVariant.HIGH_BAR.name, guessed.variant)
+        assertEquals(3, runBlocking { dao.getRepsForSet(guessedId) }.count { it.counted })
+        // The lifter's own pick is never relabelled.
+        assertEquals(LiftVariant.SSB.name, runBlocking { dao.getSetById(pickedId) }!!.variant)
+        assertEquals("re-checking saved sets never calls the AI", 0, fakeGemini.callCount)
+        assertEquals(FormCoachController.HISTORY_REPAIR_LOGIC_VERSION, prefs.getInt("repair_logic_version_set_$guessedId", 0))
+
+        // Once per repair version: a later launch leaves the sets alone.
+        runBlocking { dao.updateSet(guessed.copy(variant = LiftVariant.SSB.name)) }
+        runBlocking { controller.reconcileAndRepairRealWorkoutHistory() }
+        assertEquals(LiftVariant.SSB.name, runBlocking { dao.getSetById(guessedId) }!!.variant)
+    }
+
+    @Test
+    fun `hip-shift arrow runs from the stance centre line to the pelvis`() {
+        // Pelvis to the right of the centre line: the arrow points right, the way the hips went.
+        val (startRight, endRight) = hipShiftArrowEndpoints(pelvisCenter = Offset(120f, 50f), stanceCenterX = 100f)
+        assertEquals(Offset(100f, 50f), startRight)
+        assertEquals(Offset(120f, 50f), endRight)
+        assertTrue(endRight.x > startRight.x)
+        // Pelvis to the left: the arrow points left.
+        val (startLeft, endLeft) = hipShiftArrowEndpoints(pelvisCenter = Offset(80f, 50f), stanceCenterX = 100f)
+        assertTrue(endLeft.x < startLeft.x)
+    }
+}

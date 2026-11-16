@@ -27,6 +27,11 @@ object VbtPlainLanguage {
     /** Logged RPE at/above which "you had more in the tank" is never suggested. */
     const val NO_MORE_IN_TANK_MIN_LOGGED_RPE: Double = 9.0
 
+    /** Explains the per-rep speed table: every row is one rep, so its numbers are measured within that rep. */
+    const val REP_TABLE_EXPLAINER: String =
+        "Each row is one rep. Speed = the bar's average speed on the way up in that rep. " +
+            "Fastest = its quickest moment in that rep. vs best = how much slower than your fastest rep."
+
     fun slowdownVsFastestSentence(summary: SetVbtAndTechniqueSummary): String {
         if (summary.countedRepCount < 2) return "Single rep — no slowdown to measure."
         val pct = summary.velocityLossPct

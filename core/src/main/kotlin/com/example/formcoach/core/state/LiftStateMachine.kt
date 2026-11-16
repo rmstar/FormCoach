@@ -189,6 +189,14 @@ class LiftStateMachine(
     private var dynamicBaselineRomCm: Double? = calibratedRomCm
     private var setStartTimestampMs: Long? = null
     private var consecutiveDropoutFrames: Int = 0
+    private var lastTrackedTimestampMs: Long? = null
+
+    // Squat: how long the lifter has been seen at the top during the current ascent (frames in a row)
+    private var topRunStartMs: Long? = null
+    private var topRunFrames: Int = 0
+    private var seenStandingAtTop: Boolean = false
+    private var hipSpeedKnown: Boolean = false
+    private var trackedAgainSinceMs: Long = Long.MIN_VALUE / 2
     private var consecutiveWalkAwayFrames: Int = 0
     var multiPersonDetected: Boolean = false
         private set
@@ -346,6 +354,7 @@ class LiftStateMachine(
             return snapshot()
         }
         consecutiveDropoutFrames = 0
+        lastTrackedTimestampMs = frame.timestampMs
 
         val barHeightCm = (frame.frameHeightPx - barPt.pointPx.y) / scalePxPerCm
         val barXCm = barPt.pointPx.x / scalePxPerCm
@@ -356,6 +365,12 @@ class LiftStateMachine(
         val barVelXCmPerS = prevBarXCm?.let { (barXCm - it) / dtSec } ?: 0.0
         val barSpeed2DCmPerS = kotlin.math.hypot(barVelXCmPerS, barVelYCmPerS)
         val hipVelCmPerS = prevHipHeightCm?.let { (hipHeightCm - it) / dtSec } ?: 0.0
+        // Right after the lifter was lost and found again the speed is not trustworthy yet: the first frame has no
+        // previous position at all, and the smoothing needs a moment to catch up, so early readings look like
+        // "standing still".
+        if (prevFrame == null) trackedAgainSinceMs = frame.timestampMs
+        hipSpeedKnown = (frame.timestampMs - trackedAgainSinceMs) >=
+            (thresholds.segSpeedSettleAfterLossSec * 1000.0).roundToLong()
         smoothedBarVelYCmPerS = if (prevFrame == null) barVelYCmPerS else (0.5 * smoothedBarVelYCmPerS + 0.5 * barVelYCmPerS)
         smoothedHipVelYCmPerS = if (prevFrame == null) hipVelCmPerS else (0.5 * smoothedHipVelYCmPerS + 0.5 * hipVelCmPerS)
 
@@ -615,6 +630,9 @@ class LiftStateMachine(
         peakConcentricHipTimestampMs = frame.timestampMs
         maxConcentricHipAngleDeg = 0.0
         maxConcentricKneeAngleDeg = 0.0
+        topRunStartMs = null
+        topRunFrames = 0
+        seenStandingAtTop = false
         val initHipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: 180.0
         val initKneeAng = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: 180.0
         minFlexionAngleDuringRepDeg = minOf(initHipAng, initKneeAng)
@@ -856,20 +874,43 @@ class LiftStateMachine(
                     maxConcentricHipAngleDeg = maxOf(maxConcentricHipAngleDeg, hipAng)
                     maxConcentricKneeAngleDeg = maxOf(maxConcentricKneeAngleDeg, kneeAng)
 
+                    // Standing at the top must be seen in several frames in a row: one or two stray frames where the
+                    // tracker jumped (a rack post or plate in the way) are not a lockout. Judged by hip height only:
+                    // from behind, the legs look straight in the image even at the bottom of the squat.
+                    val looksAtTopNow = hipHeightCm >= baseHip - 14.0
+                    if (looksAtTopNow) {
+                        val runStart = topRunStartMs ?: frame.timestampMs.also { topRunStartMs = it }
+                        topRunFrames += 1
+                        if (topRunFrames >= thresholds.segTopReversalMinTopFrames.roundToInt() &&
+                            (frame.timestampMs - runStart) >= (thresholds.segTopReversalMinTopSec * 1000.0).roundToLong()
+                        ) {
+                            seenStandingAtTop = true
+                        }
+                    } else {
+                        topRunStartMs = null
+                        topRunFrames = 0
+                    }
+
                     val concentricRiseCm = peakConcentricHipHeightCm - minHipHeightDuringRepCm
                     val returnedNearTop = hipHeightCm >= baseHip - 10.5 ||
                         (hipAng >= 158.0 && kneeAng >= 158.0 && concentricRiseCm >= 18.0)
-                    val settledAtTop = abs(hipVelCmPerS) <= 5.5 || abs(smoothedHipVelYCmPerS) <= 5.5
+                    // "Settled" needs a trustworthy speed: right after losing and finding the lifter the reading looks
+                    // like standing still, which used to end reps part-way up.
+                    val settledAtTop = hipSpeedKnown && (abs(hipVelCmPerS) <= 5.5 || abs(smoothedHipVelYCmPerS) <= 5.5)
                     val reachedTopDuringConcentric = maxConcentricHipAngleDeg >= 152.0 &&
                         maxConcentricKneeAngleDeg >= 152.0 &&
                         concentricRiseCm >= 18.0 &&
                         (peakConcentricHipHeightCm >= baseHip - 14.0 || (maxConcentricHipAngleDeg >= 160.0 && maxConcentricKneeAngleDeg >= 160.0))
                     val continuousTopReversal = reachedTopDuringConcentric &&
+                        seenStandingAtTop &&
                         hipVelCmPerS < -4.0 && (peakConcentricHipHeightCm - hipHeightCm) >= 5.0
                     val failedMidAscent = concentricRiseCm >= max(12.0, 0.35 * descendedCm) &&
                         !reachedTopDuringConcentric &&
                         peakConcentricHipHeightCm < baseHip - 10.0 &&
-                        (peakConcentricHipHeightCm - hipHeightCm) >= 5.5 &&
+                        // A real failed rep drops back a good part of the way it had risen; a small dip at the
+                        // sticking point (or tracking jitter) is not a failure.
+                        (peakConcentricHipHeightCm - hipHeightCm) >=
+                        max(5.5, thresholds.segFailedRepMinDropFraction * concentricRiseCm) &&
                         smoothedHipVelYCmPerS < -6.0
 
                     if (returnedNearTop && hipAng >= 145.0 && kneeAng >= 145.0 && settledAtTop &&
@@ -1226,7 +1267,11 @@ class LiftStateMachine(
     private fun checkAutoSetEndOnWalkOff(frame: PoseFrame) {
         if (completedReps.none { it.counted }) return
         val lastEnd = lastRepEndTimestampMs ?: return
-        val idleSec = (frame.timestampMs - lastEnd) / 1000.0
+        // While a rep is in progress the idle clock starts when the lifter was last tracked, not at the previous
+        // rep's end: a rep can take longer than the idle limit, and losing sight of the lifter part-way through a
+        // rep must not end the set (SEG-4).
+        val idleStartMs = if (currentState == SetState.REP) max(lastEnd, lastTrackedTimestampMs ?: lastEnd) else lastEnd
+        val idleSec = (frame.timestampMs - idleStartMs) / 1000.0
         val minDropoutFrames = if (liftType == LiftType.BACK_SQUAT) 120 else 30
         val minIdleSec = if (liftType == LiftType.BACK_SQUAT) 4.5 else 2.0
         val betweenRepWalkOff = (currentState == SetState.PAUSE || currentState == SetState.SETUP) &&

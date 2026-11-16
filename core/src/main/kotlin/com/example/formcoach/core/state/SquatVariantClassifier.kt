@@ -50,8 +50,11 @@ object SquatVariantClassifier {
         val validFrames = frames.filter { it.numPosesDetected > 0 }
         val viewAngle = dominantViewAngle(validFrames, thresholds)
 
-        // 2. SSB vs Straight Barbell detection from sagittal forward hand-grip offset + tucked elbows
-        val forwardHandOffsetsCm = if (viewAngle != CameraViewAngle.FRONT_REAR) {
+        // 2. SSB vs Straight Barbell detection from sagittal forward hand-grip offset + tucked elbows.
+        // Only a side view shows how far the hands sit in front of the shoulders. From an angled, front or rear
+        // camera the sideways width of the grip dominates the same measurement (about 25 cm either way on a
+        // straight bar), so nothing is inferred there: SSB then comes only from the lifter's pick or the AI review.
+        val forwardHandOffsetsCm = if (viewAngle == CameraViewAngle.SIDE) {
             validFrames.mapNotNull { f ->
                 val sh = Geometry.effectiveJoint2D(
                     f,
@@ -210,6 +213,19 @@ object SquatVariantClassifier {
      */
     fun lowBarOnlyWhenPicked(variant: LiftVariant, userSelected: Boolean): LiftVariant =
         if (variant == LiftVariant.LOW_BAR && !userSelected) LiftVariant.HIGH_BAR else variant
+
+    /**
+     * Starting point when a saved set is checked again. A stored variation the lifter did not pick is only an
+     * earlier guess, so the parts the camera cannot confirm by itself are dropped before re-checking: Low Bar
+     * always, and the safety bar (SSB) because only a side view or the AI video review can confirm it. A box is
+     * kept; it is confirmed again from the pause at the bottom.
+     */
+    fun fallbackForRecheck(variant: LiftVariant, userSelected: Boolean): LiftVariant = when {
+        userSelected -> variant
+        variant == LiftVariant.LOW_BAR || variant == LiftVariant.SSB -> LiftVariant.HIGH_BAR
+        variant == LiftVariant.BOX_SSB -> LiftVariant.BOX_BARBELL
+        else -> variant
+    }
 
     fun dominantViewAngle(
         frames: List<PoseFrame>,

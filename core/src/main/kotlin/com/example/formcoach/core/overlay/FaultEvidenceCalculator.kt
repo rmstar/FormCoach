@@ -1390,11 +1390,13 @@ object FaultEvidenceCalculator {
                 ),
                 EvidenceLine(lh.toNorm(), rh.toNorm(), EvidenceRole.MEASURED_RED, dashed = false)
             ),
+            // Red = what you did: from the stance centre line to where the hips went, so the arrow points the same
+            // way as the "shifted left/right" label.
             arrows = listOf(
                 EvidenceArrow(
-                    start = NormPoint(pelvisMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)),
-                    end = NormPoint(stanceMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)),
-                    role = EvidenceRole.TARGET_GREEN
+                    start = NormPoint(stanceMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)),
+                    end = NormPoint(pelvisMidX.coerceIn(0.05, 0.95), pelvisMidY.coerceIn(0.05, 0.95)),
+                    role = EvidenceRole.MEASURED_RED
                 )
             ),
             markers = listOf(

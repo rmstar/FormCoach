@@ -1482,7 +1482,11 @@ class FormCoachController(
 
         /** Bump whenever repair logic changes so every saved live set is re-processed exactly once with the new logic. */
         /** v2: re-run form checks once so stored faults get exact moments and the PRD DL-7 window (no AI calls). */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 2
+        /**
+         * v3: re-segment once with glitch-frame rejection, the stricter failed-squat-rep rule and the side-view-only
+         * safety-bar check, so squat sets filmed through a rack get the right rep count and variation (no AI calls).
+         */
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 3
 
         fun defaultFixtureSpecForLift(liftType: LiftType): SyntheticSetSpec = when (liftType) {
             LiftType.DEADLIFT -> SyntheticSetSpec(

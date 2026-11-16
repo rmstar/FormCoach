@@ -871,7 +871,7 @@ class OfflinePosePass(
                 completedReps = segmentedReps,
                 nearSide = localized.nearSide,
                 scalePxPerCm = localized.scalePxPerCm,
-                fallbackVariant = SquatVariantClassifier.lowBarOnlyWhenPicked(variant, setEntity.variantUserSelected),
+                fallbackVariant = SquatVariantClassifier.fallbackForRecheck(variant, setEntity.variantUserSelected),
                 thresholds = thresholds
             )
         } else null
@@ -1368,7 +1368,7 @@ class OfflinePosePass(
         }
 
         val userPickedVariant = setEntity.variantUserSelected
-        val repairFallbackVariant = SquatVariantClassifier.lowBarOnlyWhenPicked(variant, userPickedVariant)
+        val repairFallbackVariant = SquatVariantClassifier.fallbackForRecheck(variant, userPickedVariant)
         val repairSquatCls = if (liftType == LiftType.BACK_SQUAT) {
             SquatVariantClassifier.classify(
                 frames = localized.smoothedFrames,

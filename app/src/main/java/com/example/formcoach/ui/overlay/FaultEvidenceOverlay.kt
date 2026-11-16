@@ -1202,6 +1202,13 @@ private fun DrawScope.drawJointRing(center: Offset, fill: Color, radiusPx: Float
     drawCircle(color = fill, radius = radiusPx, center = center)
 }
 
+/**
+ * Hip-shift drawing (SQ-11): the arrow starts on the stance centre line, level with the pelvis, and ends at the
+ * pelvis centre, i.e. it points in the direction the hips shifted.
+ */
+internal fun hipShiftArrowEndpoints(pelvisCenter: Offset, stanceCenterX: Float): Pair<Offset, Offset> =
+    Offset(stanceCenterX, pelvisCenter.y) to pelvisCenter
+
 private fun DrawScope.drawFaultTelestratorGraphics(
     crop: AlignedCropWindow,
     frame: PoseFrame,
@@ -1612,12 +1619,14 @@ private fun DrawScope.drawFaultTelestratorGraphics(
                 dashed = true
             )
             drawOutlinedSegment(start = lHip, end = rHip, color = coral, strokePx = 6f)
-            val targetCenter = Offset(stanceCenterX, pelvisCenter.y)
+            val (shiftStart, shiftEnd) = hipShiftArrowEndpoints(pelvisCenter, stanceCenterX)
             if (abs(pelvisCenter.x - stanceCenterX) > 7f) {
-                drawArrowWithHead(start = pelvisCenter, end = targetCenter, color = green, strokePx = 5.5f)
+                // Red = what you did: the arrow runs from the centre line to where the hips went, so it points
+                // the same way the words say the hips shifted (it used to point back toward the centre).
+                drawArrowWithHead(start = shiftStart, end = shiftEnd, color = coral, strokePx = 5.5f)
             }
-            drawJointRing(pelvisCenter, coral, 7.2f)
-            drawJointRing(targetCenter, green, 6f)
+            drawJointRing(shiftEnd, coral, 7.2f)
+            drawJointRing(shiftStart, green, 6f)
         }
 
         "SQ-12" -> {

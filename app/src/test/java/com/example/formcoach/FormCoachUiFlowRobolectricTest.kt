@@ -765,6 +765,11 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("review_vbt_summary_card").assertIsDisplayed()
         composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("vbt_rep_row_1"))
         composeRule.onNodeWithTag("vbt_rep_row_1").assertIsDisplayed()
+        // The per-rep table says what its columns mean (each row is one rep; the set average is above it)
+        composeRule.onNodeWithTag("vbt_rep_table_explainer").assertExists()
+        composeRule.onNodeWithText("Each row is one rep", substring = true).assertExists()
+        composeRule.onNodeWithText("Speed m/s").assertExists()
+        composeRule.onNodeWithText("vs best").assertExists()
 
         // 5. History -> verify Set Log shows per-set Avg / 1st -> Last / % slowdown, then switch to Trends & VBT
         composeRule.onNodeWithTag("nav_history").performClick()

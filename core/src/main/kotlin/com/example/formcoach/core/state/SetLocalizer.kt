@@ -6,6 +6,7 @@ import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.NearSideSelector
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.PoseGlitchFilter
 import com.example.formcoach.core.pose.PoseFrameSmoother
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import kotlinx.serialization.Serializable
@@ -80,8 +81,12 @@ object SetLocalizer {
 
         val sanitizedRawFrames = sanitizeMonotonicRecordingFrames(rawFrames)
 
+        // Frames where the tracker briefly put the skeleton somewhere else are treated as "no pose" (POSE-13),
+        // so a single misplaced frame can never look like a lockout or a failed rep.
+        val trackedRawFrames = PoseGlitchFilter.dropGlitchFrames(sanitizedRawFrames, thresholds)
+
         val smoother = PoseFrameSmoother(thresholds)
-        val smoothedFrames = sanitizedRawFrames.map { smoother.smooth(it) }
+        val smoothedFrames = trackedRawFrames.map { smoother.smooth(it) }
 
         val validFrames = smoothedFrames.filter { it.numPosesDetected >= 1 }
         val nearSide = NearSideSelector.selectNearSide(

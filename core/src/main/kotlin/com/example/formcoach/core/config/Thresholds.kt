@@ -243,7 +243,33 @@ data class SegmentationRefinementThresholds(
     /** Count-only: reps separated by a longer rest than this are not part of the same set. */
     val segCountOnlyMaxRestSec: Double = 5.0,
     /** Count-only: the torso must be within this angle of horizontal for the lifter to count as lying on the bench. */
-    val segCountOnlyMaxLyingBackAngleDeg: Double = 52.0
+    val segCountOnlyMaxLyingBackAngleDeg: Double = 52.0,
+    /**
+     * Glitch frames (POSE-13): a recorded frame is dropped when the middle of the shoulders or hips sits further
+     * than this many torso lengths from the median of the frames around it (the tracker briefly lost the lifter).
+     */
+    val segGlitchMaxDeviationToTorso: Double = 0.20,
+    /** Glitch frames: how many tracked frames on each side are compared. */
+    val segGlitchNeighborFrames: Double = 3.0,
+    /** Glitch frames: neighbours further away in time than this are not compared. */
+    val segGlitchWindowSec: Double = 0.25,
+    /**
+     * SEG-7 failed squat rep: the hips must drop back by at least this fraction of the height they had risen
+     * out of the bottom. A small dip at the sticking point (or tracking jitter) is not a failed rep.
+     */
+    val segFailedRepMinDropFraction: Double = 0.50,
+    /**
+     * Squat touch-and-go: before a new descent may end the rep, the lifter must have been seen standing at the top
+     * for at least this long. One or two stray frames that look like the top are not a lockout.
+     */
+    val segTopReversalMinTopSec: Double = 0.15,
+    /** Squat touch-and-go: and in at least this many frames in a row. */
+    val segTopReversalMinTopFrames: Double = 3.0,
+    /**
+     * Squat lockout: after the lifter was lost and found again, a "standing still" reading is only trusted once
+     * they have been tracked for this long (the first speeds after a gap read too low).
+     */
+    val segSpeedSettleAfterLossSec: Double = 0.20
 )
 
 @Serializable
@@ -568,6 +594,13 @@ data class ThresholdConfig(
         "segCountOnlyMaxRepSec" to segCountOnlyMaxRepSec,
         "segCountOnlyMaxRestSec" to segCountOnlyMaxRestSec,
         "segCountOnlyMaxLyingBackAngleDeg" to segCountOnlyMaxLyingBackAngleDeg,
+        "segGlitchMaxDeviationToTorso" to segGlitchMaxDeviationToTorso,
+        "segGlitchNeighborFrames" to segGlitchNeighborFrames,
+        "segGlitchWindowSec" to segGlitchWindowSec,
+        "segFailedRepMinDropFraction" to segFailedRepMinDropFraction,
+        "segTopReversalMinTopSec" to segTopReversalMinTopSec,
+        "segTopReversalMinTopFrames" to segTopReversalMinTopFrames,
+        "segSpeedSettleAfterLossSec" to segSpeedSettleAfterLossSec,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -615,6 +648,13 @@ data class ThresholdConfig(
     val segCountOnlyMaxRepSec: Double get() = segRefinement.segCountOnlyMaxRepSec
     val segCountOnlyMaxRestSec: Double get() = segRefinement.segCountOnlyMaxRestSec
     val segCountOnlyMaxLyingBackAngleDeg: Double get() = segRefinement.segCountOnlyMaxLyingBackAngleDeg
+    val segGlitchMaxDeviationToTorso: Double get() = segRefinement.segGlitchMaxDeviationToTorso
+    val segGlitchNeighborFrames: Double get() = segRefinement.segGlitchNeighborFrames
+    val segGlitchWindowSec: Double get() = segRefinement.segGlitchWindowSec
+    val segFailedRepMinDropFraction: Double get() = segRefinement.segFailedRepMinDropFraction
+    val segTopReversalMinTopSec: Double get() = segRefinement.segTopReversalMinTopSec
+    val segTopReversalMinTopFrames: Double get() = segRefinement.segTopReversalMinTopFrames
+    val segSpeedSettleAfterLossSec: Double get() = segRefinement.segSpeedSettleAfterLossSec
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -780,6 +820,13 @@ data class ThresholdConfig(
                     segCountOnlyMaxRepSec = map["segCountOnlyMaxRepSec"] ?: d.segRefinement.segCountOnlyMaxRepSec,
                     segCountOnlyMaxRestSec = map["segCountOnlyMaxRestSec"] ?: d.segRefinement.segCountOnlyMaxRestSec,
                     segCountOnlyMaxLyingBackAngleDeg = map["segCountOnlyMaxLyingBackAngleDeg"] ?: d.segRefinement.segCountOnlyMaxLyingBackAngleDeg,
+                    segGlitchMaxDeviationToTorso = map["segGlitchMaxDeviationToTorso"] ?: d.segRefinement.segGlitchMaxDeviationToTorso,
+                    segGlitchNeighborFrames = map["segGlitchNeighborFrames"] ?: d.segRefinement.segGlitchNeighborFrames,
+                    segGlitchWindowSec = map["segGlitchWindowSec"] ?: d.segRefinement.segGlitchWindowSec,
+                    segFailedRepMinDropFraction = map["segFailedRepMinDropFraction"] ?: d.segRefinement.segFailedRepMinDropFraction,
+                    segTopReversalMinTopSec = map["segTopReversalMinTopSec"] ?: d.segRefinement.segTopReversalMinTopSec,
+                    segTopReversalMinTopFrames = map["segTopReversalMinTopFrames"] ?: d.segRefinement.segTopReversalMinTopFrames,
+                    segSpeedSettleAfterLossSec = map["segSpeedSettleAfterLossSec"] ?: d.segRefinement.segSpeedSettleAfterLossSec,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

@@ -1,0 +1,117 @@
+package com.example.formcoach.core.pose
+
+import com.example.formcoach.core.config.ThresholdConfig
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * POSE-13 / SEG-2: drops single frames where the pose tracker momentarily lost the lifter and
+ * placed the skeleton somewhere else (typical when a rack post or plates hide part of the body).
+ *
+ * A frame is a glitch when the middle of the shoulders or the middle of the hips sits further than
+ * [ThresholdConfig.segGlitchMaxDeviationToTorso] torso lengths from the frames before it, from the
+ * frames after it, and from both together (medians of up to [ThresholdConfig.segGlitchNeighborFrames]
+ * frames on each side, within [ThresholdConfig.segGlitchWindowSec]). Real movement, however fast,
+ * agrees with where the lifter was just before or just after; a misplaced skeleton agrees with neither.
+ *
+ * Glitch frames are returned as "no pose" frames (same index and timestamp), so nothing downstream
+ * measures speed, lockout or form from them. Needs the following frames, so it runs on recorded
+ * streams, not on the live preview.
+ */
+object PoseGlitchFilter {
+
+    private class TorsoSample(
+        val timestampMs: Long,
+        val shoulderX: Double,
+        val shoulderY: Double,
+        val hipX: Double,
+        val hipY: Double
+    ) {
+        val torsoLengthPx: Double get() = hypot(shoulderX - hipX, shoulderY - hipY)
+    }
+
+    fun dropGlitchFrames(
+        frames: List<PoseFrame>,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): List<PoseFrame> {
+        val glitchIndices = glitchFrameIndices(frames, thresholds)
+        if (glitchIndices.isEmpty()) return frames
+        return frames.mapIndexed { i, frame -> if (i in glitchIndices) frame.asNoPose() else frame }
+    }
+
+    fun glitchFrameIndices(
+        frames: List<PoseFrame>,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Set<Int> {
+        val samples = frames.map { torsoSampleOf(it, thresholds) }
+        val tracked = samples.indices.filter { samples[it] != null }
+        val neighborsEachSide = thresholds.segGlitchNeighborFrames.roundToInt().coerceAtLeast(1)
+        if (tracked.size <= neighborsEachSide) return emptySet()
+        val typicalTorsoPx = median(tracked.map { samples[it]!!.torsoLengthPx })
+        if (typicalTorsoPx <= 0.0) return emptySet()
+        val maxDeviationPx = thresholds.segGlitchMaxDeviationToTorso * typicalTorsoPx
+        val windowMs = (thresholds.segGlitchWindowSec * 1000.0).toLong()
+
+        val glitches = mutableSetOf<Int>()
+        for ((k, index) in tracked.withIndex()) {
+            val sample = samples[index]!!
+            fun near(indices: List<Int>) = indices.map { samples[it]!! }
+                .filter { abs(it.timestampMs - sample.timestampMs) <= windowMs }
+            val before = near(tracked.subList(maxOf(0, k - neighborsEachSide), k))
+            val after = near(tracked.subList(k + 1, minOf(tracked.size, k + 1 + neighborsEachSide)))
+            // Needs frames on both sides to say where the lifter really was.
+            if (before.isEmpty() || after.isEmpty()) continue
+            val around = before + after
+            val misplaced = COORDINATES.any { coordinate ->
+                val value = coordinate(sample)
+                // Away from the frames around it, and from the frames before it, and from the frames after it.
+                // A position the lifter moved to and stayed at agrees with the frames after it, so it is kept.
+                abs(value - median(around.map(coordinate))) > maxDeviationPx &&
+                    abs(value - median(before.map(coordinate))) > maxDeviationPx &&
+                    abs(value - median(after.map(coordinate))) > maxDeviationPx
+            }
+            if (misplaced) glitches += index
+        }
+        return glitches
+    }
+
+    private val COORDINATES: List<(TorsoSample) -> Double> = listOf(
+        { it.shoulderX },
+        { it.shoulderY },
+        { it.hipX },
+        { it.hipY }
+    )
+
+    private fun torsoSampleOf(frame: PoseFrame, thresholds: ThresholdConfig): TorsoSample? {
+        if (frame.numPosesDetected < 1) return null
+        val joints = listOf(
+            LandmarkIndex.LEFT_SHOULDER,
+            LandmarkIndex.RIGHT_SHOULDER,
+            LandmarkIndex.LEFT_HIP,
+            LandmarkIndex.RIGHT_HIP
+        ).map { frame.imageLandmark(it) }
+        if (joints.any { it.visibility < thresholds.minLandmarkVisibility }) return null
+        val (leftShoulder, rightShoulder, leftHip, rightHip) = joints
+        return TorsoSample(
+            timestampMs = frame.timestampMs,
+            shoulderX = (leftShoulder.x + rightShoulder.x) * 0.5 * frame.frameWidthPx,
+            shoulderY = (leftShoulder.y + rightShoulder.y) * 0.5 * frame.frameHeightPx,
+            hipX = (leftHip.x + rightHip.x) * 0.5 * frame.frameWidthPx,
+            hipY = (leftHip.y + rightHip.y) * 0.5 * frame.frameHeightPx
+        )
+    }
+
+    private fun PoseFrame.asNoPose(): PoseFrame = copy(
+        imageLandmarks = imageLandmarks.map { it.copy(visibility = 0.0) },
+        worldLandmarks = worldLandmarks.map { it.copy(visibility = 0.0) },
+        numPosesDetected = 0
+    )
+
+    private fun median(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+    }
+}

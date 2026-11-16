@@ -1,0 +1,280 @@
+package com.example.formcoach.core
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.dev.SyntheticLiftGenerator
+import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.overlay.EvidenceRole
+import com.example.formcoach.core.overlay.FaultEvidenceCalculator
+import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.LandmarkIndex
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.PoseGlitchFilter
+import com.example.formcoach.core.state.SetLocalizer
+import com.example.formcoach.core.state.SetState
+import com.example.formcoach.core.state.SquatVariantClassifier
+import com.example.formcoach.core.trends.VbtPlainLanguage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+/**
+ * Squats filmed through a rack (owner feedback 2026-11-16): the tracker loses the lifter or puts the
+ * skeleton somewhere else for a frame or two at the bottom of a rep. That must not split a rep, end
+ * it part-way up, call it failed, end the set, or relabel the bar (POSE-13, SEG-2, SEG-4, SEG-7).
+ */
+class SquatTrackingRobustnessTest {
+
+    private val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 5, concentricSec = 1.8, interRepPauseSec = 2.0)
+    private val clean: List<PoseFrame> = SyntheticLiftGenerator.generateRawFrames(spec)
+    private val hipY: List<Double> = clean.map { it.imageLandmark(LandmarkIndex.LEFT_HIP).y }
+    private val standingY = hipY.min()
+    private val bottomY = hipY.max()
+
+    /** Frame index, in each rep, where the hips have risen [fraction] of the way out of the bottom. */
+    private fun ascentIndices(fraction: Double): List<Int> {
+        val level = bottomY - fraction * (bottomY - standingY)
+        return (1 until clean.size).filter { hipY[it - 1] > level && hipY[it] <= level }
+    }
+
+    private fun PoseFrame.lost(): PoseFrame = copy(
+        numPosesDetected = 0,
+        imageLandmarks = imageLandmarks.map { it.copy(visibility = 0.0) },
+        worldLandmarks = worldLandmarks.map { it.copy(visibility = 0.0) }
+    )
+
+    /** The tracker puts the whole skeleton higher up for this frame (as if the lifter were already standing). */
+    private fun PoseFrame.misplacedUp(): PoseFrame =
+        copy(imageLandmarks = imageLandmarks.map { it.copy(y = it.y - 0.70 * (bottomY - standingY)) })
+
+    private val lost: (PoseFrame) -> PoseFrame = { it.lost() }
+    private val misplaced: (PoseFrame) -> PoseFrame = { it.misplacedUp() }
+
+    private fun withTrackingTrouble(at: List<Int>, pattern: List<(PoseFrame) -> PoseFrame>): List<PoseFrame> {
+        val out = clean.toMutableList()
+        for (start in at) pattern.forEachIndexed { k, change -> out[start + k] = change(clean[start + k]) }
+        return out
+    }
+
+    private fun segment(frames: List<PoseFrame>, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS) =
+        SetLocalizer.localizeAndSegment(frames, LiftType.BACK_SQUAT, spec.anthropometry.heightCm, thresholds = thresholds)
+            .stateMachineSnapshot
+
+    private val cleanReps = segment(clean).completedReps
+
+    @Test
+    fun `glitch filter drops only frames where the skeleton was briefly somewhere else`() {
+        // Clean lifts of every kind: nothing is dropped.
+        for (lift in LiftType.entries) {
+            val frames = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = lift, repCount = 2))
+            assertTrue("$lift", PoseGlitchFilter.glitchFrameIndices(frames).isEmpty())
+            assertTrue(PoseGlitchFilter.dropGlitchFrames(frames) === frames)
+        }
+
+        // One misplaced frame per rep, and two in a row: exactly those frames are dropped.
+        val single = ascentIndices(0.25)
+        assertEquals(5, single.size)
+        val oneFrame = withTrackingTrouble(single, listOf(misplaced))
+        assertEquals(single.toSet(), PoseGlitchFilter.glitchFrameIndices(oneFrame))
+        val twoFrames = withTrackingTrouble(single, listOf(misplaced, misplaced))
+        assertEquals(single.flatMap { listOf(it, it + 1) }.toSet(), PoseGlitchFilter.glitchFrameIndices(twoFrames))
+
+        val cleaned = PoseGlitchFilter.dropGlitchFrames(oneFrame)
+        assertEquals(oneFrame.size, cleaned.size)
+        cleaned.forEachIndexed { i, f ->
+            assertEquals(oneFrame[i].timestampMs, f.timestampMs)
+            if (i in single) {
+                assertEquals(0, f.numPosesDetected)
+                assertTrue(f.imageLandmarks.all { it.visibility == 0.0 })
+            } else {
+                assertTrue(f === oneFrame[i])
+            }
+        }
+
+        // A position the lifter moves to and stays at is real movement, however sudden: kept.
+        val stepAt = single.first()
+        val movedAndStayed = clean.mapIndexed { i, f -> if (i >= stepAt) f.misplacedUp() else f }
+        assertTrue(PoseGlitchFilter.glitchFrameIndices(movedAndStayed).isEmpty())
+        // With no tracked frames on one side there is nothing to compare against: kept.
+        val isolated = withTrackingTrouble(listOf(stepAt - 3), listOf(lost, lost, lost, misplaced))
+            .take(stepAt + 1)
+        assertFalse(stepAt in PoseGlitchFilter.glitchFrameIndices(isolated))
+        // The limit is a named, tunable threshold.
+        assertTrue(PoseGlitchFilter.glitchFrameIndices(oneFrame, ThresholdConfig.DEFAULTS.withOverride("segGlitchMaxDeviationToTorso", 50.0)).isEmpty())
+    }
+
+    @Test
+    fun `misplaced or missing frames part-way up a squat do not split the rep or end it early`() {
+        val partWayUp = ascentIndices(0.25)
+        val scenarios: Map<String, List<(PoseFrame) -> PoseFrame>> = mapOf(
+            "one misplaced frame" to listOf(misplaced),
+            "lost, misplaced, lost" to listOf(lost, misplaced, lost),
+            "lost, two misplaced, lost" to listOf(lost, misplaced, misplaced, lost, lost),
+            "lost for three frames" to listOf(lost, lost, lost)
+        )
+        for ((name, pattern) in scenarios) {
+            val snap = segment(withTrackingTrouble(partWayUp, pattern))
+            assertEquals(name, 5, snap.repCount)
+            assertEquals("$name: no extra or failed segments", 5, snap.completedReps.size)
+            snap.completedReps.zip(cleanReps).forEach { (rep, cleanRep) ->
+                // Same lockout moment and speed as the undisturbed set
+                assertEquals(name, cleanRep.phaseTimestamps.lockoutMs, rep.phaseTimestamps.lockoutMs)
+                assertEquals(name, cleanRep.concentricDurationSec, rep.concentricDurationSec, 0.05)
+                assertEquals(name, cleanRep.meanConcentricVelocityMpS, rep.meanConcentricVelocityMpS, 0.03)
+            }
+        }
+
+        // Without the protections the same recording is cut short part-way up (this is the bug being guarded).
+        val unprotected = ThresholdConfig.DEFAULTS
+            .withOverride("segGlitchMaxDeviationToTorso", 50.0)
+            .withOverride("segSpeedSettleAfterLossSec", 0.0)
+            .withOverride("segTopReversalMinTopFrames", 1.0)
+            .withOverride("segTopReversalMinTopSec", 0.0)
+        val broken = segment(withTrackingTrouble(partWayUp, scenarios.getValue("lost, misplaced, lost")), unprotected)
+        assertTrue(broken.completedReps.first().concentricDurationSec < cleanReps.first().concentricDurationSec - 0.3)
+    }
+
+    @Test
+    fun `small dip at the sticking point is not a failed rep but dropping back down is`() {
+        // Hips sag 6 cm for a few frames half-way up, then the lifter finishes the rep.
+        val halfWay = ascentIndices(0.45)
+        val sagPx = 6.0 * spec.scalePxPerCm / spec.frameHeightPx
+        val sag: (PoseFrame) -> PoseFrame = { f -> f.copy(imageLandmarks = f.imageLandmarks.map { it.copy(y = it.y + sagPx) }) }
+        val dipped = segment(withTrackingTrouble(halfWay, List(4) { sag }))
+        assertEquals(5, dipped.repCount)
+        assertEquals(0, dipped.failedRepCount)
+
+        // A rep that goes back down instead of finishing is still a failed rep (SEG-7).
+        val failed = segment(SyntheticLiftGenerator.generateRawFrames(spec.copy(failedRepNumbers = setOf(3))))
+        assertEquals(1, failed.failedRepCount)
+        assertEquals(4, failed.repCount)
+    }
+
+    @Test
+    fun `losing sight of the lifter during a rep does not end the set while they keep lifting`() {
+        // Long rests: the third rep is in progress more than autoEndIdleSec after the second one ended.
+        val slowSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, eccentricSec = 1.5, concentricSec = 3.0, interRepPauseSec = 5.5)
+        val frames = SyntheticLiftGenerator.generateRawFrames(slowSpec)
+        val ys = frames.map { it.imageLandmark(LandmarkIndex.LEFT_HIP).y }
+        val lowest = ys.max()
+        val bottoms = (1 until frames.size - 1).filter { ys[it] >= lowest - 1e-6 && ys[it - 1] < lowest - 1e-6 }
+        assertEquals(3, bottoms.size)
+        val thirdBottom = bottoms[2]
+
+        // Lost for 2.5 s on the way up (well under the idle limit on its own), then seen again near the top.
+        val lostBriefly = frames.mapIndexed { i, f -> if (i in (thirdBottom + 15) until (thirdBottom + 90)) f.lost() else f }
+        val kept = SetLocalizer.localizeAndSegment(lostBriefly, LiftType.BACK_SQUAT, slowSpec.anthropometry.heightCm)
+        assertEquals(3, kept.stateMachineSnapshot.repCount)
+        assertTrue("the set runs to the last rep", kept.setEndRawMs >= frames[thirdBottom + 90].timestampMs)
+
+        // Lost for longer than the idle limit: the set does end.
+        val gone = frames.take(thirdBottom + 15) + List(300) { k ->
+            frames[thirdBottom + 15].lost().copy(frameIndex = thirdBottom + 15 + k, timestampMs = frames[thirdBottom + 15].timestampMs + k * 33L)
+        }
+        val ended = SetLocalizer.localizeAndSegment(gone, LiftType.BACK_SQUAT, slowSpec.anthropometry.heightCm)
+        assertEquals(SetState.SET_END, ended.stateMachineSnapshot.state)
+        assertEquals(2, ended.stateMachineSnapshot.repCount)
+    }
+
+    @Test
+    fun `safety bar is only read from a side view, and an unpicked guess is dropped before re-checking`() {
+        // From an angled camera the sideways width of the grip (about 27 cm either way on a straight bar) lands
+        // in the same measurement as "hands in front of the shoulders".
+        val obliqueSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, cameraViewAngle = CameraViewAngle.FRONT_REAR)
+        val wideGrip = 27.0 * obliqueSpec.scalePxPerCm / obliqueSpec.frameWidthPx
+        fun obliqueFrames(gripSign: Double) = SyntheticLiftGenerator.generateRawFrames(obliqueSpec).map { f ->
+            val midShoulderX = (f.imageLandmark(LandmarkIndex.LEFT_SHOULDER).x + f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER).x) / 2.0
+            f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                when (i) {
+                    LandmarkIndex.LEFT_WRIST.index, LandmarkIndex.RIGHT_WRIST.index -> lm.copy(x = midShoulderX + gripSign * wideGrip, visibility = 0.95)
+                    // Perspective foot stagger of a 45-degree view
+                    LandmarkIndex.RIGHT_ANKLE.index -> lm.copy(y = (lm.y + 0.06).coerceAtMost(0.95))
+                    else -> lm
+                }
+            })
+        }
+        fun classifyOblique(gripSign: Double, fallback: LiftVariant): com.example.formcoach.core.state.SquatClassificationResult {
+            val loc = SetLocalizer.localizeAndSegment(obliqueFrames(gripSign), LiftType.BACK_SQUAT, overrideScalePxPerCm = obliqueSpec.scalePxPerCm)
+            return SquatVariantClassifier.classify(
+                frames = loc.smoothedFrames,
+                completedReps = loc.stateMachineSnapshot.completedReps,
+                nearSide = loc.nearSide,
+                scalePxPerCm = loc.scalePxPerCm,
+                fallbackVariant = fallback
+            )
+        }
+        for (gripSign in listOf(1.0, -1.0)) {
+            val result = classifyOblique(gripSign, LiftVariant.HIGH_BAR)
+            assertEquals(CameraViewAngle.OBLIQUE, result.cameraViewAngle)
+            assertEquals("no hand measurement is taken from this angle", null, result.medianForwardHandOffsetCm)
+            assertFalse(result.isSsbDetected)
+            assertEquals(LiftVariant.HIGH_BAR, result.detectedVariant)
+        }
+        val guessed = classifyOblique(1.0, LiftVariant.HIGH_BAR)
+        // The lifter's own pick (passed in as the fallback) is kept from any angle.
+        assertEquals(LiftVariant.SSB, classifyOblique(1.0, LiftVariant.SSB).detectedVariant)
+
+        // A side view still reads the safety bar from the hands.
+        val sideSsb = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 3))
+        val sideLoc = SetLocalizer.localizeAndSegment(sideSsb, LiftType.BACK_SQUAT)
+        val sideResult = SquatVariantClassifier.classify(sideLoc.smoothedFrames, sideLoc.stateMachineSnapshot.completedReps, sideLoc.nearSide, sideLoc.scalePxPerCm)
+        assertEquals(CameraViewAngle.SIDE, sideResult.cameraViewAngle)
+        assertTrue(sideResult.isSsbDetected)
+
+        // Re-checking a saved set: an unpicked safety-bar or Low Bar label is only an earlier guess.
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.SSB, userSelected = false))
+        assertEquals(LiftVariant.BOX_BARBELL, SquatVariantClassifier.fallbackForRecheck(LiftVariant.BOX_SSB, userSelected = false))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.LOW_BAR, userSelected = false))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.HIGH_BAR, userSelected = false))
+        assertEquals(LiftVariant.SSB, SquatVariantClassifier.fallbackForRecheck(LiftVariant.SSB, userSelected = true))
+        assertEquals(LiftVariant.LOW_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.LOW_BAR, userSelected = true))
+        // The AI review seeing a safety bar still makes it one; seeing a straight bar does not.
+        assertEquals(LiftVariant.BOX_SSB, SquatVariantClassifier.reconcileWithModelVariant(guessed, "BOX_SSB"))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.reconcileWithModelVariant(guessed, "LOW_BAR"))
+    }
+
+    @Test
+    fun `hip-shift drawing points the way the hips went and the rep table explains its columns`() {
+        val frontSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 1,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            injectedFaults = listOf(com.example.formcoach.core.dev.FaultInjection("SQ-11", 6.0))
+        )
+        val frames = SyntheticLiftGenerator.generateRawFrames(frontSpec)
+        val bottomFrame = frames.maxBy { it.imageLandmark(LandmarkIndex.LEFT_HIP).y }
+        val drawing = FaultEvidenceCalculator.compute(
+            faultId = "SQ-11",
+            currentFrame = bottomFrame,
+            nearSide = frontSpec.nearSide,
+            scalePxPerCm = frontSpec.scalePxPerCm,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR
+        )
+        val arrow = drawing.arrows.single()
+        val pelvisX = (bottomFrame.imageLandmark(LandmarkIndex.LEFT_HIP).x + bottomFrame.imageLandmark(LandmarkIndex.RIGHT_HIP).x) / 2.0
+        val stanceX = (bottomFrame.imageLandmark(LandmarkIndex.LEFT_ANKLE).x + bottomFrame.imageLandmark(LandmarkIndex.RIGHT_ANKLE).x) / 2.0
+        assertTrue("the synthetic hips are off-centre", abs(pelvisX - stanceX) > 0.005)
+        // Red = what you did: from the stance centre line to the pelvis, i.e. in the direction of the shift.
+        assertEquals(EvidenceRole.MEASURED_RED, arrow.role)
+        assertEquals(stanceX, arrow.start.x, 1e-6)
+        assertEquals(pelvisX, arrow.end.x, 1e-6)
+
+        assertTrue(VbtPlainLanguage.REP_TABLE_EXPLAINER.contains("Each row is one rep"))
+        assertTrue(VbtPlainLanguage.REP_TABLE_EXPLAINER.contains("in that rep"))
+    }
+
+    @Test
+    fun `new limits are surfaced in Settings`() {
+        listOf(
+            "segGlitchMaxDeviationToTorso", "segGlitchNeighborFrames", "segGlitchWindowSec",
+            "segFailedRepMinDropFraction", "segTopReversalMinTopSec", "segTopReversalMinTopFrames", "segSpeedSettleAfterLossSec"
+        ).forEach { key ->
+            val descriptor = ThresholdConfig.DESCRIPTORS.firstOrNull { it.key == key }
+            assertTrue("$key is surfaced in Settings", descriptor != null && descriptor.section == "Segmentation")
+            assertEquals(ThresholdConfig.DEFAULTS.toMap().getValue(key) * 2.0, ThresholdConfig.DEFAULTS.withOverride(key, ThresholdConfig.DEFAULTS.toMap().getValue(key) * 2.0).toMap().getValue(key), 1e-9)
+        }
+    }
+}
