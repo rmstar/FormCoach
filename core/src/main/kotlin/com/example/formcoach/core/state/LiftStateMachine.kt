@@ -13,6 +13,7 @@ import com.example.formcoach.core.pose.SideLandmarkIndices
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 @Serializable
@@ -245,7 +246,37 @@ class LiftStateMachine(
                 dynamicBaselineRomCm = savedBaseline ?: dynamicBaselineRomCm
             }
         }
+        rejectTrailingRackOut()
         finalizeTrailingPause(endFrame.timestampMs)
+    }
+
+    /**
+     * SEG-2 / SEG-4: after the last press the lifter walks the bar back into the rack. That short, quick
+     * up-and-down can look like one more press. When the final counted press is clearly shorter than the
+     * set's earlier reps AND its lowering is far quicker than theirs, it is the rack-out, not a rep, and is
+     * dropped. A genuine slow last rep keeps its full travel and a controlled lowering, so it is never removed.
+     */
+    private fun rejectTrailingRackOut() {
+        if (liftType != LiftType.OVERHEAD_PRESS) return
+        val last = completedReps.lastOrNull() ?: return
+        if (!last.counted || last.isFailedRep) return
+        val prior = completedReps.dropLast(1).filter { it.counted && !it.isFailedRep }
+        if (prior.size < thresholds.segRackOutMinPriorReps.roundToInt().coerceAtLeast(1)) return
+        val medianRom = median(prior.map { it.romCm })
+        val medianEcc = median(prior.map { it.eccentricDurationSec })
+        if (medianRom <= 0.0 || medianEcc <= 0.0) return
+        val shortTravel = last.romCm < medianRom * thresholds.segRackOutMaxRomFraction
+        val quickLowering = last.eccentricDurationSec < medianEcc * thresholds.segRackOutMaxEccentricFraction
+        if (!(shortTravel && quickLowering)) return
+        completedReps.removeAt(completedReps.lastIndex)
+        lastRepEndTimestampMs = completedReps.lastOrNull()?.phaseTimestamps?.repEndMs
+    }
+
+    private fun median(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
     }
 
     fun processFrame(frame: PoseFrame): StateMachineSnapshot {

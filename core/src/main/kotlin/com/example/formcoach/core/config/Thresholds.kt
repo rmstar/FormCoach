@@ -205,6 +205,20 @@ data class ReviewOverlayThresholds(
 )
 
 @Serializable
+data class SegmentationRefinementThresholds(
+    /**
+     * SEG-2/SEG-4 rack-out: a trailing press whose bar travel is below this fraction of the median of the
+     * set's earlier counted reps (and whose lowering is also too fast, below) is the bar going back to the
+     * rack, not a rep.
+     */
+    val segRackOutMaxRomFraction: Double = 0.80,
+    /** SEG-4 rack-out: the trailing movement's lowering lasted less than this fraction of the earlier reps' median. */
+    val segRackOutMaxEccentricFraction: Double = 0.40,
+    /** SEG-4 rack-out: only judged once at least this many counted reps precede the trailing movement. */
+    val segRackOutMinPriorReps: Double = 3.0
+)
+
+@Serializable
 data class VbtEffortThresholds(
     /** Effort advice: below this slowdown (and with fast last rep) the set had more in the tank. */
     val vbtLowFatigueSlowdownPct: Double = 10.0,
@@ -378,6 +392,8 @@ data class ThresholdConfig(
     val vbtEffort: VbtEffortThresholds = VbtEffortThresholds(),
     /** Rule-window and review-overlay settings (nested to stay under the JVM 255-slot constructor limit). */
     val reviewOverlay: ReviewOverlayThresholds = ReviewOverlayThresholds(),
+    /** Post-segmentation refinements such as rack-out rejection (nested to stay under the JVM 255-slot constructor limit). */
+    val segRefinement: SegmentationRefinementThresholds = SegmentationRefinementThresholds(),
     val gem13MaxDeliveryLatencySec: Double = 4.0,
     val gem14MinPauseDurationSec: Double = 3.0,
     val nfr5MinFreeStorageGb: Double = 2.0
@@ -511,6 +527,9 @@ data class ThresholdConfig(
         "ovlIssuePauseSec" to ovlIssuePauseSec,
         "ovlIssueSlowMoSpeed" to ovlIssueSlowMoSpeed,
         "ovlAnnotationMomentWindowSec" to ovlAnnotationMomentWindowSec,
+        "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
+        "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
+        "segRackOutMinPriorReps" to segRackOutMinPriorReps,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -544,6 +563,10 @@ data class ThresholdConfig(
     val ovlIssuePauseSec: Double get() = reviewOverlay.ovlIssuePauseSec
     val ovlIssueSlowMoSpeed: Double get() = reviewOverlay.ovlIssueSlowMoSpeed
     val ovlAnnotationMomentWindowSec: Double get() = reviewOverlay.ovlAnnotationMomentWindowSec
+
+    val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
+    val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
+    val segRackOutMinPriorReps: Double get() = segRefinement.segRackOutMinPriorReps
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -695,6 +718,11 @@ data class ThresholdConfig(
                     ovlIssueSlowMoSpeed = map["ovlIssueSlowMoSpeed"] ?: d.reviewOverlay.ovlIssueSlowMoSpeed,
                     ovlAnnotationMomentWindowSec = map["ovlAnnotationMomentWindowSec"] ?: d.reviewOverlay.ovlAnnotationMomentWindowSec,
                 ),
+                segRefinement = SegmentationRefinementThresholds(
+                    segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,
+                    segRackOutMaxEccentricFraction = map["segRackOutMaxEccentricFraction"] ?: d.segRefinement.segRackOutMaxEccentricFraction,
+                    segRackOutMinPriorReps = map["segRackOutMinPriorReps"] ?: d.segRefinement.segRackOutMinPriorReps,
+                ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,
                     vbtVeryHighFatigueSlowdownPct = map["vbtVeryHighFatigueSlowdownPct"] ?: d.vbtEffort.vbtVeryHighFatigueSlowdownPct,
@@ -732,7 +760,7 @@ data class ThresholdConfig(
                     key.startsWith("frm") -> "Framing"
                     key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
                     key.startsWith("lead") || key.startsWith("snippet") -> "Recording"
-                    key.startsWith("auto") || key.startsWith("manual") || key.startsWith("min") || key.startsWith("hardCap") || key.startsWith("pause") -> "Segmentation"
+                    key.startsWith("auto") || key.startsWith("manual") || key.startsWith("min") || key.startsWith("hardCap") || key.startsWith("pause") || key.startsWith("seg") -> "Segmentation"
                     key.startsWith("dl") -> "Deadlift"
                     key.startsWith("sq") -> "Back Squat"
                     key.startsWith("bp") -> "Bench Press"
