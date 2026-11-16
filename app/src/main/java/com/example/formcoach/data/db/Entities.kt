@@ -86,7 +86,12 @@ data class SetEntity(
     /** Lifter's one-tap "How hard was that set?" rating (RIR-based RPE 5–10), null when not rated. */
     @ColumnInfo(name = "user_rpe") val userRpe: Double? = null,
     /** True when the lifter picked the variation (setup pin or "Change variation"); repairs/AI never relabel it. */
-    @ColumnInfo(name = "variant_user_selected", defaultValue = "0") val variantUserSelected: Boolean = false
+    @ColumnInfo(name = "variant_user_selected", defaultValue = "0") val variantUserSelected: Boolean = false,
+    /**
+     * SEG-2 count-only fallback: reps counted when the camera could not follow the arms through each rep
+     * (0 = not used). These reps have no rows in `reps`, so they never reach bar speed, effort or trends.
+     */
+    @ColumnInfo(name = "count_only_reps", defaultValue = "0") val countOnlyReps: Int = 0
 )
 
 @Entity(

@@ -215,7 +215,35 @@ data class SegmentationRefinementThresholds(
     /** SEG-4 rack-out: the trailing movement's lowering lasted less than this fraction of the earlier reps' median. */
     val segRackOutMaxEccentricFraction: Double = 0.40,
     /** SEG-4 rack-out: only judged once at least this many counted reps precede the trailing movement. */
-    val segRackOutMinPriorReps: Double = 3.0
+    val segRackOutMinPriorReps: Double = 3.0,
+    /**
+     * SEG-2 count-only fallback (bench press): when normal rep detection finds nothing because the arms
+     * could not be followed through the whole rep, reps are counted from the hand's repeated
+     * top -> bottom -> top pattern. No bar speed or form check is derived from these reps.
+     * A count is only reported when at least this many reps are found.
+     */
+    val segCountOnlyMinReps: Double = 3.0,
+    /** Count-only: the lifter's full reach is this percentile of the hand's height above the shoulder while lying. */
+    val segCountOnlyReachPercentile: Double = 0.90,
+    /** Count-only: the hand is "up" when its height above the shoulder is at least this fraction of the full reach. */
+    val segCountOnlyArmsUpFraction: Double = 0.60,
+    /** Count-only: the hand is "down" when its height above the shoulder is at most this fraction of the full reach. */
+    val segCountOnlyArmsDownFraction: Double = 0.35,
+    /** Count-only: a rep is clearly seen when the hand is "down" in at least this many frames (losing sight of the arm is not a rep). */
+    val segCountOnlyMinArmsDownFrames: Double = 2.0,
+    /**
+     * Count-only: a rep seen "down" in fewer frames counts only when its duration is within this fraction
+     * of the clearly seen reps' typical duration; any movement quicker than that is not a rep.
+     */
+    val segCountOnlyRhythmToleranceFraction: Double = 0.30,
+    /** Count-only: shortest believable up -> down -> up time for one rep. */
+    val segCountOnlyMinRepSec: Double = 0.6,
+    /** Count-only: longest up -> down -> up time for one rep. */
+    val segCountOnlyMaxRepSec: Double = 6.0,
+    /** Count-only: reps separated by a longer rest than this are not part of the same set. */
+    val segCountOnlyMaxRestSec: Double = 5.0,
+    /** Count-only: the torso must be within this angle of horizontal for the lifter to count as lying on the bench. */
+    val segCountOnlyMaxLyingBackAngleDeg: Double = 52.0
 )
 
 @Serializable
@@ -530,6 +558,16 @@ data class ThresholdConfig(
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
+        "segCountOnlyMinReps" to segCountOnlyMinReps,
+        "segCountOnlyReachPercentile" to segCountOnlyReachPercentile,
+        "segCountOnlyArmsUpFraction" to segCountOnlyArmsUpFraction,
+        "segCountOnlyArmsDownFraction" to segCountOnlyArmsDownFraction,
+        "segCountOnlyMinArmsDownFrames" to segCountOnlyMinArmsDownFrames,
+        "segCountOnlyRhythmToleranceFraction" to segCountOnlyRhythmToleranceFraction,
+        "segCountOnlyMinRepSec" to segCountOnlyMinRepSec,
+        "segCountOnlyMaxRepSec" to segCountOnlyMaxRepSec,
+        "segCountOnlyMaxRestSec" to segCountOnlyMaxRestSec,
+        "segCountOnlyMaxLyingBackAngleDeg" to segCountOnlyMaxLyingBackAngleDeg,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -567,6 +605,16 @@ data class ThresholdConfig(
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
     val segRackOutMinPriorReps: Double get() = segRefinement.segRackOutMinPriorReps
+    val segCountOnlyMinReps: Double get() = segRefinement.segCountOnlyMinReps
+    val segCountOnlyReachPercentile: Double get() = segRefinement.segCountOnlyReachPercentile
+    val segCountOnlyArmsUpFraction: Double get() = segRefinement.segCountOnlyArmsUpFraction
+    val segCountOnlyArmsDownFraction: Double get() = segRefinement.segCountOnlyArmsDownFraction
+    val segCountOnlyMinArmsDownFrames: Double get() = segRefinement.segCountOnlyMinArmsDownFrames
+    val segCountOnlyRhythmToleranceFraction: Double get() = segRefinement.segCountOnlyRhythmToleranceFraction
+    val segCountOnlyMinRepSec: Double get() = segRefinement.segCountOnlyMinRepSec
+    val segCountOnlyMaxRepSec: Double get() = segRefinement.segCountOnlyMaxRepSec
+    val segCountOnlyMaxRestSec: Double get() = segRefinement.segCountOnlyMaxRestSec
+    val segCountOnlyMaxLyingBackAngleDeg: Double get() = segRefinement.segCountOnlyMaxLyingBackAngleDeg
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -722,6 +770,16 @@ data class ThresholdConfig(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,
                     segRackOutMaxEccentricFraction = map["segRackOutMaxEccentricFraction"] ?: d.segRefinement.segRackOutMaxEccentricFraction,
                     segRackOutMinPriorReps = map["segRackOutMinPriorReps"] ?: d.segRefinement.segRackOutMinPriorReps,
+                    segCountOnlyMinReps = map["segCountOnlyMinReps"] ?: d.segRefinement.segCountOnlyMinReps,
+                    segCountOnlyReachPercentile = map["segCountOnlyReachPercentile"] ?: d.segRefinement.segCountOnlyReachPercentile,
+                    segCountOnlyArmsUpFraction = map["segCountOnlyArmsUpFraction"] ?: d.segRefinement.segCountOnlyArmsUpFraction,
+                    segCountOnlyArmsDownFraction = map["segCountOnlyArmsDownFraction"] ?: d.segRefinement.segCountOnlyArmsDownFraction,
+                    segCountOnlyMinArmsDownFrames = map["segCountOnlyMinArmsDownFrames"] ?: d.segRefinement.segCountOnlyMinArmsDownFrames,
+                    segCountOnlyRhythmToleranceFraction = map["segCountOnlyRhythmToleranceFraction"] ?: d.segRefinement.segCountOnlyRhythmToleranceFraction,
+                    segCountOnlyMinRepSec = map["segCountOnlyMinRepSec"] ?: d.segRefinement.segCountOnlyMinRepSec,
+                    segCountOnlyMaxRepSec = map["segCountOnlyMaxRepSec"] ?: d.segRefinement.segCountOnlyMaxRepSec,
+                    segCountOnlyMaxRestSec = map["segCountOnlyMaxRestSec"] ?: d.segRefinement.segCountOnlyMaxRestSec,
+                    segCountOnlyMaxLyingBackAngleDeg = map["segCountOnlyMaxLyingBackAngleDeg"] ?: d.segRefinement.segCountOnlyMaxLyingBackAngleDeg,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

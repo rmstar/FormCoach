@@ -7,6 +7,7 @@ import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.gemini.CoachReportDto
+import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.gemini.CoachReportIssueDto
 import com.example.formcoach.core.gemini.GeminiContract
 import com.example.formcoach.core.gemini.GeminiDynamicPromptBuilder
@@ -80,7 +81,9 @@ data class DebriefRequest(
     val lifterExperienceLevel: String = "INTERMEDIATE",
     val lifterCoachNotes: String = "",
     val previousDebriefContexts: List<PreviousDebriefContext> = emptyList(),
-    val customPromptAddendum: String? = null
+    val customPromptAddendum: String? = null,
+    /** SEG-2 count-only fallback: reps counted without measurements (0 = not used); only shapes the rules-only fallback text. */
+    val countOnlyRepCount: Int = 0
 )
 
 data class GeminiDebriefResponse(
@@ -178,6 +181,37 @@ interface GeminiClient {
 
 object RulesOnlyReportBuilder {
     /**
+     * SEG-2 count-only fallback: the reps were counted, but nothing about them was measured. The report says
+     * so plainly and tells the lifter how to film the next set; it never praises or criticises form.
+     */
+    fun buildCountOnlyReport(
+        liftType: LiftType,
+        countOnlyRepCount: Int,
+        detectedVariant: String? = null
+    ): CoachReportDto {
+        val guide = FramingEvaluator.cameraSetupGuideFor(liftType)
+        val repWord = if (countOnlyRepCount == 1) "rep" else "reps"
+        return CoachReportDto(
+            summary = ("Counted $countOnlyRepCount ${liftType.displayName.lowercase()} $repWord. Bar speed and form checks " +
+                "weren't possible because the camera lost sight of your arm during the reps.").take(240),
+            overallQuality = OverallQuality.CLEAN,
+            issues = emptyList(),
+            positives = emptyList(),
+            nextSetFocus = ("Next set, film from the side at ${guide.heightRecommendation.replaceFirstChar { it.lowercase() }}, " +
+                "${guide.distanceRecommendation}.").take(200),
+            progressVsPrevious = null,
+            disagreementWithMeasurements = null,
+            cameraFeedback = COUNT_ONLY_CAMERA_FEEDBACK.take(160),
+            safetyFlag = false,
+            safetyReason = null,
+            detectedVariant = detectedVariant
+        )
+    }
+
+    const val COUNT_ONLY_CAMERA_FEEDBACK: String =
+        "The camera lost sight of your arm during the reps. Keep plates and rack posts out of the line between the camera and your shoulder."
+
+    /**
      * GEM-8: Deterministic rules-only fallback report when offline, no API key, or Gemini fails after retry.
      */
     fun buildRulesOnlyFallbackReport(
@@ -185,10 +219,14 @@ object RulesOnlyReportBuilder {
         ruleEvaluation: SetRuleEvaluation,
         segmentedReps: List<SegmentedRep>,
         timeMapping: RecordingTimeMapping,
-        detectedVariant: String? = null
+        detectedVariant: String? = null,
+        countOnlyRepCount: Int = 0
     ): CoachReportDto {
         val countedReps = segmentedReps.filter { it.counted && !it.isFailedRep }
         val repCount = countedReps.size
+        if (repCount == 0 && countOnlyRepCount > 0) {
+            return buildCountOnlyReport(liftType, countOnlyRepCount, detectedVariant)
+        }
         val lastRepNum = countedReps.lastOrNull()?.repNumber ?: 1
         val allFaultsByRep = ruleEvaluation.repEvaluations.flatMap { repEval ->
             repEval.faults.map { repEval.repNumber to it }
@@ -593,7 +631,8 @@ class RealGeminiClient(
                 liftType = request.liftType,
                 ruleEvaluation = request.ruleEvaluation,
                 segmentedReps = request.segmentedReps,
-                timeMapping = request.timeMapping
+                timeMapping = request.timeMapping,
+                countOnlyRepCount = request.countOnlyRepCount
             )
             onSummaryReady(fallback.summary)
             val validated = GeminiContract.validateAndParseReport(
@@ -751,7 +790,8 @@ class RealGeminiClient(
             liftType = request.liftType,
             ruleEvaluation = request.ruleEvaluation,
             segmentedReps = request.segmentedReps,
-            timeMapping = request.timeMapping
+            timeMapping = request.timeMapping,
+            countOnlyRepCount = request.countOnlyRepCount
         )
         if (summaryEmittedAtMs == null) {
             onSummaryReady(fallback.summary)
@@ -1067,7 +1107,8 @@ class FakeGeminiClient(
             ruleEvaluation = request.ruleEvaluation,
             segmentedReps = request.segmentedReps,
             timeMapping = request.timeMapping,
-            detectedVariant = simulatedDetectedVariant ?: request.kinematicPayload.variant
+            detectedVariant = simulatedDetectedVariant ?: request.kinematicPayload.variant,
+            countOnlyRepCount = request.countOnlyRepCount
         )
 
         return when (behavior) {

@@ -1290,9 +1290,21 @@ class FormCoachController(
                 lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
                 appliedRepairVersion < HISTORY_REPAIR_LOGIC_VERSION &&
                 (hasLegacyArtifact || isLiveRecordedSet)
-            if (needsRepair) {
+            // SEG-2 count-only fallback: a bench set that counted 0 reps is re-checked once, so a clear repeated
+            // pattern in its stored landmarks is counted (on-device only, never an AI call).
+            val countOnlyCheckedKey = "count_only_checked_set_${s.id}"
+            val needsCountOnlyCheck = !isShortAbortedNoVideoClip &&
+                s.lift == LiftType.BENCH_PRESS.name &&
+                reps.none { it.counted } &&
+                s.countOnlyReps == 0 &&
+                lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
+                !repairPrefs.getBoolean(countOnlyCheckedKey, false)
+            if (needsRepair || needsCountOnlyCheck) {
                 runCatching { pass.repairSetSegmentationFromLandmarks(s.id, allowAiReanalysis = false) }
                 repairPrefs.edit().putInt(repairVersionKey, HISTORY_REPAIR_LOGIC_VERSION).apply()
+            }
+            if (needsCountOnlyCheck) {
+                repairPrefs.edit().putBoolean(countOnlyCheckedKey, true).apply()
             }
         }
 

@@ -415,7 +415,8 @@ class OfflinePosePass(
                 poseFpsStatsJson = json.encodeToString(PoseFpsStats.serializer(), poseFpsStats),
                 status = "recorded",
                 createdAt = nowMs,
-                variantUserSelected = request.variantLockedByUser
+                variantUserSelected = request.variantLockedByUser,
+                countOnlyReps = localized.countOnlyReps?.repCount ?: 0
             )
         )
 
@@ -570,7 +571,9 @@ class OfflinePosePass(
         val canCallGeminiNow = request.runGeminiDebrief &&
             !shouldQueue &&
             gateDecision == UploadGateDecision.PROCEED_NOW &&
-            segmentedReps.any { it.counted && !it.isFailedRep }
+            // Count-only sets (owner decision 2026-11-16) also start the AI video review: it is the only
+            // source of form feedback when the pose tracking could not follow the reps.
+            (segmentedReps.any { it.counted && !it.isFailedRep } || (localized.countOnlyReps?.repCount ?: 0) > 0)
 
         var usedGemini = false
         var timeToSummaryMs = 0L
@@ -605,7 +608,8 @@ class OfflinePosePass(
                 lifterExperienceLevel = profile?.experienceLevel ?: "INTERMEDIATE",
                 lifterCoachNotes = profile?.coachNotes.orEmpty(),
                 previousDebriefContexts = previousContexts,
-                customPromptAddendum = request.liveFramingDegradedNote
+                customPromptAddendum = request.liveFramingDegradedNote,
+                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
             )
             val resp = geminiClient.generateDebrief(debriefReq, onStreamingSummary)
             usedGemini = resp.usedGemini
@@ -658,7 +662,8 @@ class OfflinePosePass(
                 ruleEvaluation = ruleEval,
                 segmentedReps = segmentedReps,
                 timeMapping = timeMapping,
-                detectedVariant = effectiveVariant.name
+                detectedVariant = effectiveVariant.name,
+                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
             )
             val fallback = if (!request.liveFramingDegradedNote.isNullOrBlank() && baseFallback.cameraFeedback == null) {
                 baseFallback.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
@@ -1015,7 +1020,8 @@ class OfflinePosePass(
             lifterExperienceLevel = profile?.experienceLevel ?: "INTERMEDIATE",
             lifterCoachNotes = profile?.coachNotes.orEmpty(),
             previousDebriefContexts = prevContexts,
-            customPromptAddendum = customPromptAddendum
+            customPromptAddendum = customPromptAddendum,
+            countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)
@@ -1533,7 +1539,8 @@ class OfflinePosePass(
                 trimmedStartMs = safeTrimStart,
                 trimmedEndMs = safeTrimEnd,
                 status = if (hasRealAiReport) "analyzed" else "rules_only",
-                createdAt = inferredRecordedAt
+                createdAt = inferredRecordedAt,
+                countOnlyReps = localized.countOnlyReps?.repCount ?: 0
             )
         )
 
@@ -1542,7 +1549,8 @@ class OfflinePosePass(
                 liftType = liftType,
                 ruleEvaluation = ruleEval,
                 segmentedReps = segmentedReps,
-                timeMapping = timeMapping
+                timeMapping = timeMapping,
+                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
             )
             val rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
             val validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues
@@ -1583,8 +1591,10 @@ class OfflinePosePass(
             if (allowAiReanalysis && segmentedReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
                 runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP) }
             }
-        } else {
-            // Reconcile existing AI report's measured issues with repaired rep count & rule evaluation
+        } else if (segmentedReps.any { it.counted && !it.isFailedRep }) {
+            // Reconcile existing AI report's measured issues with repaired rep count & rule evaluation.
+            // Skipped when nothing was measured on-device (0 reps or count-only): the AI review saw the video
+            // itself, so its issues must not be stripped just because the pose tracking could not follow the reps.
             val countedLimit = segmentedReps.count { it.counted && !it.isFailedRep }
             val activeMeasuredFaultIds = ruleEval.repEvaluations
                 .flatMap { it.faults }

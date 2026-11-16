@@ -2921,15 +2921,20 @@ fun PostSetReviewScreen(
         runCatching { LiftVariant.valueOf(reviewState.setEntity?.variant ?: "").fullName }
             .getOrDefault("")
     }
+    // SEG-2 count-only fallback: reps were counted but nothing about them was measured
+    val countOnlyReps = if (countedReps.isEmpty()) reviewState.setEntity?.countOnlyReps ?: 0 else 0
+    val hasAiReview = reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only"
     val friendlyStatusLabel = remember(
         reviewState.setEntity?.status,
         reviewState.report?.mode,
         reviewState.isAnalyzing,
-        countedReps.size
+        countedReps.size,
+        countOnlyReps
     ) {
         when {
             reviewState.isAnalyzing -> "Analyzing…"
             reviewState.setEntity?.status == "queued" -> "Waiting for Wi-Fi (AI Queued)"
+            countOnlyReps > 0 -> CountOnlyLabels.statusLabel(hasAiReview)
             countedReps.isEmpty() -> "0 Reps Detected"
             reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only" -> "AI Video + Pose"
             else -> "On-Device Pose Only"
@@ -2996,6 +3001,7 @@ fun PostSetReviewScreen(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = when {
+                    countOnlyReps > 0 && hasAiReview && reviewState.setEntity?.status != "queued" -> Color(0xFF00E676)
                     reviewState.setEntity?.status == "queued" || countedReps.isEmpty() -> Color(0xFFFFB300)
                     reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only" -> Color(0xFF00E676)
                     else -> Color(0xFF38BDF8)
@@ -3107,6 +3113,12 @@ fun PostSetReviewScreen(
                         )
                     }
                 }
+            } else if (countOnlyReps > 0) {
+                CountOnlyRepsCard(
+                    repCount = countOnlyReps,
+                    liftType = reviewLiftType,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
             }
         }
 
@@ -5054,17 +5066,25 @@ fun HistoryScreen(
                     val trimmedSpan = set.trimmedEndMs - set.trimmedStartMs
                     val durationSec = ((if (trimmedSpan > 500L) trimmedSpan else set.videoDurationMs.coerceAtLeast(1000L))) / 1000L
                     val repCount = repCountsBySetId[set.id] ?: 0
-                    val repLabel = "$repCount ${if (repCount == 1) "rep" else "reps"}"
+                    // SEG-2 count-only fallback: reps counted without measurements
+                    val countOnlyReps = if (repCount == 0) set.countOnlyReps else 0
+                    val repLabel = if (countOnlyReps > 0) {
+                        CountOnlyLabels.repLabel(countOnlyReps)
+                    } else {
+                        "$repCount ${if (repCount == 1) "rep" else "reps"}"
+                    }
                     val timestampLabel = formatWorkoutTimestamp(set.createdAt)
                     val summaryPreview = summariesBySetId[set.id]?.let(FaultDisplayNames::sanitizeUserText)
                     val videoFile = set.videoUri?.let(::File)
                     val statusDisplay = when {
                         set.status == "queued" -> "Waiting for Wi-Fi (AI Queued)"
+                        countOnlyReps > 0 -> CountOnlyLabels.statusLabel(hasAiReview = set.status == "analyzed")
                         repCount == 0 -> "0 Reps Detected (No AI Run)"
                         set.status == "analyzed" -> "AI Video + Pose"
                         else -> "On-Device Pose Only"
                     }
                     val statusBadgeColor = when {
+                        countOnlyReps > 0 && set.status == "analyzed" -> Color(0xFF00E676)
                         set.status == "queued" || repCount == 0 -> Color(0xFFFFB300)
                         set.status == "analyzed" -> Color(0xFF00E676)
                         else -> Color(0xFF38BDF8)

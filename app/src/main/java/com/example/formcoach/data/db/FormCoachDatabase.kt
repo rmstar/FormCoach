@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroundTruthRepLabelEntity::class,
         SetEvalRatingEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -117,6 +117,13 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /** v6: rep count recovered without per-rep measurements (count-only fallback); existing sets default to 0. */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sets ADD COLUMN count_only_reps INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: FormCoachDatabase? = null
 
@@ -126,7 +133,7 @@ abstract class FormCoachDatabase : RoomDatabase() {
                     context.applicationContext,
                     FormCoachDatabase::class.java,
                     "formcoach.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

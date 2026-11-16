@@ -30,7 +30,13 @@ data class LocalizedSetResult(
     val requestedTrimEndRawMs: Long,
     val frameClassifications: List<RecordingSegmentClass>,
     val smoothedFrames: List<PoseFrame>,
-    val stateMachineSnapshot: StateMachineSnapshot
+    val stateMachineSnapshot: StateMachineSnapshot,
+    /**
+     * SEG-2 count-only fallback: set only when normal detection counted no reps but a clear repeated
+     * pattern was found. The reps in [stateMachineSnapshot] stay empty, so no speed, range of motion
+     * or form check is ever derived from this count.
+     */
+    val countOnlyReps: CountOnlyRepEstimate? = null
 )
 
 /**
@@ -114,6 +120,13 @@ object SetLocalizer {
         stateMachine.finalizeAtStreamEnd()
         val snap = stateMachine.snapshot()
 
+        val countOnlyReps = if (snap.completedReps.none { it.counted && !it.isFailedRep }) {
+            // Unsmoothed frames: smoothing lags the quick turnaround at the top of touch-and-go reps.
+            CountOnlyRepCounter.estimate(sanitizedRawFrames, liftType, nearSide, thresholds)
+        } else {
+            null
+        }
+
         val firstRecordingMs = smoothedFrames.first().timestampMs
         val lastRecordingMs = max(firstRecordingMs, smoothedFrames.last().timestampMs)
 
@@ -148,7 +161,8 @@ object SetLocalizer {
             requestedTrimEndRawMs = requestedTrimEndRawMs,
             frameClassifications = classifications,
             smoothedFrames = smoothedFrames,
-            stateMachineSnapshot = snap
+            stateMachineSnapshot = snap,
+            countOnlyReps = countOnlyReps
         )
     }
 
