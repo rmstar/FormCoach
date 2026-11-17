@@ -4,8 +4,10 @@ import android.content.Context
 import com.example.formcoach.audio.CueAudioPlayer
 import com.example.formcoach.audio.CueLatencySample
 import com.example.formcoach.audio.FakeCueAudioPlayer
+import com.example.formcoach.audio.FakeQuestionDictation
 import com.example.formcoach.audio.FakeSummarySpeaker
 import com.example.formcoach.audio.FakeVoiceCommandSource
+import com.example.formcoach.audio.QuestionDictation
 import com.example.formcoach.audio.SummarySpeaker
 import com.example.formcoach.audio.VoiceCommandSource
 import com.example.formcoach.core.config.CameraFacing
@@ -17,6 +19,7 @@ import com.example.formcoach.core.config.MediaResolution
 import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.config.UploadPolicy
 import com.example.formcoach.core.dev.Anthropometry
 import com.example.formcoach.core.dev.FaultInjection
 import com.example.formcoach.core.dev.LandmarkStreamFile
@@ -24,16 +27,24 @@ import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.eval.GroundTruthRepLabel
 import com.example.formcoach.core.eval.IssueEvaluationRating
+import com.example.formcoach.core.gemini.CostEstimator
+import com.example.formcoach.core.gemini.FollowUpCard
+import com.example.formcoach.core.gemini.FollowUpContext
+import com.example.formcoach.core.gemini.FollowUpContract
+import com.example.formcoach.core.gemini.FollowUpRepNumbers
+import com.example.formcoach.core.gemini.FollowUpTurn
 import com.example.formcoach.core.live.LiveCompletedSetSummary
 import com.example.formcoach.core.live.PostRepEnrichmentCoordinator
 import com.example.formcoach.core.live.PostRepEnrichmentDecision
 import com.example.formcoach.core.overlay.PhaseNormalizedRepSequence
 import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RepRuleEvaluation
+import com.example.formcoach.core.state.SquatVariantClassifier
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
@@ -47,6 +58,7 @@ import com.example.formcoach.data.db.FaultEntity
 import com.example.formcoach.data.db.FeedbackEntity
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.db.GroundTruthRepLabelEntity
+import com.example.formcoach.data.db.IssueQuestionEntity
 import com.example.formcoach.data.db.LifterProfileEntity
 import com.example.formcoach.data.db.RepEntity
 import com.example.formcoach.data.db.SetEntity
@@ -67,10 +79,14 @@ import com.example.formcoach.dev.StarterFixtures
 import com.example.formcoach.gemini.DebriefMode
 import com.example.formcoach.gemini.DebriefUploadGate
 import com.example.formcoach.gemini.FakeGeminiClient
+import com.example.formcoach.gemini.FollowUpMessages
+import com.example.formcoach.gemini.FollowUpRequest
+import com.example.formcoach.gemini.FollowUpResponse
 import com.example.formcoach.gemini.GeminiClient
 import com.example.formcoach.gemini.GeminiInspectorSnapshot
 import com.example.formcoach.gemini.GeminiInspectorStore
 import com.example.formcoach.gemini.NetworkStatusProvider
+import com.example.formcoach.gemini.NetworkStatusSnapshot
 import com.example.formcoach.gemini.PostRepEnrichmentRequest
 import com.example.formcoach.gemini.RealGeminiClient
 import com.example.formcoach.gemini.UploadGateDecision
@@ -91,7 +107,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -132,6 +152,13 @@ data class SetReviewDetailState(
     val faults: List<FaultEntity> = emptyList()
 )
 
+/** ASK-1: what an Ask AI section under a feedback card is doing right now. */
+data class AskAiCardState(
+    val pending: Boolean = false,
+    /** Plain-English reason the last question got no answer; null when there is nothing to report. */
+    val error: String? = null
+)
+
 class FormCoachController(
     val context: Context,
     val database: FormCoachDatabase,
@@ -142,6 +169,7 @@ class FormCoachController(
     val cueAudioPlayer: CueAudioPlayer = FakeCueAudioPlayer(),
     val thermalMonitor: ThermalMonitor = FakeThermalMonitor(),
     val voiceCommandSource: VoiceCommandSource = FakeVoiceCommandSource(),
+    val questionDictation: QuestionDictation = FakeQuestionDictation(),
     var preferLiveCameraByDefault: Boolean = false,
     private val clock: Clock = SystemClock,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -197,6 +225,23 @@ class FormCoachController(
 
     private val _reviewDetailState = MutableStateFlow(SetReviewDetailState())
     val reviewDetailState: StateFlow<SetReviewDetailState> = _reviewDetailState.asStateFlow()
+
+    /** ASK-6: every follow-up question stored for the set that is open in review, oldest first. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val issueQuestionsState: StateFlow<List<IssueQuestionEntity>> = _reviewDetailState
+        .map { it.setEntity?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { setId ->
+            if (setId == null) flowOf(emptyList()) else database.dao().observeIssueQuestionsForSet(setId)
+        }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** ASK-1: pending / error state per feedback card, keyed by [askAiCardKey]. */
+    private val _askAiCardStates = MutableStateFlow<Map<String, AskAiCardState>>(emptyMap())
+    val askAiCardStates: StateFlow<Map<String, AskAiCardState>> = _askAiCardStates.asStateFlow()
+
+    val networkStatusState: StateFlow<NetworkStatusSnapshot> =
+        networkStatusProvider?.statusFlow ?: MutableStateFlow(NetworkStatusSnapshot()).asStateFlow()
 
     // Bounded LRU cache of parsed PoseFrame streams so History -> Set Review opens instantaneously
     private val landmarkFramesCache: MutableMap<Long, List<PoseFrame>> = Collections.synchronizedMap(
@@ -1146,6 +1191,236 @@ class FormCoachController(
         }
     }
 
+    // ---- ASK-1..8: follow-up questions on feedback cards ----
+
+    private fun hasUsableAiKey(): Boolean =
+        settingsRepository.apiKeyStore.getApiKey().isNotBlank() || geminiClient !is RealGeminiClient
+
+    /**
+     * ASK-1: why Ask AI cannot be used right now, or null when it can. Text questions need a key and a
+     * connection; they are small, so the Wi-Fi-only upload setting does not hold them back.
+     */
+    fun askAiDisabledReason(
+        settings: ModelAndAppSettings = appSettingsState.value,
+        network: NetworkStatusSnapshot = networkStatusState.value
+    ): String? = when {
+        !hasUsableAiKey() -> FollowUpMessages.NO_API_KEY
+        settings.uploadPolicy == UploadPolicy.NEVER -> FollowUpMessages.AI_TURNED_OFF
+        !network.hasInternet -> FollowUpMessages.OFFLINE
+        else -> null
+    }
+
+    private data class FollowUpVideo(val file: File, val durationSec: Double, val shows: String)
+
+    /** The clip "Look at the video again" would send for [issueKey], or the plain reason it cannot. */
+    private fun followUpVideoFor(
+        issueKey: String,
+        state: SetReviewDetailState,
+        settings: ModelAndAppSettings,
+        network: NetworkStatusSnapshot
+    ): Pair<FollowUpVideo?, String?> {
+        // The video is an upload like the AI review's, so it follows the same Wi-Fi rule.
+        if (settings.uploadPolicy == UploadPolicy.WIFI_ONLY && !network.isUnmeteredWifi) {
+            return null to FollowUpMessages.VIDEO_NEEDS_WIFI
+        }
+        val snippet = state.snippets.firstOrNull { snip ->
+            snip.issueFaultId.equals(issueKey, ignoreCase = true) && snip.fileUri?.let { File(it).exists() } == true
+        }
+        if (snippet != null) {
+            val durationSec = (snippet.endTsRawMs - snippet.startTsRawMs).coerceAtLeast(0L) / 1000.0
+            return FollowUpVideo(File(snippet.fileUri!!), durationSec, "only the part of the set this card is about") to null
+        }
+        val set = state.setEntity
+        val setVideo = set?.videoUri?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+            ?: return null to FollowUpMessages.VIDEO_MISSING
+        val durationSec = ((set.trimmedEndMs - set.trimmedStartMs).takeIf { it > 0L } ?: set.videoDurationMs) / 1000.0
+        if (durationSec > ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC) return null to FollowUpMessages.VIDEO_TOO_LONG
+        return FollowUpVideo(setVideo, durationSec, "the whole set") to null
+    }
+
+    /** ASK-1: why "Look at the video again" cannot be used for [issueKey] right now, or null when it can. */
+    fun lookAgainDisabledReason(issueKey: String): String? =
+        askAiDisabledReason() ?: followUpVideoFor(
+            askAiCardKey(issueKey), _reviewDetailState.value, appSettingsState.value, networkStatusState.value
+        ).second
+
+    private fun setAskAiCardState(key: String, state: AskAiCardState?) {
+        _askAiCardStates.value = if (state == null) _askAiCardStates.value - key else _askAiCardStates.value + (key to state)
+    }
+
+    fun clearAskAiError(issueKey: String) {
+        val key = askAiCardKey(issueKey)
+        if (_askAiCardStates.value[key]?.pending != true) setAskAiCardState(key, null)
+    }
+
+    fun askFollowUp(issueKey: String, card: FollowUpCard, question: String, askedByVoice: Boolean, lookAtVideo: Boolean) {
+        scope.launch { askFollowUpSuspend(issueKey, card, question, askedByVoice, lookAtVideo) }
+    }
+
+    /**
+     * ASK-3..8: sends one question about [card] for the set open in review, stores the answer with the set,
+     * records the tokens and cost, and reads the answer aloud when it was asked by voice (ASK-5).
+     * Returns null when nothing was sent (the card's state then holds the reason).
+     */
+    suspend fun askFollowUpSuspend(
+        issueKey: String,
+        card: FollowUpCard,
+        question: String,
+        askedByVoice: Boolean,
+        lookAtVideo: Boolean
+    ): FollowUpResponse? {
+        val key = askAiCardKey(issueKey)
+        if (_askAiCardStates.value[key]?.pending == true) return null
+        val cleanQuestion = FollowUpContract.sanitizeQuestion(question)
+        if (cleanQuestion == null) {
+            setAskAiCardState(key, AskAiCardState(error = FollowUpMessages.EMPTY_QUESTION))
+            return null
+        }
+        val state = _reviewDetailState.value
+        val set = state.setEntity
+        if (set == null) {
+            setAskAiCardState(key, AskAiCardState(error = FollowUpMessages.SET_NOT_FOUND))
+            return null
+        }
+        val settings = settingsRepository.getAppSettings()
+        val network = networkStatusState.value
+        askAiDisabledReason(settings, network)?.let { reason ->
+            setAskAiCardState(key, AskAiCardState(error = reason))
+            return null
+        }
+        val video = if (lookAtVideo) {
+            val (found, reason) = followUpVideoFor(key, state, settings, network)
+            if (found == null) {
+                setAskAiCardState(key, AskAiCardState(error = reason ?: FollowUpMessages.VIDEO_MISSING))
+                return null
+            }
+            found
+        } else {
+            null
+        }
+
+        setAskAiCardState(key, AskAiCardState(pending = true))
+        return try {
+            val dao = database.dao()
+            val priorTurns = withContext(Dispatchers.IO) {
+                dao.getIssueQuestionsForSet(set.id).filter { it.issueKey == key }.map { FollowUpTurn(it.question, it.answer) }
+            }
+            val thresholds = thresholdsState.value
+            val frames = state.processedBundle?.localizedSet?.smoothedFrames ?: state.smoothedFrames
+            val cameraView = withContext(Dispatchers.Default) {
+                val tracked = frames.filter { it.numPosesDetected > 0 }
+                if (tracked.isEmpty()) null else SquatVariantClassifier.dominantViewAngle(tracked, thresholds)
+            }
+            val countedReps = state.reps.filter { it.counted }
+            val liftType = runCatching { LiftType.valueOf(set.lift) }.getOrNull()
+            val variant = runCatching { LiftVariant.valueOf(set.variant) }.getOrNull()
+            val request = FollowUpRequest(
+                setId = set.id,
+                issueKey = key,
+                modelId = settings.askAiModelId,
+                context = FollowUpContext(
+                    liftDisplayName = liftType?.displayName ?: set.lift,
+                    variantDisplayName = variant?.displayName ?: set.variant,
+                    cameraView = when (cameraView) {
+                        CameraViewAngle.SIDE -> "side"
+                        CameraViewAngle.FRONT_REAR -> "front or back"
+                        CameraViewAngle.OBLIQUE -> "angled"
+                        null -> null
+                    },
+                    loadText = set.load?.takeIf { it > 0.0 }?.let { load ->
+                        val number = if (load % 1.0 == 0.0) load.toLong().toString() else load.toString()
+                        "$number ${set.units.lowercase()}"
+                    },
+                    repCount = if (countedReps.isEmpty()) set.countOnlyReps else countedReps.size,
+                    countOnly = countedReps.isEmpty() && set.countOnlyReps > 0,
+                    repNumbers = countedReps.map { rep ->
+                        FollowUpRepNumbers(
+                            repNumber = rep.repIndex,
+                            meanSpeedMpS = rep.meanVelocityMpS.takeIf { it > 0.0 },
+                            peakSpeedMpS = rep.peakVelocityMpS.takeIf { it > 0.0 },
+                            barTravelCm = rep.romCm.takeIf { it > 0.0 }
+                        )
+                    },
+                    card = card,
+                    priorTurns = priorTurns,
+                    question = cleanQuestion,
+                    videoAttached = video != null,
+                    videoShows = video?.shows
+                ),
+                maxSentences = settings.askAiMaxSentences,
+                maxPriorTurns = settings.askAiMaxPriorTurns,
+                thinkingLevel = settings.thinkingLevel,
+                videoFile = video?.file,
+                videoDurationSec = video?.durationSec ?: 0.0,
+                // GEM-3: explicit sampling rate from Settings, chosen by the clip's length like the AI review
+                samplingFps = settings.effectiveSamplingFps(video?.durationSec ?: 0.0),
+                videoMediaResolution = settings.videoMediaResolution
+            )
+
+            val response = geminiClient.askFollowUp(request)
+            val nowMs = clock.nowMs()
+            val usage = response.usageMetadata
+            val costUsd = if (response.usedGemini) CostEstimator().calculateActualCostUsd(response.modelUsed, usage) else 0.0
+            if (response.usedGemini) {
+                // ASK-8: recorded like an AI review, including questions whose answer could not be shown
+                settingsRepository.recordDetailedGeminiUsage(
+                    entry = UsageLedgerEntry(
+                        setId = set.id,
+                        sessionId = set.sessionId,
+                        timestampMs = nowMs,
+                        modelId = response.modelUsed,
+                        mode = if (video != null) ASK_AI_VIDEO_LEDGER_MODE else ASK_AI_LEDGER_MODE,
+                        estimatedInputTokens = usage.promptTokenCount,
+                        promptTokens = usage.promptTokenCount,
+                        candidatesTokens = usage.candidatesTokenCount,
+                        thoughtsTokens = usage.thoughtsTokenCount,
+                        cachedTokens = usage.cachedContentTokenCount,
+                        costUsd = costUsd,
+                        timeToSummaryMs = response.latencyMs,
+                        latencyMs = response.latencyMs
+                    )
+                )
+            }
+            val answer = response.answer
+            if (answer != null) {
+                withContext(Dispatchers.IO) {
+                    dao.insertIssueQuestion(
+                        IssueQuestionEntity(
+                            setId = set.id,
+                            issueKey = key,
+                            question = cleanQuestion,
+                            answer = answer,
+                            askedByVoice = askedByVoice,
+                            usedVideo = video != null,
+                            model = response.modelUsed,
+                            promptTokenCount = usage.promptTokenCount,
+                            candidatesTokenCount = usage.candidatesTokenCount,
+                            thoughtsTokenCount = usage.thoughtsTokenCount,
+                            cachedTokenCount = usage.cachedContentTokenCount,
+                            costUsd = costUsd,
+                            latencyMs = response.latencyMs,
+                            createdAt = nowMs
+                        )
+                    )
+                }
+                setAskAiCardState(key, null)
+                // ASK-5: spoken questions get a spoken answer; typed questions stay silent
+                if (askedByVoice && settings.askAiSpeakVoiceAnswers) {
+                    summarySpeaker.speakSummaryIfEligible(summary = answer, isUserOnActiveScreen = true, silentMode = false)
+                }
+            } else {
+                setAskAiCardState(key, AskAiCardState(error = response.failureReason ?: FollowUpMessages.NO_ANSWER))
+            }
+            response
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            setAskAiCardState(key, null)
+            throw e
+        } catch (e: Exception) {
+            setAskAiCardState(key, AskAiCardState(error = FollowUpMessages.UNREACHABLE))
+            null
+        }
+    }
+
     fun deleteSet(setId: Long) {
         landmarkFramesCache.remove(setId)
         scope.launch(Dispatchers.IO) {
@@ -1488,6 +1763,13 @@ class FormCoachController(
          */
         /** v4: squat sets in which the camera kept losing the lifter become count-only (no speeds or form flags). */
         const val HISTORY_REPAIR_LOGIC_VERSION: Int = 4
+
+        /** Usage-ledger labels for follow-up questions (ASK-8). */
+        const val ASK_AI_LEDGER_MODE = "ask"
+        const val ASK_AI_VIDEO_LEDGER_MODE = "ask_video"
+
+        /** ASK-6: the key a card's thread is stored under (its fault id, case-insensitive). */
+        fun askAiCardKey(issueId: String): String = issueId.trim().uppercase()
 
         fun defaultFixtureSpecForLift(liftType: LiftType): SyntheticSetSpec = when (liftType) {
             LiftType.DEADLIFT -> SyntheticSetSpec(

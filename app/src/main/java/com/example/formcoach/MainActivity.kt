@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.example.formcoach.audio.AndroidCueAudioEngine
+import com.example.formcoach.audio.AndroidQuestionDictation
 import com.example.formcoach.audio.AndroidSpeechVoiceCommandController
 import com.example.formcoach.audio.AndroidSummarySpeaker
 import com.example.formcoach.data.db.FormCoachDatabase
@@ -30,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private var cueAudioEngine: AndroidCueAudioEngine? = null
     private var thermalMonitor: AndroidThermalMonitor? = null
     private var voiceController: AndroidSpeechVoiceCommandController? = null
+    private var questionDictation: AndroidQuestionDictation? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -69,6 +71,8 @@ class MainActivity : ComponentActivity() {
         thermalMonitor = thermal
         val voice = AndroidSpeechVoiceCommandController(applicationContext)
         voiceController = voice
+        val dictation = AndroidQuestionDictation(applicationContext)
+        questionDictation = dictation
         val networkProvider = AndroidNetworkStatusProvider(applicationContext)
 
         val realClient = RealGeminiClient(apiKeyProvider = { settingsRepo.apiKeyStore.getApiKey() })
@@ -83,6 +87,7 @@ class MainActivity : ComponentActivity() {
             cueAudioPlayer = cueEngine,
             thermalMonitor = thermal,
             voiceCommandSource = voice,
+            questionDictation = dictation,
             preferLiveCameraByDefault = true
         )
 
@@ -100,6 +105,8 @@ class MainActivity : ComponentActivity() {
         thermalMonitor = null
         voiceController?.shutdown()
         voiceController = null
+        questionDictation?.shutdown()
+        questionDictation = null
         super.onDestroy()
     }
 }

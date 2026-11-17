@@ -71,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -130,7 +131,11 @@ import com.example.formcoach.core.live.LiveCompletedSetSummary
 import com.example.formcoach.core.live.LiveFrameOutcome
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
+import com.example.formcoach.core.gemini.FollowUpCard
+import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
+import com.example.formcoach.core.overlay.FilmingCue
+import com.example.formcoach.core.overlay.FilmingCueCalculator
 import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.FramingEvaluator
@@ -303,6 +308,9 @@ fun FormCoachApp(
     val thresholds by controller.thresholdsState.collectAsState()
     val usageSummary by controller.usageSummaryState.collectAsState()
     val usageLedger by controller.usageLedgerState.collectAsState()
+    val askAiQuestions by controller.issueQuestionsState.collectAsState()
+    val askAiCardStates by controller.askAiCardStates.collectAsState()
+    val askAiNetwork by controller.networkStatusState.collectAsState()
     val inspectorSnapshot by controller.inspectorSnapshotState.collectAsState()
     val allSets by controller.allSetsState.collectAsState()
     val allReps by controller.allRepsState.collectAsState()
@@ -649,6 +657,20 @@ fun FormCoachApp(
                         displayUnits = appSettings.defaultUnits,
                         onSpeakSummary = { controller.speakCurrentReviewSummary() },
                         voiceCommandSource = controller.voiceCommandSource,
+                        askAiState = AskAiScreenState(
+                            questions = askAiQuestions,
+                            cardStates = askAiCardStates,
+                            // Read hasApiKey / network / settings so the reason refreshes when any of them changes
+                            disabledReason = remember(hasApiKey, askAiNetwork, appSettings.uploadPolicy) {
+                                controller.askAiDisabledReason(appSettings, askAiNetwork)
+                            },
+                            lookAgainDisabledReason = { key -> controller.lookAgainDisabledReason(key) },
+                            dictation = controller.questionDictation,
+                            onAsk = { key, card, question, byVoice, withVideo ->
+                                controller.askFollowUp(key, card, question, byVoice, withVideo)
+                            },
+                            onDismissError = { key -> controller.clearAskAiError(key) }
+                        ),
                         onSaveAsBaseline = { controller.saveCurrentSetAsBaseline() },
                         onPinReferenceRep = { setId, repId -> controller.pinReferenceRep(setId, repId) },
                         onDeleteVideoKeepMetrics = { controller.deleteCurrentSetVideoKeepMetrics() },
@@ -2611,6 +2633,8 @@ fun PostSetReviewScreen(
     displayUnits: LoadUnits = LoadUnits.LB,
     onSpeakSummary: () -> Unit = {},
     voiceCommandSource: VoiceCommandSource? = null,
+    /** ASK-1: Ask AI under every feedback card. Null hides it (screens that embed the review without a controller). */
+    askAiState: AskAiScreenState? = null,
     onSaveAsBaseline: () -> Unit = {},
     onPinReferenceRep: (Long, Long) -> Unit = { _, _ -> },
     onDeleteVideoKeepMetrics: () -> Unit = {},
@@ -3123,6 +3147,39 @@ fun PostSetReviewScreen(
                     liftType = reviewLiftType,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
+                // Filming cue: the moment the camera lost the lifter, searched inside the saved clip only
+                val clipStartRawMs = reviewState.setEntity?.trimmedStartMs ?: 0L
+                val clipEndRawMs = reviewState.setEntity?.trimmedEndMs?.takeIf { it > clipStartRawMs }
+                val filmingCue by produceState<FilmingCue?>(
+                    initialValue = null,
+                    playbackFrames,
+                    reviewLiftType,
+                    nearSideForReview,
+                    clipStartRawMs,
+                    clipEndRawMs,
+                    countOnlyReps,
+                    thresholds
+                ) {
+                    value = withContext(Dispatchers.Default) {
+                        FilmingCueCalculator.compute(
+                            frames = playbackFrames,
+                            liftType = reviewLiftType,
+                            nearSide = nearSideForReview,
+                            windowStartMs = clipStartRawMs,
+                            windowEndMs = clipEndRawMs,
+                            countedReps = countOnlyReps,
+                            thresholds = thresholds
+                        )
+                    }
+                }
+                filmingCue?.let { cue ->
+                    FilmingCueCard(
+                        cue = cue,
+                        videoFile = reviewState.setEntity?.videoUri?.let(::File),
+                        videoStartOffsetRawMs = clipStartRawMs,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
             }
         }
 
@@ -3950,6 +4007,24 @@ fun PostSetReviewScreen(
                                         }
                                     }
                                 }
+                            }
+
+                            // ASK-1: Ask AI under every feedback card (AI-spotted and on-device alike)
+                            if (askAiState != null) {
+                                AskAiSection(
+                                    cardNumber = idx + 1,
+                                    issueKey = issue.id,
+                                    card = FollowUpCard(
+                                        title = humanTitle,
+                                        whatWasSeen = cleanWhatISee,
+                                        whyItMatters = cleanWhy,
+                                        cue = cleanCue,
+                                        drill = cleanDrill,
+                                        reps = issue.reps,
+                                        measuredOnDevice = issue.source == IssueSource.MEASURED
+                                    ),
+                                    state = askAiState
+                                )
                             }
                         }
                     }
@@ -5478,6 +5553,7 @@ fun SettingsScreen(
     var apiKeyInput by rememberSaveable { mutableStateOf("") }
     var debriefModelInput by remember(appSettings.debriefModelId) { mutableStateOf(appSettings.debriefModelId) }
     var flashModelInput by remember(appSettings.flashModelId) { mutableStateOf(appSettings.flashModelId) }
+    var askAiModelInput by remember(appSettings.askAiModelId) { mutableStateOf(appSettings.askAiModelId) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -5571,6 +5647,25 @@ fun SettingsScreen(
                         checked = appSettings.countRepsAloud,
                         onCheckedChange = { enabled -> onUpdateSettings { it.copy(countRepsAloud = enabled) } },
                         modifier = Modifier.testTag("switch_count_reps_aloud")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Read AI Answers Aloud", color = Color.White, fontSize = 14.sp)
+                        Text(
+                            text = "When you ask a question by voice. Typed questions are always answered silently.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = appSettings.askAiSpeakVoiceAnswers,
+                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(askAiSpeakVoiceAnswers = enabled) } },
+                        modifier = Modifier.testTag("switch_ask_ai_speak")
                     )
                 }
                 Row(
@@ -5783,6 +5878,40 @@ fun SettingsScreen(
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("input_flash_model_id")
                     )
+                    OutlinedTextField(
+                        value = askAiModelInput,
+                        onValueChange = {
+                            askAiModelInput = it
+                            onUpdateSettings { s -> s.copy(askAiModelId = it) }
+                        },
+                        label = { Text("Ask AI (Follow-up Questions) Model ID") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth().testTag("input_ask_ai_model_id")
+                    )
+                    Text("Ask AI: longest answer (sentences)", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (sentences in ASK_AI_SENTENCE_CHOICES) {
+                            FilterChip(
+                                selected = appSettings.askAiMaxSentences == sentences,
+                                onClick = { onUpdateSettings { s -> s.copy(askAiMaxSentences = sentences) } },
+                                label = { Text("$sentences") },
+                                modifier = Modifier.testTag("chip_ask_ai_sentences_$sentences")
+                            )
+                        }
+                    }
+                    Text("Ask AI: earlier questions sent with a new one", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (turns in ASK_AI_PRIOR_TURN_CHOICES) {
+                            FilterChip(
+                                selected = appSettings.askAiMaxPriorTurns == turns,
+                                onClick = { onUpdateSettings { s -> s.copy(askAiMaxPriorTurns = turns) } },
+                                label = { Text("$turns") },
+                                modifier = Modifier.testTag("chip_ask_ai_prior_turns_$turns")
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (res in MediaResolution.entries) {
                             FilterChip(
@@ -6087,3 +6216,7 @@ private fun ReviewStatTile(
         }
     }
 }
+
+/** ASK-7: choices offered in Settings for the Ask AI answer length and how much of a thread is sent along. */
+private val ASK_AI_SENTENCE_CHOICES = listOf(2, 3, ModelAndAppSettings.DEFAULT_ASK_AI_MAX_SENTENCES, 6)
+private val ASK_AI_PRIOR_TURN_CHOICES = listOf(0, 3, ModelAndAppSettings.DEFAULT_ASK_AI_MAX_PRIOR_TURNS, 10)

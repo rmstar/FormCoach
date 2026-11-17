@@ -180,6 +180,9 @@ interface GeminiClient {
         apiKey: String,
         modelId: String = ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID
     ): Boolean
+
+    /** ASK-3/ASK-4: answers one follow-up question about a feedback card. */
+    suspend fun askFollowUp(request: FollowUpRequest): FollowUpResponse
 }
 
 object RulesOnlyReportBuilder {
@@ -968,6 +971,40 @@ class RealGeminiClient(
         }
     }
 
+    override suspend fun askFollowUp(request: FollowUpRequest): FollowUpResponse = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isBlank()) {
+            return@withContext FollowUpResponse(
+                answer = null,
+                failureReason = FollowUpMessages.NO_API_KEY,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = 0L
+            )
+        }
+        FollowUpExchange.run(request, clock) { payload, _ ->
+            try {
+                // SEC-1: API key in a header, never in the URL
+                val httpRequest = Request.Builder()
+                    .url("$baseUrl/models/${request.modelId}:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                httpClient.newCall(httpRequest).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        FollowUpTransportResult.HttpError(response.code)
+                    } else {
+                        val (text, usage) = FollowUpRequestPayloadBuilder.parseReply(body)
+                        FollowUpTransportResult.Text(text, usage)
+                    }
+                }
+            } catch (e: Exception) {
+                FollowUpTransportResult.NetworkError("${e::class.java.simpleName}: ${e.message}")
+            }
+        }
+    }
+
     private fun extractCandidateTextAndUsage(rawEnvelopeJson: String): Pair<String, UsageMetadata> {
         return try {
             val root = json.parseToJsonElement(rawEnvelopeJson).jsonObject
@@ -1078,6 +1115,8 @@ class RecordingGeminiClient(
 
     override suspend fun checkApiKeyValidity(apiKey: String, modelId: String): Boolean =
         delegate.checkApiKeyValidity(apiKey, modelId)
+
+    override suspend fun askFollowUp(request: FollowUpRequest): FollowUpResponse = delegate.askFollowUp(request)
 }
 
 enum class FakeGeminiBehavior {
@@ -1113,6 +1152,31 @@ class FakeGeminiClient(
     var simulatedEnrichmentOverrideJson: String? = null
     var callCount: Int = 0
         private set
+
+    // ASK: follow-up questions. Each call takes the next scripted reply; with none left it gives [defaultFollowUpReply].
+    val recordedFollowUpRequests = mutableListOf<FollowUpRequest>()
+    val recordedFollowUpPayloads = mutableListOf<JsonObject>()
+    val scriptedFollowUpReplies = ArrayDeque<FollowUpTransportResult>()
+    var followUpCallCount: Int = 0
+        private set
+    var simulatedFollowUpLatencyMs: Long = 900L
+
+    fun defaultFollowUpReply(request: FollowUpRequest): FollowUpTransportResult.Text = FollowUpTransportResult.Text(
+        text = "This is a practice answer about \"${request.context.card.title}\". Keep working on the cue you were given.",
+        usage = UsageMetadata(promptTokenCount = 620, candidatesTokenCount = 48, thoughtsTokenCount = 110)
+    )
+
+    override suspend fun askFollowUp(request: FollowUpRequest): FollowUpResponse {
+        followUpCallCount += 1
+        recordedFollowUpRequests += request
+        return FollowUpExchange.run(request, clock) { payload, _ ->
+            recordedFollowUpPayloads += payload
+            if (clock is com.example.formcoach.core.time.FakeClock && simulatedFollowUpLatencyMs > 0L) {
+                clock.advanceByMs(simulatedFollowUpLatencyMs)
+            }
+            scriptedFollowUpReplies.removeFirstOrNull() ?: defaultFollowUpReply(request)
+        }
+    }
 
     override suspend fun generateDebrief(
         request: DebriefRequest,

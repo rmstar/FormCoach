@@ -304,3 +304,38 @@ data class SetEvalRatingEntity(
     @ColumnInfo(name = "actionability_score") val actionabilityScore: Int,
     @ColumnInfo(name = "created_at") val createdAt: Long
 )
+
+/**
+ * ASK-6 / ASK-8: one follow-up question on a feedback card and the AI's answer. Threads are keyed by set and
+ * card ([issueKey] is the card's fault id), so they survive a re-run of the AI review, and are deleted with the set.
+ */
+@Entity(
+    tableName = "issue_questions",
+    foreignKeys = [
+        ForeignKey(
+            entity = SetEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["set_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["set_id", "issue_key"])]
+)
+data class IssueQuestionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "set_id") val setId: Long,
+    @ColumnInfo(name = "issue_key") val issueKey: String,
+    @ColumnInfo(name = "question") val question: String,
+    @ColumnInfo(name = "answer") val answer: String,
+    @ColumnInfo(name = "asked_by_voice") val askedByVoice: Boolean,
+    /** True when the set's video was sent again for this answer ("Look at the video again"). */
+    @ColumnInfo(name = "used_video") val usedVideo: Boolean,
+    @ColumnInfo(name = "model") val model: String,
+    @ColumnInfo(name = "prompt_tokens") val promptTokenCount: Int,
+    @ColumnInfo(name = "candidates_tokens") val candidatesTokenCount: Int,
+    @ColumnInfo(name = "thoughts_tokens") val thoughtsTokenCount: Int,
+    @ColumnInfo(name = "cached_tokens") val cachedTokenCount: Int,
+    @ColumnInfo(name = "cost_usd") val costUsd: Double,
+    @ColumnInfo(name = "latency_ms") val latencyMs: Long,
+    @ColumnInfo(name = "created_at") val createdAt: Long
+)

@@ -291,6 +291,18 @@ BASE-3	"Best rep" auto-selection per set: fewest faults weighted by severity, ti
 
 Per set: lift, variant, load/units, camera side (near side L/R), framing status, scale (px/cm), pose fps stats, rep count, failed reps, set duration. Per rep: rep index, timestamps for each phase boundary (seconds from clip start), durations (eccentric, concentric, bottom dwell, pause after), ROM (cm), bar path polyline (downsampled to ~20 Hz; x,y in cm relative to start), max horizontal bar deviation (cm), peak and mean concentric velocity (m/s), key angles at key instants (back angle at start, at bar-at-knee, at lockout; hip/knee/elbow angles at start/bottom/lockout; trunk inclination max), hip-vs-shoulder rise ratio in early concentric, fault flags with measured values and confidence, "not evaluated" list with reasons (occlusion, framing). Keep under ~8k tokens by downsampling polylines.
 
+   9.5 Follow-up questions on feedback cards ("Ask AI") — added 2026-11-16 (owner-approved)
+
+    ID	Requirement
+    ASK-1	Every feedback card on the Coach tab (AI-spotted or measured on the phone) has an Ask AI button. It is disabled, with the reason in plain words, when there is no API key, no connection, or uploads are set to Never. "Look at the video again" is offered under the latest text-only answer and follows the upload policy (Wi-Fi only waits for Wi-Fi).
+    ASK-2	A question can be typed or spoken. Voice uses the phone's speech recognition for a single utterance (no wake word). The recognised question is shown in the text box before anything is sent.
+    ASK-3	The question is sent with that card's content as the lifter sees it (title, what was seen, why it matters, cue, drill, reps, whether it was measured on the phone or spotted by the AI), the set's lift, variation, load, camera view and measured per-rep numbers, and the latest earlier questions and answers on the same card. A count-only set sends no speeds. By default no video is sent; "Look at the video again" re-asks the latest question with the card's clip (or the set's clip) attached, with the sampling rate set explicitly (GEM-3) from Settings.
+    ASK-4	Answers are plain English, at most the configured number of sentences, labelled as AI. The AI is told it may not invent measurements and must say so when something was not measured or the camera angle could not show it. An answer that quotes a speed, angle or distance that is not among the numbers it was sent is retried once and, if it still does, not shown (CUE-7).
+    ASK-5	Answers are shown under the card. An answer to a question asked by voice is read aloud (setting, on by default); typed questions are answered silently.
+    ASK-6	Questions and answers are stored on the phone with the set, per card, survive app restarts and a re-run of the AI review, and are deleted with the set.
+    ASK-7	The model, the longest answer, how many earlier questions are sent and read-aloud are named settings surfaced in Settings (default model: the current flash-class model, gemini-4-hydrogen). No model names appear in the consumer UI.
+    ASK-8	Each question's token use and cost are recorded in the usage ledger like AI reviews, including attempts whose answer could not be shown.
+
 10. Overlays and playback
     ID	Requirement
     OVL-1	Live overlay: skeleton (near side bold, far side thin), bar-proxy dot with a 2 s trail, vertical reference line through midfoot (deadlift/squat/OHP) or through the shoulder (bench), squat depth line (knee height) that turns green at depth, phase color ring (setup amber / eccentric blue / concentric green / lockout white), rep counter, last cue text (large), confidence glyph, recording indicator, fps in debug mode.

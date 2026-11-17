@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SnippetEntity::class,
         FeedbackEntity::class,
         GroundTruthRepLabelEntity::class,
-        SetEvalRatingEntity::class
+        SetEvalRatingEntity::class,
+        IssueQuestionEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -124,6 +125,38 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /** v7 (ASK-6): follow-up questions on feedback cards; existing data is untouched. */
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `issue_questions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `set_id` INTEGER NOT NULL,
+                        `issue_key` TEXT NOT NULL,
+                        `question` TEXT NOT NULL,
+                        `answer` TEXT NOT NULL,
+                        `asked_by_voice` INTEGER NOT NULL,
+                        `used_video` INTEGER NOT NULL,
+                        `model` TEXT NOT NULL,
+                        `prompt_tokens` INTEGER NOT NULL,
+                        `candidates_tokens` INTEGER NOT NULL,
+                        `thoughts_tokens` INTEGER NOT NULL,
+                        `cached_tokens` INTEGER NOT NULL,
+                        `cost_usd` REAL NOT NULL,
+                        `latency_ms` INTEGER NOT NULL,
+                        `created_at` INTEGER NOT NULL,
+                        FOREIGN KEY(`set_id`) REFERENCES `sets`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_issue_questions_set_id_issue_key` ON `issue_questions` (`set_id`, `issue_key`)")
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration>
+            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+
         @Volatile
         private var instance: FormCoachDatabase? = null
 
@@ -133,7 +166,7 @@ abstract class FormCoachDatabase : RoomDatabase() {
                     context.applicationContext,
                     FormCoachDatabase::class.java,
                     "formcoach.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                ).addMigrations(*ALL_MIGRATIONS)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

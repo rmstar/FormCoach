@@ -192,6 +192,19 @@ interface FormCoachDao {
     @Query("SELECT * FROM set_eval_ratings WHERE set_id = :setId ORDER BY created_at DESC")
     fun observeEvalRatingsForSet(setId: Long): Flow<List<SetEvalRatingEntity>>
 
+    // ASK-6: follow-up questions on feedback cards (deleted with their set by the foreign key)
+    @Insert
+    suspend fun insertIssueQuestion(question: IssueQuestionEntity): Long
+
+    @Query("SELECT * FROM issue_questions WHERE set_id = :setId ORDER BY created_at ASC, id ASC")
+    suspend fun getIssueQuestionsForSet(setId: Long): List<IssueQuestionEntity>
+
+    @Query("SELECT * FROM issue_questions WHERE set_id = :setId ORDER BY created_at ASC, id ASC")
+    fun observeIssueQuestionsForSet(setId: Long): Flow<List<IssueQuestionEntity>>
+
+    @Query("SELECT COUNT(*) FROM issue_questions")
+    suspend fun countIssueQuestions(): Int
+
     @Query("DELETE FROM set_eval_ratings")
     suspend fun deleteAllEvalRatings()
 

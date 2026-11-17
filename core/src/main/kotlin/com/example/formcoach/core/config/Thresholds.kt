@@ -161,7 +161,15 @@ data class ModelAndAppSettings(
     val voiceCommandsEnabled: Boolean = false,
     val disclaimerAcknowledged: Boolean = false,
     val tokenCalibrationMultiplier: Double = 1.0,
-    val evaluationGcsBucketUri: String = DEFAULT_EVAL_GCS_BUCKET_URI
+    val evaluationGcsBucketUri: String = DEFAULT_EVAL_GCS_BUCKET_URI,
+    /** ASK-7: model that answers follow-up questions on feedback cards. */
+    val askAiModelId: String = DEFAULT_ASK_AI_MODEL_ID,
+    /** ASK-4/ASK-7: the longest answer the lifter is shown, in sentences. */
+    val askAiMaxSentences: Int = DEFAULT_ASK_AI_MAX_SENTENCES,
+    /** ASK-5/ASK-7: read the answer aloud when the question was asked by voice (typed questions stay silent). */
+    val askAiSpeakVoiceAnswers: Boolean = true,
+    /** ASK-3/ASK-7: how many earlier questions and answers on the same card are sent along with a new question. */
+    val askAiMaxPriorTurns: Int = DEFAULT_ASK_AI_MAX_PRIOR_TURNS
 ) {
     fun effectiveSamplingFps(clipDurationSec: Double): Int {
         return if (clipDurationSec <= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {
@@ -175,6 +183,10 @@ data class ModelAndAppSettings(
         const val DEFAULT_DEBRIEF_MODEL_ID = "gemini-4-carbon"
         const val LEGACY_ARGON_MODEL_ID = "gemini-4-argon"
         const val DEFAULT_FLASH_MODEL_ID = "gemini-3.8-flash"
+        /** ASK-7. Listed by the API for this project's key on 2026-11-16 (generateContent supported). */
+        const val DEFAULT_ASK_AI_MODEL_ID = "gemini-4-hydrogen"
+        const val DEFAULT_ASK_AI_MAX_SENTENCES = 4
+        const val DEFAULT_ASK_AI_MAX_PRIOR_TURNS = 6
         const val DEFAULT_SAMPLING_FPS_SHORT = 8
         const val DEFAULT_SAMPLING_FPS_LONG = 5
         const val DEFAULT_EVAL_GCS_BUCKET_URI = "gs://cdf-project-261000-formcoach-eval"
@@ -201,7 +213,18 @@ data class ReviewOverlayThresholds(
     /** Video tab Issues: playback speed when jumping to an issue. */
     val ovlIssueSlowMoSpeed: Double = 0.5,
     /** Video tab: the fault-moment drawing (current vs start torso) shows within this many seconds of the moment. */
-    val ovlAnnotationMomentWindowSec: Double = 0.25
+    val ovlAnnotationMomentWindowSec: Double = 0.25,
+    /** Filming cue: the camera must have lost the lifter (or the arm) for at least this long to show the still. */
+    val ovlFilmingCueMinHiddenSec: Double = 0.5,
+    /** Filming cue: the "last seen here" box is the visible joints' bounding box grown by this fraction of its size. */
+    val ovlFilmingCueBoxPaddingFraction: Double = 0.15,
+    /**
+     * Filming cue: the lifter counts as "still there, but hidden" only when the body's centre before and after the
+     * hidden stretch is within this fraction of the last-seen box's larger side (otherwise they walked away).
+     */
+    val ovlFilmingCueMaxDriftToBoxSize: Double = 0.6,
+    /** Filming cue, bench: a rep is shown only when the arm was seen in at most this share of the rep's frames. */
+    val ovlFilmingCueBenchMaxSeenFraction: Double = 0.5
 )
 
 @Serializable
@@ -589,6 +612,10 @@ data class ThresholdConfig(
         "ovlIssuePauseSec" to ovlIssuePauseSec,
         "ovlIssueSlowMoSpeed" to ovlIssueSlowMoSpeed,
         "ovlAnnotationMomentWindowSec" to ovlAnnotationMomentWindowSec,
+        "ovlFilmingCueMinHiddenSec" to ovlFilmingCueMinHiddenSec,
+        "ovlFilmingCueBoxPaddingFraction" to ovlFilmingCueBoxPaddingFraction,
+        "ovlFilmingCueMaxDriftToBoxSize" to ovlFilmingCueMaxDriftToBoxSize,
+        "ovlFilmingCueBenchMaxSeenFraction" to ovlFilmingCueBenchMaxSeenFraction,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
@@ -644,6 +671,10 @@ data class ThresholdConfig(
     val ovlIssuePauseSec: Double get() = reviewOverlay.ovlIssuePauseSec
     val ovlIssueSlowMoSpeed: Double get() = reviewOverlay.ovlIssueSlowMoSpeed
     val ovlAnnotationMomentWindowSec: Double get() = reviewOverlay.ovlAnnotationMomentWindowSec
+    val ovlFilmingCueMinHiddenSec: Double get() = reviewOverlay.ovlFilmingCueMinHiddenSec
+    val ovlFilmingCueBoxPaddingFraction: Double get() = reviewOverlay.ovlFilmingCueBoxPaddingFraction
+    val ovlFilmingCueMaxDriftToBoxSize: Double get() = reviewOverlay.ovlFilmingCueMaxDriftToBoxSize
+    val ovlFilmingCueBenchMaxSeenFraction: Double get() = reviewOverlay.ovlFilmingCueBenchMaxSeenFraction
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
@@ -817,6 +848,10 @@ data class ThresholdConfig(
                     ovlIssuePauseSec = map["ovlIssuePauseSec"] ?: d.reviewOverlay.ovlIssuePauseSec,
                     ovlIssueSlowMoSpeed = map["ovlIssueSlowMoSpeed"] ?: d.reviewOverlay.ovlIssueSlowMoSpeed,
                     ovlAnnotationMomentWindowSec = map["ovlAnnotationMomentWindowSec"] ?: d.reviewOverlay.ovlAnnotationMomentWindowSec,
+                    ovlFilmingCueMinHiddenSec = map["ovlFilmingCueMinHiddenSec"] ?: d.reviewOverlay.ovlFilmingCueMinHiddenSec,
+                    ovlFilmingCueBoxPaddingFraction = map["ovlFilmingCueBoxPaddingFraction"] ?: d.reviewOverlay.ovlFilmingCueBoxPaddingFraction,
+                    ovlFilmingCueMaxDriftToBoxSize = map["ovlFilmingCueMaxDriftToBoxSize"] ?: d.reviewOverlay.ovlFilmingCueMaxDriftToBoxSize,
+                    ovlFilmingCueBenchMaxSeenFraction = map["ovlFilmingCueBenchMaxSeenFraction"] ?: d.reviewOverlay.ovlFilmingCueBenchMaxSeenFraction,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,

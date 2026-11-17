@@ -67,17 +67,11 @@ class CostEstimator(
         val thinkingTokens = thinkingLevel.estimatedThinkingTokens
         val totalOutputTokens = outputJsonTokens + thinkingTokens
 
-        val isFlash = modelId.contains("flash", ignoreCase = true)
         val cached = cachedTokensEstimate.coerceIn(0, calibratedInputTokens)
         val uncachedInput = (calibratedInputTokens - cached).coerceAtLeast(0)
 
-        val introInRate = if (isFlash) FLASH_INTRO_INPUT_PER_M else ARGON_INTRO_INPUT_PER_M
-        val introOutRate = if (isFlash) FLASH_INTRO_OUTPUT_PER_M else ARGON_INTRO_OUTPUT_PER_M
-        val introCacheRate = if (isFlash) FLASH_INTRO_CACHE_PER_M else ARGON_INTRO_CACHE_PER_M
-
-        val stdInRate = if (isFlash) FLASH_STD_INPUT_PER_M else ARGON_STD_INPUT_PER_M
-        val stdOutRate = if (isFlash) FLASH_STD_OUTPUT_PER_M else ARGON_STD_OUTPUT_PER_M
-        val stdCacheRate = if (isFlash) FLASH_STD_CACHE_PER_M else ARGON_STD_CACHE_PER_M
+        val (introInRate, introOutRate, introCacheRate) = ratesPerMillion(modelId, useStandardPricing = false)
+        val (stdInRate, stdOutRate, stdCacheRate) = ratesPerMillion(modelId, useStandardPricing = true)
 
         val introCost = (uncachedInput * introInRate + cached * introCacheRate + totalOutputTokens * introOutRate) / 1_000_000.0
         val stdCost = (uncachedInput * stdInRate + cached * stdCacheRate + totalOutputTokens * stdOutRate) / 1_000_000.0
@@ -103,21 +97,27 @@ class CostEstimator(
         usage: UsageMetadata,
         useStandardPricing: Boolean = false
     ): Double {
-        val isFlash = modelId.contains("flash", ignoreCase = true)
         val cached = usage.cachedContentTokenCount.coerceIn(0, usage.promptTokenCount)
         val uncached = (usage.promptTokenCount - cached).coerceAtLeast(0)
         val outTokens = usage.totalOutputTokens
+        val (inRate, outRate, cacheRate) = ratesPerMillion(modelId, useStandardPricing)
+        return (uncached * inRate + cached * cacheRate + outTokens * outRate) / 1_000_000.0
+    }
 
-        return if (!useStandardPricing) {
-            val inRate = if (isFlash) FLASH_INTRO_INPUT_PER_M else ARGON_INTRO_INPUT_PER_M
-            val cacheRate = if (isFlash) FLASH_INTRO_CACHE_PER_M else ARGON_INTRO_CACHE_PER_M
-            val outRate = if (isFlash) FLASH_INTRO_OUTPUT_PER_M else ARGON_INTRO_OUTPUT_PER_M
-            (uncached * inRate + cached * cacheRate + outTokens * outRate) / 1_000_000.0
+    /** USD per million tokens as (input, output, cached input) for [modelId]. */
+    private fun ratesPerMillion(modelId: String, useStandardPricing: Boolean): Triple<Double, Double, Double> = when {
+        // One published price for this model: no separate introductory rate.
+        modelId.contains("hydrogen", ignoreCase = true) ->
+            Triple(HYDROGEN_INPUT_PER_M, HYDROGEN_OUTPUT_PER_M, HYDROGEN_CACHE_PER_M)
+        modelId.contains("flash", ignoreCase = true) -> if (useStandardPricing) {
+            Triple(FLASH_STD_INPUT_PER_M, FLASH_STD_OUTPUT_PER_M, FLASH_STD_CACHE_PER_M)
         } else {
-            val inRate = if (isFlash) FLASH_STD_INPUT_PER_M else ARGON_STD_INPUT_PER_M
-            val cacheRate = if (isFlash) FLASH_STD_CACHE_PER_M else ARGON_STD_CACHE_PER_M
-            val outRate = if (isFlash) FLASH_STD_OUTPUT_PER_M else ARGON_STD_OUTPUT_PER_M
-            (uncached * inRate + cached * cacheRate + outTokens * outRate) / 1_000_000.0
+            Triple(FLASH_INTRO_INPUT_PER_M, FLASH_INTRO_OUTPUT_PER_M, FLASH_INTRO_CACHE_PER_M)
+        }
+        else -> if (useStandardPricing) {
+            Triple(ARGON_STD_INPUT_PER_M, ARGON_STD_OUTPUT_PER_M, ARGON_STD_CACHE_PER_M)
+        } else {
+            Triple(ARGON_INTRO_INPUT_PER_M, ARGON_INTRO_OUTPUT_PER_M, ARGON_INTRO_CACHE_PER_M)
         }
     }
 
@@ -151,5 +151,11 @@ class CostEstimator(
         const val FLASH_STD_INPUT_PER_M: Double = 1.50
         const val FLASH_STD_OUTPUT_PER_M: Double = 7.50
         const val FLASH_STD_CACHE_PER_M: Double = 0.08
+
+        // ASK-8. Follow-up question model. Rates as reported by a web search on 2026-11-16; not yet checked
+        // against the official price page, so costs recorded for follow-up questions are estimates.
+        const val HYDROGEN_INPUT_PER_M: Double = 1.50
+        const val HYDROGEN_OUTPUT_PER_M: Double = 7.50
+        const val HYDROGEN_CACHE_PER_M: Double = 0.07
     }
 }

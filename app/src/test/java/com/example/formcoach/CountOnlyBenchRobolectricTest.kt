@@ -143,15 +143,20 @@ class CountOnlyBenchRobolectricTest {
     }
 
     /** Five bench reps filmed with a plate in the way: the elbow is never seen and the arm vanishes mid-rep. */
-    private fun benchFramesBehindPlate(): List<PoseFrame> {
+    private fun benchFramesBehindPlate(armHiddenForMostOfEachRep: Boolean = false): List<PoseFrame> {
         val side = BodySide.LEFT
         val arm = (LandmarkIndex.LEFT_ELBOW.index..LandmarkIndex.RIGHT_THUMB.index).toSet()
         val elbows = setOf(LandmarkIndex.LEFT_ELBOW.index, LandmarkIndex.RIGHT_ELBOW.index)
-        return SyntheticLiftGenerator.generateRawFrames(
+        val clean = SyntheticLiftGenerator.generateRawFrames(
             SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, repCount = 5, leadOutSec = 0.5)
-        ).map { f ->
-            val handHeight = f.imageLandmark(SideLandmarkIndices.shoulder(side)).y - f.imageLandmark(SideLandmarkIndices.wrist(side)).y
-            val hidden = if (handHeight > 0.10 && handHeight < 0.20) arm else elbows
+        )
+        fun handHeightOf(f: PoseFrame) =
+            f.imageLandmark(SideLandmarkIndices.shoulder(side)).y - f.imageLandmark(SideLandmarkIndices.wrist(side)).y
+        // Either a narrow band mid-rep, or everything between the very top and the very bottom of the rep
+        val hiddenBelow = if (armHiddenForMostOfEachRep) 0.9 * handHeightOf(clean.first()) else 0.20
+        return clean.map { f ->
+            val handHeight = handHeightOf(f)
+            val hidden = if (handHeight > 0.10 && handHeight < hiddenBelow) arm else elbows
             f.copy(
                 imageLandmarks = f.imageLandmarks.mapIndexed { i, lm -> if (i in hidden) lm.copy(visibility = 0.1) else lm },
                 worldLandmarks = f.worldLandmarks.mapIndexed { i, lm -> if (i in hidden) lm.copy(visibility = 0.1) else lm }
@@ -159,12 +164,12 @@ class CountOnlyBenchRobolectricTest {
         }
     }
 
-    private fun analyzeBenchSetBehindPlate(runAiReview: Boolean): Long {
+    private fun analyzeBenchSetBehindPlate(runAiReview: Boolean, armHiddenForMostOfEachRep: Boolean = false): Long {
         val videoFile = File(File(context.filesDir, "sets").apply { mkdirs() }, "set_1794804041030_bench_press.mp4")
         VideoProcessor.writeSyntheticTestMp4IfNeeded(videoFile)
         return runBlocking {
             controller.executeSetAnalysisFromFrames(
-                rawFrames = benchFramesBehindPlate(),
+                rawFrames = benchFramesBehindPlate(armHiddenForMostOfEachRep),
                 rawVideoFile = videoFile,
                 liftType = LiftType.BENCH_PRESS,
                 liftVariant = LiftVariant.FLAT_BENCH,
@@ -213,6 +218,47 @@ class CountOnlyBenchRobolectricTest {
         composeRule.onNodeWithTag("review_count_only_reps", useUnmergedTree = true).assertTextEquals("5")
         composeRule.onNodeWithTag("review_set_status").assertTextEquals("AI Video + Rep Count")
         assertTrue(composeRule.onAllNodesWithTag("tile_review_avg_speed").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `count-only bench set shows the filming cue with the moment the camera lost the arm`() {
+        val setId = analyzeBenchSetBehindPlate(runAiReview = false, armHiddenForMostOfEachRep = true)
+        val set = runBlocking { database.dao().getSetById(setId) }!!
+        assertEquals(5, set.countOnlyReps)
+        // The cue is worked out on the phone from the saved landmarks: no AI call.
+        assertEquals(0, fakeGemini.callCount)
+
+        composeRule.setContent {
+            val reviewState by controller.reviewDetailState.collectAsState()
+            val settings by controller.appSettingsState.collectAsState()
+            val thresholds by controller.thresholdsState.collectAsState()
+            PostSetReviewScreen(
+                reviewState = reviewState,
+                appSettings = settings,
+                thresholds = thresholds,
+                onFeedback = { _, _ -> },
+                onSaveLoad = { load, units -> controller.updateCurrentSetLoad(load, units) },
+                onSaveRpe = { rpe -> controller.updateCurrentSetRpe(rpe) },
+                displayUnits = settings.defaultUnits,
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("filming_cue_card").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("filming_cue_title", useUnmergedTree = true).assertTextEquals("What the camera saw")
+        val caption = composeRule.onNodeWithTag("filming_cue_caption", useUnmergedTree = true)
+        caption.assertTextContains("the camera could not follow your arm", substring = true)
+        caption.assertTextContains("The dashed box is where it last saw your arm clearly", substring = true)
+        // It names one of the five counted reps and never claims what blocked the view.
+        val captionText = caption.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+            .joinToString(" ") { part -> part.text }
+        assertTrue(captionText, Regex("during rep [1-5],").containsMatchIn(captionText))
+        assertFalse(captionText, captionText.contains("plate", ignoreCase = true))
+        assertFalse(captionText, captionText.contains("rack", ignoreCase = true))
+        assertEquals(0, fakeGemini.callCount)
     }
 
     @Test
