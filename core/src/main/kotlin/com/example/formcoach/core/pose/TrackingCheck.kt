@@ -1,0 +1,154 @@
+package com.example.formcoach.core.pose
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
+import kotlin.math.roundToInt
+
+/** A body part the rep counting and form checks of a lift depend on, named the way it is spoken. */
+enum class TrackedPart(val spokenName: String, internal val left: LandmarkIndex, internal val right: LandmarkIndex) {
+    SHOULDERS("shoulders", LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER),
+    ELBOWS("elbows", LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW),
+    HANDS("hands", LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST),
+    HIPS("hips", LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP),
+    KNEES("knees", LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE),
+    FEET("feet", LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE)
+}
+
+enum class TrackingCheckVerdict {
+    /** Every part the lift needs was seen. */
+    GOOD,
+
+    /** The lifter is in the picture but some parts the lift needs are hidden. */
+    PARTS_HIDDEN,
+
+    /** Nobody (or hardly anybody) was tracked. */
+    NO_LIFTER,
+
+    /** Too few camera frames to say anything yet. */
+    NOT_ENOUGH_FRAMES
+}
+
+data class TrackingCheckResult(
+    val verdict: TrackingCheckVerdict,
+    /** Parts seen in too few frames, worst first. */
+    val hiddenParts: List<TrackedPart>,
+    /** Share of the frames in which each needed part was seen (0..1). */
+    val seenFraction: Map<TrackedPart, Double>,
+    /** What is said aloud and shown on screen. */
+    val message: String
+)
+
+/**
+ * TRK-1..4: the spoken tracking check. It answers one question for the lifter at the rack: "can the camera see
+ * the parts of me this lift is judged from?" It only knows what the frames it is given show: before the set
+ * that is the start position; after the first rep it is that rep.
+ *
+ * A part counts as seen in a frame when the pose tracker reports the left or the right joint with at least the
+ * rules' minimum visibility and inside the picture.
+ */
+object TrackingCheck {
+
+    const val GOOD_MESSAGE = "Tracking looks good."
+    const val NO_LIFTER_MESSAGE = "I can't see you. Step into the picture."
+    const val NOT_ENOUGH_FRAMES_MESSAGE = "Hold still for a moment and ask again."
+    private const val SOMETHING_IN_THE_WAY = "Something may be in the way."
+
+    /** The joints each lift is counted and judged from (the same ones its state machine and rules read). */
+    fun requiredParts(liftType: LiftType): List<TrackedPart> = when (liftType) {
+        LiftType.BACK_SQUAT -> listOf(TrackedPart.SHOULDERS, TrackedPart.HIPS, TrackedPart.KNEES, TrackedPart.FEET)
+        // The plates normally hide the feet in a side-on deadlift, so they are not required.
+        LiftType.DEADLIFT -> listOf(TrackedPart.SHOULDERS, TrackedPart.HANDS, TrackedPart.HIPS, TrackedPart.KNEES)
+        LiftType.BENCH_PRESS -> listOf(TrackedPart.SHOULDERS, TrackedPart.ELBOWS, TrackedPart.HANDS)
+        LiftType.OVERHEAD_PRESS -> listOf(TrackedPart.SHOULDERS, TrackedPart.ELBOWS, TrackedPart.HANDS, TrackedPart.HIPS)
+    }
+
+    fun isSeen(frame: PoseFrame, part: TrackedPart, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS): Boolean {
+        if (frame.numPosesDetected < 1) return false
+        return listOf(part.left, part.right).any { index ->
+            val lm = frame.imageLandmark(index)
+            lm.visibility >= thresholds.minLandmarkVisibility && lm.x in 0.0..1.0 && lm.y in 0.0..1.0
+        }
+    }
+
+    /**
+     * TRK-1/2/3: the check asked for before the set ("Coach, check camera"). [frames] are the most recent camera
+     * frames, oldest first; only the last [ThresholdConfig.frmTrackingCheckWindowSec] seconds are used.
+     */
+    fun evaluateBeforeSet(
+        frames: List<PoseFrame>,
+        liftType: LiftType,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): TrackingCheckResult {
+        val newestMs = frames.lastOrNull()?.timestampMs
+            ?: return TrackingCheckResult(TrackingCheckVerdict.NOT_ENOUGH_FRAMES, emptyList(), emptyMap(), NOT_ENOUGH_FRAMES_MESSAGE)
+        val windowMs = (thresholds.frmTrackingCheckWindowSec * 1000.0).toLong()
+        val window = frames.filter { it.timestampMs >= newestMs - windowMs }
+        if (window.size < thresholds.frmTrackingCheckMinFrames.roundToInt().coerceAtLeast(1)) {
+            return TrackingCheckResult(TrackingCheckVerdict.NOT_ENOUGH_FRAMES, emptyList(), emptyMap(), NOT_ENOUGH_FRAMES_MESSAGE)
+        }
+        val minSeen = thresholds.frmTrackingCheckMinSeenFraction
+        val lifterFraction = window.count { it.numPosesDetected >= 1 }.toDouble() / window.size
+        val seen = seenFractions(window, liftType, thresholds)
+        if (lifterFraction < minSeen) {
+            return TrackingCheckResult(TrackingCheckVerdict.NO_LIFTER, requiredParts(liftType), seen, NO_LIFTER_MESSAGE)
+        }
+        val hidden = seen.filterValues { it < minSeen }.entries.sortedBy { it.value }.map { it.key }
+        return if (hidden.isEmpty()) {
+            TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, GOOD_MESSAGE)
+        } else {
+            TrackingCheckResult(
+                TrackingCheckVerdict.PARTS_HIDDEN,
+                hidden,
+                seen,
+                "I can't see your ${spokenList(hidden)}. $SOMETHING_IN_THE_WAY"
+            )
+        }
+    }
+
+    /**
+     * TRK-4: the check made once, right after the first rep. [repFrames] are all camera frames from the start to
+     * the end of that rep, including frames in which nobody was tracked. Returns null when the rep was followed
+     * well (nothing is said), otherwise what was lost.
+     */
+    fun evaluateFirstRep(
+        repFrames: List<PoseFrame>,
+        liftType: LiftType,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): TrackingCheckResult? {
+        if (repFrames.size < thresholds.frmTrackingCheckMinFrames.roundToInt().coerceAtLeast(1)) return null
+        val maxLost = thresholds.frmFirstRepMaxLostFraction
+        val seen = seenFractions(repFrames, liftType, thresholds)
+        val lifterLostFraction = repFrames.count { it.numPosesDetected < 1 }.toDouble() / repFrames.size
+        if (lifterLostFraction >= maxLost) {
+            return TrackingCheckResult(
+                TrackingCheckVerdict.NO_LIFTER,
+                requiredParts(liftType),
+                seen,
+                "I lost sight of you on that rep. $SOMETHING_IN_THE_WAY"
+            )
+        }
+        val lost = seen.filterValues { 1.0 - it >= maxLost }.entries.sortedBy { it.value }.map { it.key }
+        if (lost.isEmpty()) return null
+        return TrackingCheckResult(
+            TrackingCheckVerdict.PARTS_HIDDEN,
+            lost,
+            seen,
+            "I lost sight of your ${spokenList(lost)} on that rep. $SOMETHING_IN_THE_WAY"
+        )
+    }
+
+    private fun seenFractions(frames: List<PoseFrame>, liftType: LiftType, thresholds: ThresholdConfig): Map<TrackedPart, Double> =
+        requiredParts(liftType).associateWith { part ->
+            if (frames.isEmpty()) 0.0 else frames.count { isSeen(it, part, thresholds) }.toDouble() / frames.size
+        }
+
+    /** "knees", "knees and feet", "hands, hips and knees". */
+    internal fun spokenList(parts: List<TrackedPart>): String {
+        val names = parts.map { it.spokenName }
+        return when (names.size) {
+            0 -> ""
+            1 -> names[0]
+            else -> names.dropLast(1).joinToString(", ") + " and " + names.last()
+        }
+    }
+}

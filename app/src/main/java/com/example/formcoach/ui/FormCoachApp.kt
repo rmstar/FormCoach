@@ -135,6 +135,7 @@ import com.example.formcoach.core.gemini.FollowUpCard
 import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
 import com.example.formcoach.core.overlay.FilmingCue
+import com.example.formcoach.core.pose.TrackingCheck
 import com.example.formcoach.core.overlay.FilmingCueCalculator
 import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
@@ -1641,6 +1642,18 @@ fun FramingAndActiveSetScreen(
     }
 
     val liveCollectedFrames = remember(liveSession) { mutableListOf<PoseFrame>() }
+    // TRK-1: the last few seconds of camera frames before the set, for "Coach, check camera"
+    val recentPreviewFrames = remember(liveSession) { ArrayDeque<PoseFrame>() }
+    var trackingCheckText by remember(liveSession) { mutableStateOf<String?>(null) }
+    var trackingCheckNonce by remember(liveSession) { mutableIntStateOf(0) }
+    var firstRepTrackingChecked by remember(liveSession) { mutableStateOf(false) }
+    // The spoken tracking-check result stays on screen a little longer than a cue, then clears
+    LaunchedEffect(trackingCheckNonce) {
+        if (trackingCheckNonce > 0 && trackingCheckText != null) {
+            delay(8000.milliseconds)
+            trackingCheckText = null
+        }
+    }
     var latestOutcome by remember(liveSession) { mutableStateOf<LiveFrameOutcome?>(null) }
     var framingPreviewFrame by remember(liveSession) { mutableStateOf<PoseFrame?>(null) }
     var lastObservedSetupGhost by remember(liveSession) { mutableStateOf<CorrectedPoseGhostSpec?>(null) }
@@ -1656,6 +1669,37 @@ fun FramingAndActiveSetScreen(
     val previewView = remember { PreviewView(context) }
     val activeScope = rememberCoroutineScope()
     val latestSetupState by rememberUpdatedState(setupState)
+    val latestThresholds by rememberUpdatedState(thresholds)
+    val latestAppSettings by rememberUpdatedState(appSettings)
+
+    // TRK-1..3: "Coach, check camera" before the set. Asked for out loud, so it is always answered out loud.
+    fun runSpokenTrackingCheck() {
+        val windowMs = (latestThresholds.frmTrackingCheckWindowSec * 1000.0).toLong()
+        val frames = recentPreviewFrames.toList().ifEmpty {
+            // No live camera (file-driven preview): the start of the preview stream is the start position
+            val firstMs = previewFrames.firstOrNull()?.timestampMs ?: 0L
+            previewFrames.takeWhile { it.timestampMs <= firstMs + windowMs }
+        }
+        val result = TrackingCheck.evaluateBeforeSet(frames, latestSetupState.liftType, latestThresholds)
+        cueAudioPlayer.playCue(result.message, frameTimestampMs = null, volume = latestAppSettings.cueVolume)
+        trackingCheckText = result.message
+        trackingCheckNonce += 1
+    }
+
+    // TRK-4: once, right after the first rep of a set, say so when the camera lost the lifter during it.
+    fun maybeSpeakFirstRepTrackingCheck(out: LiveFrameOutcome) {
+        if (firstRepTrackingChecked || !latestAppSettings.firstRepTrackingCheckEnabled) return
+        val firstRep = out.stateSnapshot.completedReps.firstOrNull() ?: return
+        firstRepTrackingChecked = true
+        val ts = firstRep.phaseTimestamps
+        val repFrames = liveCollectedFrames.filter { it.timestampMs in ts.repStartMs..ts.repEndMs }
+        val result = TrackingCheck.evaluateFirstRep(repFrames, latestSetupState.liftType, latestThresholds) ?: return
+        if (latestSetupState.cueTimingMode != CueTimingMode.MODE_C) {
+            cueAudioPlayer.playCue(result.message, out.smoothedFrame.timestampMs, latestAppSettings.cueVolume)
+        }
+        trackingCheckText = result.message
+        trackingCheckNonce += 1
+    }
 
     fun speakSystemCueIfAudible(phrase: String) {
         if (latestSetupState.cueTimingMode != CueTimingMode.MODE_C) {
@@ -1666,6 +1710,8 @@ fun FramingAndActiveSetScreen(
     fun startRecordingNow() {
         recordingElapsedSec = 0
         displayedCueText = null
+        firstRepTrackingChecked = false
+        trackingCheckText = null
         liveCollectedFrames.clear()
         val camSrc = activeCameraSourceRef
         // Reset timestamp origin & frame barrier BEFORE enabling frame collection so t_rec starts cleanly at 0ms
@@ -1751,6 +1797,11 @@ fun FramingAndActiveSetScreen(
                         stopRecordingAndAnalyze()
                     }
                 }
+                VoiceCommand.CHECK_CAMERA -> {
+                    if (!isRecordingSessionActive && voiceCountdownRemaining == 0) {
+                        runSpokenTrackingCheck()
+                    }
+                }
             }
         }
     }
@@ -1810,6 +1861,7 @@ fun FramingAndActiveSetScreen(
                 }
                 liveCollectedFrames.add(pf)
                 latestOutcome = out
+                maybeSpeakFirstRepTrackingCheck(out)
             }
         }
     }
@@ -1862,11 +1914,23 @@ fun FramingAndActiveSetScreen(
                 source.frameStream().collect { pf ->
                     framingPreviewFrame = pf
                     // Only run active rep/fault coaching once user has started recording!
+                    if (!isRecordingSessionActive) {
+                        // TRK-1: keep the last few seconds for "Coach, check camera"
+                        recentPreviewFrames.addLast(pf)
+                        val keepMs = (latestThresholds.frmTrackingCheckWindowSec * 2000.0).toLong()
+                        while (recentPreviewFrames.size > 1 &&
+                            (pf.timestampMs - recentPreviewFrames.first().timestampMs > keepMs ||
+                                recentPreviewFrames.first().timestampMs > pf.timestampMs)
+                        ) {
+                            recentPreviewFrames.removeFirst()
+                        }
+                    }
                     if (isRecordingSessionActive) {
                         liveCollectedFrames.add(pf)
                         val effFps = if (source.poseFpsFlow.value > 0.5) source.poseFpsFlow.value else 25.0
                         val out = liveSession.processFrame(pf, currentPoseFps = effFps)
                         latestOutcome = out
+                        maybeSpeakFirstRepTrackingCheck(out)
 
                         if (out.setupGhostSpec != null) {
                             lastObservedSetupGhost = out.setupGhostSpec
@@ -2087,11 +2151,27 @@ fun FramingAndActiveSetScreen(
                 onShowAngleGuide = { showAngleGuideSheet = true }
             )
 
+            trackingCheckText?.let { checkText ->
+                Surface(
+                    color = Color(0xE60F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("tracking_check_result")
+                ) {
+                    Text(
+                        text = checkText,
+                        color = if (checkText == TrackingCheck.GOOD_MESSAGE) Color(0xFF69F0AE) else Color(0xFFFFCA28),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             if (appSettings.voiceCommandsEnabled) {
                 val hintPhrase = if (recordingVisualActive || voiceCountdownRemaining > 0) {
                     "🎙 Say \"Coach, end set\" when done"
                 } else {
-                    "🎙 Say \"Coach, start\" from the rack"
+                    "🎙 Say \"Coach, start\" or \"Coach, check camera\""
                 }
                 Surface(
                     color = Color(0xCC0F172A),
@@ -3348,6 +3428,24 @@ fun PostSetReviewScreen(
                             lineHeight = 22.sp,
                             modifier = Modifier.testTag("review_summary_text")
                         )
+                        // ASK-1: Ask AI on the summary card too (once there is a review to ask about)
+                        if (askAiState != null && reviewState.report != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            AskAiSection(
+                                cardTag = AskAiCards.SUMMARY_TAG,
+                                issueKey = AskAiCards.SUMMARY_KEY,
+                                card = FollowUpCard(
+                                    title = "Coach summary of the set",
+                                    whatWasSeen = FaultDisplayNames.sanitizeUserText(rawSummary),
+                                    whyItMatters = "",
+                                    cue = "",
+                                    drill = "",
+                                    reps = emptyList(),
+                                    measuredOnDevice = reviewState.report.mode == "rules_only"
+                                ),
+                                state = askAiState
+                            )
+                        }
                     }
                 }
 
@@ -3386,6 +3484,22 @@ fun PostSetReviewScreen(
                                         lineHeight = 20.sp
                                     )
                                 }
+                            }
+                            if (askAiState != null && reviewState.report != null) {
+                                AskAiSection(
+                                    cardTag = AskAiCards.POSITIVES_TAG,
+                                    issueKey = AskAiCards.POSITIVES_KEY,
+                                    card = FollowUpCard(
+                                        title = "What the lifter did well in the set",
+                                        whatWasSeen = positives.joinToString(" "),
+                                        whyItMatters = "",
+                                        cue = "",
+                                        drill = "",
+                                        reps = emptyList(),
+                                        measuredOnDevice = reviewState.report.mode == "rules_only"
+                                    ),
+                                    state = askAiState
+                                )
                             }
                         }
                     }
@@ -3500,6 +3614,26 @@ fun PostSetReviewScreen(
                                         lineHeight = 18.sp
                                     )
                                 }
+                            }
+                            if (askAiState != null && reviewState.report != null) {
+                                AskAiSection(
+                                    cardTag = AskAiCards.NEXT_FOCUS_TAG,
+                                    issueKey = AskAiCards.NEXT_FOCUS_KEY,
+                                    card = FollowUpCard(
+                                        title = "Focus for the next set",
+                                        whatWasSeen = (
+                                            focusItems.mapIndexed { i, item ->
+                                                "${i + 1}. ${item.action}" + (item.context?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+                                            } + listOfNotNull(cameraTipText?.let { "Camera tip: $it" })
+                                        ).joinToString(" "),
+                                        whyItMatters = "",
+                                        cue = "",
+                                        drill = "",
+                                        reps = focusItems.flatMap { it.reps }.distinct().sorted(),
+                                        measuredOnDevice = reviewState.report.mode == "rules_only"
+                                    ),
+                                    state = askAiState
+                                )
                             }
                         }
                     }
@@ -5253,12 +5387,7 @@ fun HistoryScreen(
                                                     setSummary.lastRepVelocityMpS
                                                 )
                                             } else {
-                                                String.format(
-                                                    Locale.US,
-                                                    "Avg speed %.2f m/s • Peak %.2f m/s",
-                                                    setSummary.meanSetVelocityMpS,
-                                                    setSummary.peakSetVelocityMpS
-                                                )
+                                                String.format(Locale.US, "Bar speed %.2f m/s", setSummary.meanSetVelocityMpS)
                                             },
                                             color = Color(0xFF38BDF8),
                                             fontSize = 12.sp,
@@ -5655,6 +5784,25 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("First-Rep Camera Check", color = Color.White, fontSize = 14.sp)
+                        Text(
+                            text = "After the first rep of a set, say so if the camera lost sight of you during it.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = appSettings.firstRepTrackingCheckEnabled,
+                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(firstRepTrackingCheckEnabled = enabled) } },
+                        modifier = Modifier.testTag("switch_first_rep_tracking_check")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Read AI Answers Aloud", color = Color.White, fontSize = 14.sp)
                         Text(
                             text = "When you ask a question by voice. Typed questions are always answered silently.",
@@ -5727,7 +5875,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Hands-Free Voice Commands", color = Color.White, fontSize = 14.sp)
                         Text(
-                            text = "Say \"Coach, start\" to begin recording and \"Coach, end set\" from the rack when you finish",
+                            text = "Say \"Coach, check camera\" to hear if the camera can see you, \"Coach, start\" to begin recording and \"Coach, end set\" when you finish",
                             color = Color(0xFF94A3B8),
                             fontSize = 12.sp
                         )

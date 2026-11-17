@@ -169,7 +169,9 @@ data class ModelAndAppSettings(
     /** ASK-5/ASK-7: read the answer aloud when the question was asked by voice (typed questions stay silent). */
     val askAiSpeakVoiceAnswers: Boolean = true,
     /** ASK-3/ASK-7: how many earlier questions and answers on the same card are sent along with a new question. */
-    val askAiMaxPriorTurns: Int = DEFAULT_ASK_AI_MAX_PRIOR_TURNS
+    val askAiMaxPriorTurns: Int = DEFAULT_ASK_AI_MAX_PRIOR_TURNS,
+    /** TRK-4: after the first rep of a set, say so when the camera lost the lifter during it. */
+    val firstRepTrackingCheckEnabled: Boolean = true
 ) {
     fun effectiveSamplingFps(clipDurationSec: Double): Int {
         return if (clipDurationSec <= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {
@@ -209,9 +211,10 @@ data class ReviewOverlayThresholds(
     /** DL-7 (a): hip vs shoulder rise is compared over this fraction of the bar's travel to the knee (PRD). */
     val dl7EarlyBarTravelFraction: Double = 0.30,
     /**
-     * DL-9 (CUE-7): the lockout angle is only judged when the hip and knee angles can be measured in at least this
-     * share of the frames around the top. When the plates hide the knee at the top (every rep of an RDL), a lone
-     * frame caught on the way up or down is not the lockout, and the check is reported as not evaluated.
+     * DL-9 / DL-10 (CUE-7): lockout checks are only made when the hip and knee angles can be measured in at least
+     * this share of the frames around the top. When the plates hide the legs at the top (every rep of an RDL), a
+     * lone frame caught on the way up or down is not the lockout, and the hip the trunk angle is measured from is
+     * behind the plate too, so both checks are reported as not evaluated.
      */
     val dl9MinMeasuredLockoutFraction: Double = 0.5,
     /** Video tab Issues: how long playback pauses at the exact fault moment. */
@@ -230,7 +233,15 @@ data class ReviewOverlayThresholds(
      */
     val ovlFilmingCueMaxDriftToBoxSize: Double = 0.6,
     /** Filming cue, bench: a rep is shown only when the arm was seen in at most this share of the rep's frames. */
-    val ovlFilmingCueBenchMaxSeenFraction: Double = 0.5
+    val ovlFilmingCueBenchMaxSeenFraction: Double = 0.5,
+    /** TRK-2: "Coach, check camera" looks at the camera frames of the last this-many seconds. */
+    val frmTrackingCheckWindowSec: Double = 2.0,
+    /** TRK-2: a body part the lift needs must be seen in at least this share of those frames. */
+    val frmTrackingCheckMinSeenFraction: Double = 0.8,
+    /** TRK-2/TRK-4: with fewer camera frames than this the check does not give a verdict. */
+    val frmTrackingCheckMinFrames: Double = 10.0,
+    /** TRK-4: after the first rep, a warning is spoken when a needed part was lost in at least this share of the rep. */
+    val frmFirstRepMaxLostFraction: Double = 0.25
 )
 
 @Serializable
@@ -637,6 +648,10 @@ data class ThresholdConfig(
         "ovlFilmingCueBoxPaddingFraction" to ovlFilmingCueBoxPaddingFraction,
         "ovlFilmingCueMaxDriftToBoxSize" to ovlFilmingCueMaxDriftToBoxSize,
         "ovlFilmingCueBenchMaxSeenFraction" to ovlFilmingCueBenchMaxSeenFraction,
+        "frmTrackingCheckWindowSec" to frmTrackingCheckWindowSec,
+        "frmTrackingCheckMinSeenFraction" to frmTrackingCheckMinSeenFraction,
+        "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
+        "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
@@ -700,6 +715,10 @@ data class ThresholdConfig(
     val ovlFilmingCueBoxPaddingFraction: Double get() = reviewOverlay.ovlFilmingCueBoxPaddingFraction
     val ovlFilmingCueMaxDriftToBoxSize: Double get() = reviewOverlay.ovlFilmingCueMaxDriftToBoxSize
     val ovlFilmingCueBenchMaxSeenFraction: Double get() = reviewOverlay.ovlFilmingCueBenchMaxSeenFraction
+    val frmTrackingCheckWindowSec: Double get() = reviewOverlay.frmTrackingCheckWindowSec
+    val frmTrackingCheckMinSeenFraction: Double get() = reviewOverlay.frmTrackingCheckMinSeenFraction
+    val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
+    val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
@@ -881,6 +900,10 @@ data class ThresholdConfig(
                     ovlFilmingCueBoxPaddingFraction = map["ovlFilmingCueBoxPaddingFraction"] ?: d.reviewOverlay.ovlFilmingCueBoxPaddingFraction,
                     ovlFilmingCueMaxDriftToBoxSize = map["ovlFilmingCueMaxDriftToBoxSize"] ?: d.reviewOverlay.ovlFilmingCueMaxDriftToBoxSize,
                     ovlFilmingCueBenchMaxSeenFraction = map["ovlFilmingCueBenchMaxSeenFraction"] ?: d.reviewOverlay.ovlFilmingCueBenchMaxSeenFraction,
+                    frmTrackingCheckWindowSec = map["frmTrackingCheckWindowSec"] ?: d.reviewOverlay.frmTrackingCheckWindowSec,
+                    frmTrackingCheckMinSeenFraction = map["frmTrackingCheckMinSeenFraction"] ?: d.reviewOverlay.frmTrackingCheckMinSeenFraction,
+                    frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
+                    frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,

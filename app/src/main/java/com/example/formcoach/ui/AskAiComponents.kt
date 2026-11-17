@@ -87,6 +87,26 @@ fun AskAiSection(
     card: FollowUpCard,
     state: AskAiScreenState,
     modifier: Modifier = Modifier
+) = AskAiSection(cardTag = cardNumber.toString(), issueKey = issueKey, card = card, state = state, modifier = modifier)
+
+/** Keys and tags of the review cards that are not about one fault (ASK-1: every feedback card). */
+object AskAiCards {
+    const val SUMMARY_KEY = "SUMMARY"
+    const val POSITIVES_KEY = "POSITIVES"
+    const val NEXT_FOCUS_KEY = "NEXT_FOCUS"
+    const val SUMMARY_TAG = "summary"
+    const val POSITIVES_TAG = "positives"
+    const val NEXT_FOCUS_TAG = "focus"
+}
+
+/** [cardTag] names the card in test tags, e.g. `btn_ask_ai_summary` or `btn_ask_ai_2` for the second issue card. */
+@Composable
+fun AskAiSection(
+    cardTag: String,
+    issueKey: String,
+    card: FollowUpCard,
+    state: AskAiScreenState,
+    modifier: Modifier = Modifier
 ) {
     val key = FormCoachController.askAiCardKey(issueKey)
     val thread = state.questions.filter { it.issueKey == key }
@@ -145,13 +165,13 @@ fun AskAiSection(
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth().testTag("ask_ai_section_$cardNumber"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = modifier.fillMaxWidth().testTag("ask_ai_section_$cardTag"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // The thread so far (ASK-6)
         thread.forEachIndexed { index, turn ->
             Surface(
                 color = Color(0xFF111827),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().testTag("ask_ai_turn_${cardNumber}_${index + 1}")
+                modifier = Modifier.fillMaxWidth().testTag("ask_ai_turn_${cardTag}_${index + 1}")
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(AskAiLabels.YOU_ASKED, color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -159,21 +179,21 @@ fun AskAiSection(
                         text = turn.question,
                         color = Color(0xFFE2E8F0),
                         fontSize = 13.sp,
-                        modifier = Modifier.testTag("ask_ai_question_${cardNumber}_${index + 1}")
+                        modifier = Modifier.testTag("ask_ai_question_${cardTag}_${index + 1}")
                     )
                     Text(
                         text = if (turn.usedVideo) AskAiLabels.AI_ANSWER_VIDEO else AskAiLabels.AI_ANSWER,
                         color = Color(0xFF7DD3FC),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.testTag("ask_ai_answer_label_${cardNumber}_${index + 1}")
+                        modifier = Modifier.testTag("ask_ai_answer_label_${cardTag}_${index + 1}")
                     )
                     Text(
                         text = turn.answer,
                         color = Color.White,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
-                        modifier = Modifier.testTag("ask_ai_answer_${cardNumber}_${index + 1}")
+                        modifier = Modifier.testTag("ask_ai_answer_${cardTag}_${index + 1}")
                     )
                 }
             }
@@ -186,7 +206,7 @@ fun AskAiSection(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.testTag("ask_ai_pending_$cardNumber")
+                modifier = Modifier.testTag("ask_ai_pending_$cardTag")
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF7DD3FC))
                 Text(
@@ -202,7 +222,7 @@ fun AskAiSection(
                 color = Color(0xFFFFCA28),
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
-                modifier = Modifier.testTag("ask_ai_error_$cardNumber")
+                modifier = Modifier.testTag("ask_ai_error_$cardTag")
             )
         }
 
@@ -216,7 +236,7 @@ fun AskAiSection(
                     state.onAsk(key, card, latest.question, false, true)
                 },
                 enabled = lookAgainBlocked == null,
-                modifier = Modifier.fillMaxWidth().testTag("btn_ask_ai_look_again_$cardNumber")
+                modifier = Modifier.fillMaxWidth().testTag("btn_ask_ai_look_again_$cardTag")
             ) {
                 Text(AskAiLabels.LOOK_AGAIN, fontSize = 13.sp, maxLines = 1)
             }
@@ -225,7 +245,7 @@ fun AskAiSection(
                 color = Color(0xFF94A3B8),
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
-                modifier = Modifier.testTag("ask_ai_look_again_note_$cardNumber")
+                modifier = Modifier.testTag("ask_ai_look_again_note_$cardTag")
             )
         }
 
@@ -236,7 +256,7 @@ fun AskAiSection(
                     inputOpen = true
                 },
                 enabled = state.disabledReason == null && !cardState.pending,
-                modifier = Modifier.fillMaxWidth().testTag("btn_ask_ai_$cardNumber")
+                modifier = Modifier.fillMaxWidth().testTag("btn_ask_ai_$cardTag")
             ) {
                 Text(
                     text = if (thread.isEmpty()) AskAiLabels.BUTTON else AskAiLabels.ASK_ANOTHER,
@@ -251,7 +271,7 @@ fun AskAiSection(
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
-                    modifier = Modifier.testTag("ask_ai_disabled_reason_$cardNumber")
+                    modifier = Modifier.testTag("ask_ai_disabled_reason_$cardTag")
                 )
             }
         } else {
@@ -265,7 +285,7 @@ fun AskAiSection(
                 minLines = 1,
                 maxLines = 4,
                 enabled = !cardState.pending,
-                modifier = Modifier.fillMaxWidth().testTag("ask_ai_input_$cardNumber")
+                modifier = Modifier.fillMaxWidth().testTag("ask_ai_input_$cardTag")
             )
             val partial = (dictationState as? DictationState.Listening)?.partialText.orEmpty()
             val voiceLine = when {
@@ -279,7 +299,7 @@ fun AskAiSection(
                     color = Color(0xFFCBD5E1),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
-                    modifier = Modifier.testTag("ask_ai_voice_status_$cardNumber")
+                    modifier = Modifier.testTag("ask_ai_voice_status_$cardTag")
                 )
             }
             Row(
@@ -298,7 +318,7 @@ fun AskAiSection(
                             }
                         },
                         enabled = !cardState.pending,
-                        modifier = Modifier.testTag("btn_ask_ai_mic_$cardNumber")
+                        modifier = Modifier.testTag("btn_ask_ai_mic_$cardTag")
                     ) {
                         Text(if (listening) AskAiLabels.STOP_LISTENING else AskAiLabels.SPEAK, fontSize = 13.sp, maxLines = 1)
                     }
@@ -314,7 +334,7 @@ fun AskAiSection(
                         cameFromVoice = false
                         voiceMessage = null
                     },
-                    modifier = Modifier.testTag("btn_ask_ai_cancel_$cardNumber")
+                    modifier = Modifier.testTag("btn_ask_ai_cancel_$cardTag")
                 ) {
                     Text(AskAiLabels.CANCEL, fontSize = 13.sp)
                 }
@@ -328,7 +348,7 @@ fun AskAiSection(
                         voiceMessage = null
                     },
                     enabled = questionText.isNotBlank() && !cardState.pending && state.disabledReason == null,
-                    modifier = Modifier.weight(1f).testTag("btn_ask_ai_send_$cardNumber")
+                    modifier = Modifier.weight(1f).testTag("btn_ask_ai_send_$cardTag")
                 ) {
                     Text(AskAiLabels.SEND, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                 }

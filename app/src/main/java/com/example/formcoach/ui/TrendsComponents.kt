@@ -1480,7 +1480,6 @@ fun SetReviewVbtSummaryAndTable(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text("Rep", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.7f), maxLines = 1, softWrap = false)
                     Text("Speed m/s", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f), maxLines = 1, softWrap = false)
-                    Text("Fastest", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
                     Text("vs best", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
                     Text("ROM", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
                     Text("Up Time", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.85f), maxLines = 1, softWrap = false)
@@ -1509,14 +1508,6 @@ fun SetReviewVbtSummaryAndTable(
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.weight(0.95f)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2f", r.peakVelocityMpS),
-                            color = Color(0xFFCBD5E1),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.weight(0.8f)
                         )
                         Text(
                             text = if (r.velocityDropFromBestPct < 0.5) "Best" else String.format(Locale.US, "-%.0f%%", r.velocityDropFromBestPct),

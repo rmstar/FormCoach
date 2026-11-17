@@ -207,6 +207,20 @@ class RdlRepCountingTest {
             assertFalse("rep ${rep.repNumber}: no soft-lockout flag from frames on the way up", rep.faults.any { it.faultId == "DL-9" })
             assertTrue("rep ${rep.repNumber}: reported as not evaluated", rep.notEvaluated.any { it.faultId == "DL-9" && it.reason == "occlusion" })
         }
+        // Owner decision 2026-11-16: with the legs (and so the hip) behind the plates, "leaning back at the top" is
+        // not judged either.
+        evaluation.repEvaluations.forEach { rep ->
+            assertFalse(rep.faults.any { it.faultId == "DL-10" })
+            assertTrue(rep.notEvaluated.any { it.faultId == "DL-10" && it.reason == "occlusion" })
+        }
+        // With the lockout in view the same lifter's lean-back is still judged (here: a clean lockout, no flag, and
+        // not reported as hidden).
+        val visible = segment(clean)
+        val visibleEval = RulesEngine.evaluateSet(
+            visible.stateMachineSnapshot.completedReps, LiftType.DEADLIFT, visible.nearSide, visible.scalePxPerCm,
+            touchAndGo.anthropometry.heightCm, null, SquatDepthMode.COMPETITION, ThresholdConfig.DEFAULTS, LiftVariant.CONVENTIONAL
+        )
+        assertTrue(visibleEval.repEvaluations.all { rep -> rep.notEvaluated.none { it.faultId == "DL-10" || it.faultId == "DL-9" } })
         // With the share-of-frames requirement removed, the frames caught on the way up are judged as if they were
         // the lockout and the false flag comes back.
         val ungated = evaluate(ThresholdConfig.DEFAULTS.withOverride("dl9MinMeasuredLockoutFraction", 0.0))

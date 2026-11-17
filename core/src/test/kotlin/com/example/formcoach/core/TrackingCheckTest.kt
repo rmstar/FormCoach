@@ -1,0 +1,210 @@
+package com.example.formcoach.core
+
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.dev.SyntheticLiftGenerator
+import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.pose.LandmarkIndex
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.TrackedPart
+import com.example.formcoach.core.pose.TrackingCheck
+import com.example.formcoach.core.pose.TrackingCheckVerdict
+import com.example.formcoach.core.voice.VoiceCommand
+import com.example.formcoach.core.voice.VoiceCommandContextState
+import com.example.formcoach.core.voice.VoiceCommandParser
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * TRK-1..5: the spoken tracking check ("Coach, check camera" before the set, and a warning after the first rep
+ * when the camera lost the lifter during it).
+ */
+class TrackingCheckTest {
+
+    private fun startPosition(lift: LiftType, seconds: Double = 3.0): List<PoseFrame> {
+        val first = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = lift, repCount = 1)).first()
+        return List((seconds * 30).toInt()) { i -> first.copy(frameIndex = i, timestampMs = i * 33L) }
+    }
+
+    private fun PoseFrame.hiding(vararg joints: LandmarkIndex): PoseFrame {
+        val hidden = joints.map { it.index }.toSet()
+        return copy(imageLandmarks = imageLandmarks.mapIndexed { i, lm -> if (i in hidden) lm.copy(visibility = 0.0) else lm })
+    }
+
+    private fun PoseFrame.noPose(): PoseFrame =
+        copy(imageLandmarks = imageLandmarks.map { it.copy(visibility = 0.0) }, numPosesDetected = 0)
+
+    private val lenientJson = Json { ignoreUnknownKeys = true }
+    private val knees = arrayOf(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE)
+    private val ankles = arrayOf(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE)
+
+    // ---- Before the set (TRK-1..3) ----
+
+    @Test
+    fun beforeSet_everythingInView_saysTrackingLooksGood() {
+        for (lift in LiftType.values()) {
+            val result = TrackingCheck.evaluateBeforeSet(startPosition(lift), lift)
+            assertEquals("$lift", TrackingCheckVerdict.GOOD, result.verdict)
+            assertEquals("Tracking looks good.", result.message)
+            assertTrue(result.hiddenParts.isEmpty())
+            assertEquals(TrackingCheck.requiredParts(lift).toSet(), result.seenFraction.keys)
+            assertTrue(result.seenFraction.values.all { it == 1.0 })
+        }
+    }
+
+    @Test
+    fun beforeSet_hiddenParts_areNamedInPlainWords() {
+        val frames = startPosition(LiftType.BACK_SQUAT).map { it.hiding(*knees, *ankles) }
+        val result = TrackingCheck.evaluateBeforeSet(frames, LiftType.BACK_SQUAT)
+        assertEquals(TrackingCheckVerdict.PARTS_HIDDEN, result.verdict)
+        assertEquals(listOf(TrackedPart.KNEES, TrackedPart.FEET), result.hiddenParts)
+        assertEquals("I can't see your knees and feet. Something may be in the way.", result.message)
+
+        val bench = startPosition(LiftType.BENCH_PRESS).map { it.hiding(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW) }
+        assertEquals(
+            "I can't see your elbows. Something may be in the way.",
+            TrackingCheck.evaluateBeforeSet(bench, LiftType.BENCH_PRESS).message
+        )
+        assertEquals("hands, hips and knees", TrackingCheck.spokenList(listOf(TrackedPart.HANDS, TrackedPart.HIPS, TrackedPart.KNEES)))
+    }
+
+    @Test
+    fun beforeSet_onlyThePartsTheLiftNeedsAreRequired() {
+        // The plates normally hide the feet in a side-on deadlift: that is not a problem for the deadlift...
+        val noFeet = startPosition(LiftType.DEADLIFT).map { it.hiding(*ankles) }
+        assertEquals(TrackingCheckVerdict.GOOD, TrackingCheck.evaluateBeforeSet(noFeet, LiftType.DEADLIFT).verdict)
+        // ...but it is for the squat, whose depth is judged from the legs.
+        val squatNoFeet = startPosition(LiftType.BACK_SQUAT).map { it.hiding(*ankles) }
+        assertEquals(listOf(TrackedPart.FEET), TrackingCheck.evaluateBeforeSet(squatNoFeet, LiftType.BACK_SQUAT).hiddenParts)
+        assertTrue(TrackedPart.FEET !in TrackingCheck.requiredParts(LiftType.DEADLIFT))
+        assertTrue(TrackedPart.ELBOWS in TrackingCheck.requiredParts(LiftType.BENCH_PRESS))
+        assertTrue(TrackedPart.KNEES !in TrackingCheck.requiredParts(LiftType.BENCH_PRESS))
+    }
+
+    @Test
+    fun beforeSet_oneSideInViewIsEnough_butAJointOutsideThePictureIsNot() {
+        val frame = startPosition(LiftType.BACK_SQUAT).first()
+        assertTrue(TrackingCheck.isSeen(frame.hiding(LandmarkIndex.LEFT_KNEE), TrackedPart.KNEES))
+        assertTrue(!TrackingCheck.isSeen(frame.hiding(*knees), TrackedPart.KNEES))
+        val feetBelowThePicture = frame.copy(
+            imageLandmarks = frame.imageLandmarks.mapIndexed { i, lm ->
+                if (i == LandmarkIndex.LEFT_ANKLE.index || i == LandmarkIndex.RIGHT_ANKLE.index) lm.copy(y = 1.08) else lm
+            }
+        )
+        assertTrue(!TrackingCheck.isSeen(feetBelowThePicture, TrackedPart.FEET))
+        assertTrue(!TrackingCheck.isSeen(frame.noPose(), TrackedPart.HIPS))
+    }
+
+    @Test
+    fun beforeSet_nobodyInThePicture_orTooFewFrames() {
+        val empty = startPosition(LiftType.BACK_SQUAT).map { it.noPose() }
+        val nobody = TrackingCheck.evaluateBeforeSet(empty, LiftType.BACK_SQUAT)
+        assertEquals(TrackingCheckVerdict.NO_LIFTER, nobody.verdict)
+        assertEquals("I can't see you. Step into the picture.", nobody.message)
+
+        val few = TrackingCheck.evaluateBeforeSet(startPosition(LiftType.BACK_SQUAT).take(4), LiftType.BACK_SQUAT)
+        assertEquals(TrackingCheckVerdict.NOT_ENOUGH_FRAMES, few.verdict)
+        assertEquals("Hold still for a moment and ask again.", few.message)
+        assertEquals(TrackingCheckVerdict.NOT_ENOUGH_FRAMES, TrackingCheck.evaluateBeforeSet(emptyList(), LiftType.DEADLIFT).verdict)
+    }
+
+    @Test
+    fun beforeSet_onlyTheLastSecondsCount_andTheShareNeededIsASetting() {
+        // Knees hidden until 2 s ago (the lifter stepped clear of the rack), in view since
+        val frames = startPosition(LiftType.BACK_SQUAT, seconds = 6.0)
+        val newestMs = frames.last().timestampMs
+        val steppedClear = frames.map { if (it.timestampMs < newestMs - 2_000L) it.hiding(*knees) else it }
+        assertEquals(TrackingCheckVerdict.GOOD, TrackingCheck.evaluateBeforeSet(steppedClear, LiftType.BACK_SQUAT).verdict)
+
+        // Knees hidden in 30% of the last 2 s: seen 70% < 80% needed
+        val window = frames.filter { it.timestampMs >= newestMs - 2_000L }
+        val flickering = window.mapIndexed { i, f -> if (i % 10 < 3) f.hiding(*knees) else f }
+        val strict = TrackingCheck.evaluateBeforeSet(flickering, LiftType.BACK_SQUAT)
+        assertEquals(listOf(TrackedPart.KNEES), strict.hiddenParts)
+        assertEquals(0.7, strict.seenFraction.getValue(TrackedPart.KNEES), 0.03)
+        val lenient = ThresholdConfig.DEFAULTS.withOverride("frmTrackingCheckMinSeenFraction", 0.6)
+        assertEquals(TrackingCheckVerdict.GOOD, TrackingCheck.evaluateBeforeSet(flickering, LiftType.BACK_SQUAT, lenient).verdict)
+    }
+
+    // ---- After the first rep (TRK-4) ----
+
+    /** The frames of one squat rep with the lifter tracked throughout (the generator's walk-off is left out). */
+    private val squatRep: List<PoseFrame> =
+        SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 1))
+            .filter { f -> TrackingCheck.requiredParts(LiftType.BACK_SQUAT).all { TrackingCheck.isSeen(f, it) } }
+
+    @Test
+    fun firstRep_followedWell_saysNothing() {
+        assertNull(TrackingCheck.evaluateFirstRep(squatRep, LiftType.BACK_SQUAT))
+        // A blink (10% of the rep) is not worth interrupting the set for
+        val blink = squatRep.mapIndexed { i, f -> if (i % 10 == 0) f.noPose() else f }
+        assertNull(TrackingCheck.evaluateFirstRep(blink, LiftType.BACK_SQUAT))
+        // Too few frames to judge
+        assertNull(TrackingCheck.evaluateFirstRep(squatRep.take(5).map { it.noPose() }, LiftType.BACK_SQUAT))
+    }
+
+    @Test
+    fun firstRep_lifterOrPartsLost_isSaidOnce_withWhatWasLost() {
+        val lostLifter = squatRep.mapIndexed { i, f -> if (i % 10 < 3) f.noPose() else f }
+        val lost = TrackingCheck.evaluateFirstRep(lostLifter, LiftType.BACK_SQUAT)
+        assertNotNull(lost)
+        assertEquals(TrackingCheckVerdict.NO_LIFTER, lost!!.verdict)
+        assertEquals("I lost sight of you on that rep. Something may be in the way.", lost.message)
+
+        val lostKnees = squatRep.mapIndexed { i, f -> if (i % 10 < 4) f.hiding(*knees) else f }
+        val knee = TrackingCheck.evaluateFirstRep(lostKnees, LiftType.BACK_SQUAT)!!
+        assertEquals(TrackingCheckVerdict.PARTS_HIDDEN, knee.verdict)
+        assertEquals(listOf(TrackedPart.KNEES), knee.hiddenParts)
+        assertEquals("I lost sight of your knees on that rep. Something may be in the way.", knee.message)
+
+        // The share that triggers the warning is a setting
+        val tolerant = ThresholdConfig.DEFAULTS.withOverride("frmFirstRepMaxLostFraction", 0.6)
+        assertNull(TrackingCheck.evaluateFirstRep(lostKnees, LiftType.BACK_SQUAT, tolerant))
+    }
+
+    // ---- Voice command (TRK-1) ----
+
+    @Test
+    fun voice_checkCamera_isHeardOnlyBeforeTheSet_andNeedsTheWakeWord() {
+        fun parse(text: String, state: VoiceCommandContextState = VoiceCommandContextState.FRAMING, enabled: Boolean = true) =
+            VoiceCommandParser.parseTranscript(text, state, enabled)
+        for (said in listOf(
+            "Coach, check camera", "coach check the camera", "Couch, camera check", "Coach, check tracking",
+            "coach check my camera please", "coach check", "coats check camera"
+        )) {
+            assertEquals(said, VoiceCommand.CHECK_CAMERA, parse(said))
+        }
+        assertNull("no wake word", parse("check camera"))
+        assertNull("during the set", parse("Coach, check camera", VoiceCommandContextState.PAUSE))
+        assertNull("on the review screen", parse("Coach, check camera", VoiceCommandContextState.REVIEW))
+        assertNull("voice commands off", parse("Coach, check camera", enabled = false))
+        // The other commands are unchanged
+        assertEquals(VoiceCommand.START_SET, parse("Coach, start"))
+        assertEquals(VoiceCommand.END_SET, parse("Coach, end set", VoiceCommandContextState.PAUSE))
+        assertNull(parse("Coach, check the weather tomorrow"))
+    }
+
+    // ---- Settings (TRK-5) ----
+
+    @Test
+    fun limits_areNamedSettings() {
+        val descriptors = ThresholdConfig.DESCRIPTORS.associateBy { it.key }
+        for ((key, expected) in mapOf(
+            "frmTrackingCheckWindowSec" to 2.0,
+            "frmTrackingCheckMinSeenFraction" to 0.8,
+            "frmTrackingCheckMinFrames" to 10.0,
+            "frmFirstRepMaxLostFraction" to 0.25
+        )) {
+            assertEquals("$key is listed under Framing", "Framing", descriptors[key]?.section)
+            assertEquals(expected, descriptors[key]!!.defaultValue, 1e-9)
+        }
+        assertTrue(ModelAndAppSettings().firstRepTrackingCheckEnabled)
+        val older = lenientJson.decodeFromString(ModelAndAppSettings.serializer(), """{"voiceCommandsEnabled":true}""")
+        assertTrue(older.firstRepTrackingCheckEnabled)
+    }
+}

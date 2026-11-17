@@ -719,6 +719,24 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.waitForIdle()
         assertTrue("SpeechRecognizer must listen in FRAMING when voiceCommandsEnabled", fakeVoice.isActivelyListeningFlow.value)
 
+        // TRK-1..3: "Coach, check camera" before the set is answered out loud and on screen, also when all is well
+        fakeCuePlayer.playedCues.clear()
+        assertEquals(
+            com.example.formcoach.core.voice.VoiceCommand.CHECK_CAMERA,
+            fakeVoice.simulateSpokenTranscript("Coach, check camera")
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("tracking_check_result").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(
+            listOf(com.example.formcoach.core.pose.TrackingCheck.GOOD_MESSAGE),
+            fakeCuePlayer.playedCues.map { it.text }
+        )
+        assertTrue(
+            composeRule.onAllNodesWithText(com.example.formcoach.core.pose.TrackingCheck.GOOD_MESSAGE).fetchSemanticsNodes().isNotEmpty()
+        )
+        assertTrue("the check does not start the set", composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isEmpty())
+
         assertEquals(
             com.example.formcoach.core.voice.VoiceCommand.START_SET,
             fakeVoice.simulateSpokenTranscript("Coach, start")
@@ -726,6 +744,8 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
         }
+        // During the set the command is not listened for (TRK-4 speaks on its own if the first rep was lost)
+        assertEquals(null, fakeVoice.simulateSpokenTranscript("Coach, check camera"))
         // Verify TalkBack semantics on live rep counter AND verify SpeechRecognizer stays continuously listening during recording!
         val repHudSemantics = composeRule.onNodeWithTag("hud_rep_counter").fetchSemanticsNode()
         assertTrue(
@@ -747,6 +767,8 @@ class FormCoachUiFlowRobolectricTest {
                 composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue("Streaming summary should speak aloud on set completion", fakeSpeaker.spokenSummaries.isNotEmpty())
+        // TRK-4: the camera followed the first rep, so nothing was said about losing the lifter
+        assertTrue(fakeCuePlayer.playedCues.none { it.text.contains("lost sight") })
         assertFalse("SpeechRecognizer must turn off on Review screen", fakeVoice.isActivelyListeningFlow.value)
 
         // 3. Optional Post-Set Weight Logger ("+ Log Weight" -> 140 kg), First/Last/% Slowdown Strip & VBT Rep Table
@@ -767,6 +789,8 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("vbt_rep_row_1").assertIsDisplayed()
         // The per-rep table says what its columns mean (each row is one rep; the set average is above it)
         composeRule.onNodeWithTag("vbt_rep_table_explainer").assertExists()
+        // Owner decision 2026-11-16: no "fastest moment inside a rep" column
+        assertTrue(composeRule.onAllNodesWithText("Fastest").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("Each row is one rep", substring = true).assertExists()
         composeRule.onNodeWithText("Speed m/s").assertExists()
         composeRule.onNodeWithText("vs best").assertExists()

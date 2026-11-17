@@ -311,6 +311,35 @@ class AskAiRobolectricTest {
         assertTrue(speaker.spokenSummaries.isEmpty())
     }
 
+    @Test
+    fun `summary, what-you-did-well and next-set-focus cards have Ask AI too, each with its own thread`() {
+        val setId = analyzeSetWithAnIssue()
+        fakeGemini.scriptedFollowUpReplies += text("The summary is about your whole set.")
+        showReview()
+
+        // ASK-1: visible on the first cards of the Coach tab, not only under the issue cards further down
+        for (tag in listOf("summary", "positives", "focus", "1")) {
+            composeRule.onNodeWithTag("btn_ask_ai_$tag").performScrollTo().assertIsEnabled().assertTextEquals(AskAiLabels.BUTTON)
+        }
+
+        composeRule.onNodeWithTag("btn_ask_ai_summary").performScrollTo().performClick()
+        composeRule.onNodeWithTag("ask_ai_input_summary").performScrollTo().performTextInput("What should I work on first?")
+        composeRule.onNodeWithTag("btn_ask_ai_send_summary").performScrollTo().performClick()
+        waitForTag("ask_ai_answer_summary_1")
+        composeRule.onNodeWithTag("ask_ai_answer_summary_1", useUnmergedTree = true).assertTextEquals("The summary is about your whole set.")
+
+        val request = fakeGemini.recordedFollowUpRequests.single()
+        assertEquals("SUMMARY", request.issueKey)
+        assertEquals("Coach summary of the set", request.context.card.title)
+        val shownSummary = controller.reviewDetailState.value.report!!.summary
+        assertTrue("the summary text the lifter sees is what is sent", request.context.card.whatWasSeen.isNotBlank())
+        assertTrue(shownSummary.isNotBlank())
+        assertEquals("SUMMARY", storedQuestions(setId).single().issueKey)
+        // The other cards' threads stay empty
+        assertTrue(composeRule.onAllNodesWithTag("ask_ai_answer_1_1", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("ask_ai_answer_focus_1", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
     // ---- ASK-2, ASK-5: voice ----
 
     @Test

@@ -137,6 +137,14 @@ If allowed by the upload policy, the trimmed recording (sent as recorded in the 
    FRM-7	Lift-specific camera guidance text and a thumbnail illustration per lift: deadlift/squat/OHP — side view, phone at hip height, 3 m; bench — side view at bench height, 2–3 m, showing the whole bar path and the lifter's hips
    FRM-8	All checks are shown as a large checklist; overall state color (red/amber/green) is visible from 4 m; voice announces "Ready" once green for 1 s
    FRM-9	If any side-view-dependent check is red when the set starts anyway, the live checks that depend on it are disabled for that set and the debrief notes the framing problem
+   5.2.1 Spoken tracking check — added 2026-11-16 (owner-approved)
+
+    ID	Requirement
+    TRK-1	Before the set, on the camera screen, saying "Coach, check camera" (wake word required; voice commands must be on) makes the app say whether the camera can see the lifter, and shows the same sentence on screen. The command is not listened for during a set.
+    TRK-2	The verdict uses the camera frames of the last few seconds: every body part the selected lift is counted and judged from (squat: shoulders, hips, knees, feet; deadlift: shoulders, hands, hips, knees; bench: shoulders, elbows, hands; overhead press: shoulders, elbows, hands, hips) must be seen (left or right joint, at the rules' minimum visibility, inside the picture) in a minimum share of those frames. Hidden parts are named in plain words; nobody in the picture and too few frames have their own sentences.
+    TRK-3	The check also speaks when everything is in view ("Tracking looks good."), so silence never means unknown.
+    TRK-4	Once per set, right after the first rep (counted or failed), the app says so when the lifter or a needed part was lost for a minimum share of that rep, naming what was lost. It says nothing when the rep was followed well. A setting turns this off. Limit: it needs the first rep to be detected.
+    TRK-5	The window, the shares and the minimum frame count are named thresholds in Settings; the first-rep check is a named setting.
    5.3 Pose pipeline
    ID	Requirement
    POSE-1	MediaPipe Pose Landmarker, LIVE_STREAM mode, GPU delegate (CPU fallback), one person (num_poses = 1; if multiple people are detected, track the largest/most central and show a "multiple people" indicator).
@@ -294,7 +302,7 @@ Per set: lift, variant, load/units, camera side (near side L/R), framing status,
    9.5 Follow-up questions on feedback cards ("Ask AI") — added 2026-11-16 (owner-approved)
 
     ID	Requirement
-    ASK-1	Every feedback card on the Coach tab (AI-spotted or measured on the phone) has an Ask AI button. It is disabled, with the reason in plain words, when there is no API key, no connection, or uploads are set to Never. "Look at the video again" is offered under the latest text-only answer and follows the upload policy (Wi-Fi only waits for Wi-Fi).
+    ASK-1	Every feedback card on the Coach tab (the coach summary, what you did well, focus for next set, and each issue card, AI-spotted or measured on the phone) has an Ask AI button. It is disabled, with the reason in plain words, when there is no API key, no connection, or uploads are set to Never. "Look at the video again" is offered under the latest text-only answer and follows the upload policy (Wi-Fi only waits for Wi-Fi).
     ASK-2	A question can be typed or spoken. Voice uses the phone's speech recognition for a single utterance (no wake word). The recognised question is shown in the text box before anything is sent.
     ASK-3	The question is sent with that card's content as the lifter sees it (title, what was seen, why it matters, cue, drill, reps, whether it was measured on the phone or spotted by the AI), the set's lift, variation, load, camera view and measured per-rep numbers, and the latest earlier questions and answers on the same card. A count-only set sends no speeds. By default no video is sent; "Look at the video again" re-asks the latest question with the card's clip (or the set's clip) attached, with the sampling rate set explicitly (GEM-3) from Settings.
     ASK-4	Answers are plain English, at most the configured number of sentences, labelled as AI. The AI is told it may not invent measurements and must say so when something was not measured or the camera angle could not show it. An answer that quotes a speed, angle or distance that is not among the numbers it was sent is retried once and, if it still does, not shown (CUE-7).

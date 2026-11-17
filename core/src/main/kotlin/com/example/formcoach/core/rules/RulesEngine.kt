@@ -639,8 +639,13 @@ object RulesEngine {
             }
             if (hEff != null && kEff != null) minOf(hEff, kEff) else null
         }
-        // CUE-7: judged only when the angles can be measured through most of the lockout window (see threshold doc)
-        if (lockoutAngles.isEmpty() || lockoutAngles.size < thresholds.dl9MinMeasuredLockoutFraction * lockoutWindow.size) {
+        // CUE-7: lockout checks are made only when the lockout can be seen, i.e. the hip and knee angles can be
+        // measured through most of the lockout window (see threshold doc). When the plates cover the legs at the top
+        // they cover the hip too, so the trunk angle behind DL-10 is a guess as well (owner decision 2026-11-16:
+        // show nothing when unsure; the AI video review covers these).
+        val lockoutSeen = lockoutAngles.isNotEmpty() &&
+            lockoutAngles.size >= thresholds.dl9MinMeasuredLockoutFraction * lockoutWindow.size
+        if (!lockoutSeen) {
             notEval += NotEvaluatedReason("DL-9", "occlusion")
         } else {
             val maxLockoutMinAngle = lockoutAngles.max()
@@ -663,7 +668,7 @@ object RulesEngine {
         val lockoutInclinations = lockoutWindow.mapNotNull {
             Geometry.trunkInclination(it, nearSide, thresholds)?.degrees
         }
-        if (lockoutInclinations.isEmpty()) {
+        if (lockoutInclinations.isEmpty() || !lockoutSeen) {
             notEval += NotEvaluatedReason("DL-10", "occlusion")
         } else {
             // Hyperextension / leaning back = negative trunk inclination < -dl10MaxHyperextensionDeg

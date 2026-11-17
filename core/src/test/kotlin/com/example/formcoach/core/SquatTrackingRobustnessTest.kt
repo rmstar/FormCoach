@@ -272,6 +272,9 @@ class SquatTrackingRobustnessTest {
 
         assertTrue(VbtPlainLanguage.REP_TABLE_EXPLAINER.contains("Each row is one rep"))
         assertTrue(VbtPlainLanguage.REP_TABLE_EXPLAINER.contains("in that rep"))
+        // Owner decision 2026-11-16: the fastest moment inside one rep is not shown (no coaching use, least reliable number)
+        assertTrue(!VbtPlainLanguage.REP_TABLE_EXPLAINER.contains("Fastest ="))
+        assertTrue(!VbtPlainLanguage.REP_TABLE_EXPLAINER.contains("quickest moment"))
     }
 
     @Test

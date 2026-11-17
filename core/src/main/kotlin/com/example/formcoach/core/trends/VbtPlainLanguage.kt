@@ -30,7 +30,7 @@ object VbtPlainLanguage {
     /** Explains the per-rep speed table: every row is one rep, so its numbers are measured within that rep. */
     const val REP_TABLE_EXPLAINER: String =
         "Each row is one rep. Speed = the bar's average speed on the way up in that rep. " +
-            "Fastest = its quickest moment in that rep. vs best = how much slower than your fastest rep."
+            "vs best = how much slower than your fastest rep."
 
     fun slowdownVsFastestSentence(summary: SetVbtAndTechniqueSummary): String {
         if (summary.countedRepCount < 2) return "Single rep — no slowdown to measure."

@@ -19,7 +19,10 @@ enum class VoiceCommandContextState {
 @Serializable
 enum class VoiceCommand {
     START_SET,
-    END_SET
+    END_SET,
+
+    /** TRK-1: "Coach, check camera" before the set: say whether the camera can see what the lift needs. */
+    CHECK_CAMERA
 }
 
 object VoiceCommandParser {
@@ -71,6 +74,24 @@ object VoiceCommandParser {
         "begin recording"
     )
 
+    private val CHECK_PHRASES = listOf(
+        "check camera",
+        "check the camera",
+        "check my camera",
+        "check cam",
+        "camera check",
+        "check tracking",
+        "check the tracking",
+        "check my tracking",
+        "tracking check",
+        "check framing",
+        "check the framing",
+        // far-field speech recognition often hears "check" as these
+        "czech camera",
+        "chuck camera",
+        "check camra"
+    )
+
     private val START_PREFIX_WORDS = setOf(
         "start",
         "begin",
@@ -120,6 +141,8 @@ object VoiceCommandParser {
         val firstWordAfterWake = afterTokens.first()
 
         val candidate = when {
+            CHECK_PHRASES.any { afterWake.contains(it) } ||
+                (afterTokens.size == 1 && firstWordAfterWake == "check") -> VoiceCommand.CHECK_CAMERA
             END_PHRASES.any { afterWake.contains(it) } ||
                 (afterTokens.size <= 2 && firstWordAfterWake in END_SINGLE_WORDS) -> VoiceCommand.END_SET
             START_PHRASES.any { afterWake.contains(it) } ||
@@ -133,6 +156,10 @@ object VoiceCommandParser {
             }
             VoiceCommand.END_SET -> candidate.takeIf {
                 contextState == VoiceCommandContextState.PAUSE || contextState == VoiceCommandContextState.FRAMING
+            }
+            // Only before the set: during a set the first-rep check speaks on its own (TRK-4)
+            VoiceCommand.CHECK_CAMERA -> candidate.takeIf {
+                contextState == VoiceCommandContextState.FRAMING
             }
         }
     }
