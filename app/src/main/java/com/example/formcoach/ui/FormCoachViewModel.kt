@@ -1762,7 +1762,11 @@ class FormCoachController(
          * safety-bar check, so squat sets filmed through a rack get the right rep count and variation (no AI calls).
          */
         /** v4: squat sets in which the camera kept losing the lifter become count-only (no speeds or form flags). */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 4
+        /**
+         * v5: re-segment once so pulls whose knees are hidden by the plates at the top (RDLs) lock out, and a set
+         * that ends standing keeps its last rep (no AI calls).
+         */
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 5
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

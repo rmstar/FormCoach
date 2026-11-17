@@ -208,6 +208,12 @@ data class ThresholdDescriptor(
 data class ReviewOverlayThresholds(
     /** DL-7 (a): hip vs shoulder rise is compared over this fraction of the bar's travel to the knee (PRD). */
     val dl7EarlyBarTravelFraction: Double = 0.30,
+    /**
+     * DL-9 (CUE-7): the lockout angle is only judged when the hip and knee angles can be measured in at least this
+     * share of the frames around the top. When the plates hide the knee at the top (every rep of an RDL), a lone
+     * frame caught on the way up or down is not the lockout, and the check is reported as not evaluated.
+     */
+    val dl9MinMeasuredLockoutFraction: Double = 0.5,
     /** Video tab Issues: how long playback pauses at the exact fault moment. */
     val ovlIssuePauseSec: Double = 1.5,
     /** Video tab Issues: playback speed when jumping to an issue. */
@@ -300,7 +306,21 @@ data class SegmentationRefinementThresholds(
      */
     val segPoorTrackingLostFraction: Double = 0.25,
     /** Poorly tracked squat set: or when the lifter was lost for at least this long in one stretch inside a rep. */
-    val segPoorTrackingMaxGapSec: Double = 1.0
+    val segPoorTrackingMaxGapSec: Double = 1.0,
+    /**
+     * SEG-2 deadlift lockout when the plates hide the knee at the top (every rep of an RDL): the hip and knee
+     * angles cannot be measured without the knee, so standing tall is judged from the trunk instead. The trunk
+     * must be at least this upright (degrees from horizontal).
+     */
+    val segLockoutUprightBackAngleDeg: Double = 72.0,
+    /**
+     * SEG-2/SEG-4: a last pull that ends standing and is followed by walking off (RDLs back to the rack) is a rep
+     * only when its average and fastest speed are at most this many times the set's typical (median) rep. Hands
+     * rising without the bar, as the lifter stands up after setting it down, move far faster than that.
+     */
+    val segTrailingPullMaxSpeedFraction: Double = 1.3,
+    /** SEG-2/SEG-4: how much of the hold at the top is kept as part of such a last pull (the walk-off is not). */
+    val segTrailingPullHoldSec: Double = 0.5
 )
 
 @Serializable
@@ -609,6 +629,7 @@ data class ThresholdConfig(
         "vbtE1rmLvVelocityErrorMpS" to vbtE1rmLvVelocityErrorMpS,
         "vbtRpePromptFreshWindowSec" to vbtRpePromptFreshWindowSec,
         "dl7EarlyBarTravelFraction" to dl7EarlyBarTravelFraction,
+        "dl9MinMeasuredLockoutFraction" to dl9MinMeasuredLockoutFraction,
         "ovlIssuePauseSec" to ovlIssuePauseSec,
         "ovlIssueSlowMoSpeed" to ovlIssueSlowMoSpeed,
         "ovlAnnotationMomentWindowSec" to ovlAnnotationMomentWindowSec,
@@ -638,6 +659,9 @@ data class ThresholdConfig(
         "segSpeedSettleAfterLossSec" to segSpeedSettleAfterLossSec,
         "segPoorTrackingLostFraction" to segPoorTrackingLostFraction,
         "segPoorTrackingMaxGapSec" to segPoorTrackingMaxGapSec,
+        "segLockoutUprightBackAngleDeg" to segLockoutUprightBackAngleDeg,
+        "segTrailingPullMaxSpeedFraction" to segTrailingPullMaxSpeedFraction,
+        "segTrailingPullHoldSec" to segTrailingPullHoldSec,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -668,6 +692,7 @@ data class ThresholdConfig(
     val vbtRpePromptFreshWindowSec: Double get() = vbtEffort.vbtRpePromptFreshWindowSec
 
     val dl7EarlyBarTravelFraction: Double get() = reviewOverlay.dl7EarlyBarTravelFraction
+    val dl9MinMeasuredLockoutFraction: Double get() = reviewOverlay.dl9MinMeasuredLockoutFraction
     val ovlIssuePauseSec: Double get() = reviewOverlay.ovlIssuePauseSec
     val ovlIssueSlowMoSpeed: Double get() = reviewOverlay.ovlIssueSlowMoSpeed
     val ovlAnnotationMomentWindowSec: Double get() = reviewOverlay.ovlAnnotationMomentWindowSec
@@ -698,6 +723,9 @@ data class ThresholdConfig(
     val segSpeedSettleAfterLossSec: Double get() = segRefinement.segSpeedSettleAfterLossSec
     val segPoorTrackingLostFraction: Double get() = segRefinement.segPoorTrackingLostFraction
     val segPoorTrackingMaxGapSec: Double get() = segRefinement.segPoorTrackingMaxGapSec
+    val segLockoutUprightBackAngleDeg: Double get() = segRefinement.segLockoutUprightBackAngleDeg
+    val segTrailingPullMaxSpeedFraction: Double get() = segRefinement.segTrailingPullMaxSpeedFraction
+    val segTrailingPullHoldSec: Double get() = segRefinement.segTrailingPullHoldSec
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -845,6 +873,7 @@ data class ThresholdConfig(
                 vbtMvtOhpMpS = map["vbtMvtOhpMpS"] ?: d.vbtMvtOhpMpS,
                 reviewOverlay = ReviewOverlayThresholds(
                     dl7EarlyBarTravelFraction = map["dl7EarlyBarTravelFraction"] ?: d.reviewOverlay.dl7EarlyBarTravelFraction,
+                    dl9MinMeasuredLockoutFraction = map["dl9MinMeasuredLockoutFraction"] ?: d.reviewOverlay.dl9MinMeasuredLockoutFraction,
                     ovlIssuePauseSec = map["ovlIssuePauseSec"] ?: d.reviewOverlay.ovlIssuePauseSec,
                     ovlIssueSlowMoSpeed = map["ovlIssueSlowMoSpeed"] ?: d.reviewOverlay.ovlIssueSlowMoSpeed,
                     ovlAnnotationMomentWindowSec = map["ovlAnnotationMomentWindowSec"] ?: d.reviewOverlay.ovlAnnotationMomentWindowSec,
@@ -876,6 +905,9 @@ data class ThresholdConfig(
                     segSpeedSettleAfterLossSec = map["segSpeedSettleAfterLossSec"] ?: d.segRefinement.segSpeedSettleAfterLossSec,
                     segPoorTrackingLostFraction = map["segPoorTrackingLostFraction"] ?: d.segRefinement.segPoorTrackingLostFraction,
                     segPoorTrackingMaxGapSec = map["segPoorTrackingMaxGapSec"] ?: d.segRefinement.segPoorTrackingMaxGapSec,
+                    segLockoutUprightBackAngleDeg = map["segLockoutUprightBackAngleDeg"] ?: d.segRefinement.segLockoutUprightBackAngleDeg,
+                    segTrailingPullMaxSpeedFraction = map["segTrailingPullMaxSpeedFraction"] ?: d.segRefinement.segTrailingPullMaxSpeedFraction,
+                    segTrailingPullHoldSec = map["segTrailingPullHoldSec"] ?: d.segRefinement.segTrailingPullHoldSec,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

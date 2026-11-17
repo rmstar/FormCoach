@@ -639,7 +639,8 @@ object RulesEngine {
             }
             if (hEff != null && kEff != null) minOf(hEff, kEff) else null
         }
-        if (lockoutAngles.isEmpty()) {
+        // CUE-7: judged only when the angles can be measured through most of the lockout window (see threshold doc)
+        if (lockoutAngles.isEmpty() || lockoutAngles.size < thresholds.dl9MinMeasuredLockoutFraction * lockoutWindow.size) {
             notEval += NotEvaluatedReason("DL-9", "occlusion")
         } else {
             val maxLockoutMinAngle = lockoutAngles.max()

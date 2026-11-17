@@ -198,6 +198,9 @@ class LiftStateMachine(
     private var hipSpeedKnown: Boolean = false
     private var trackedAgainSinceMs: Long = Long.MIN_VALUE / 2
     private var consecutiveWalkAwayFrames: Int = 0
+
+    /** True when the rep in progress began after a SEG-5 pause at the bottom (a dead stop), false for touch-and-go. */
+    private var currentRepBeganAfterPause: Boolean = false
     var multiPersonDetected: Boolean = false
         private set
 
@@ -611,6 +614,7 @@ class LiftStateMachine(
 
     private fun beginRep(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double) {
         currentState = SetState.REP
+        currentRepBeganAfterPause = isPausedBetweenReps
         isPausedBetweenReps = false
         pauseCandidateStartMs = null
         repStartMs = setupBuffer.firstOrNull()?.timestampMs ?: frame.timestampMs
@@ -703,19 +707,19 @@ class LiftStateMachine(
                         barAtKneeMs = frame.timestampMs
                         currentSubPhase = RepPhase.BAR_AT_KNEE
                     }
-                    val hipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
+                    val hipAngNullable = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees
                     val kneeAngNullable = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees
                     val backAng = Geometry.backAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
                     val romSoFar = maxBarHeightDuringRepCm - baseBar
                     val aboveKneeForLockout = kneeHeightCm == null || barHeightCm >= kneeHeightCm + 5.0
-                    val kneeOrTorsoLocked = if (kneeAngNullable != null) {
-                        kneeAngNullable >= 136.0
-                    } else {
-                        // Ankle occluded by plates/rack: verify upright trunk inclination instead of failing with kneeAng=0
-                        backAng >= 72.0
-                    }
+                    // Knee or ankle hidden by the plates / rack: the joint angle cannot be measured, so standing
+                    // tall is judged from how upright the trunk is instead of failing the lockout with a 0° angle.
+                    // (At the top of an RDL the plates sit at thigh height and hide the knee on every rep.)
+                    val trunkUpright = backAng >= thresholds.segLockoutUprightBackAngleDeg
+                    val hipLocked = hipAngNullable?.let { it >= 136.0 } ?: trunkUpright
+                    val kneeOrTorsoLocked = kneeAngNullable?.let { it >= 136.0 } ?: trunkUpright
                     val postureLockedOut = romSoFar >= 18.0 && aboveKneeForLockout &&
-                        hipAng >= 136.0 && kneeOrTorsoLocked &&
+                        hipLocked && kneeOrTorsoLocked &&
                         (frame.timestampMs - concentricStartMs) >= minPhaseMs
                     val settledAtTop = abs(smoothedBarVelYCmPerS) <= 22.0 || abs(barVelCmPerS) <= 15.0
                     val reversingAfterTop = smoothedBarVelYCmPerS < -4.0 || (maxBarHeightDuringRepCm - barHeightCm) >= 2.5
@@ -1023,7 +1027,10 @@ class LiftStateMachine(
         return if (cleanBarRom >= 10.0) cleanBarRom else fallbackHipRomCm
     }
 
-    private fun isPostSetDeadliftWalkAway(endFrame: PoseFrame): Boolean {
+    private fun isPostSetDeadliftWalkAway(
+        endFrame: PoseFrame,
+        repFrames: List<PoseFrame> = currentRepFrames
+    ): Boolean {
         val priorCounted = completedReps.filter { it.counted }
         if (liftType != LiftType.DEADLIFT || priorCounted.isEmpty() || scalePxPerCm <= 0.1) {
             return false
@@ -1043,14 +1050,14 @@ class LiftStateMachine(
             return kotlin.math.hypot(s.x - h.x, s.y - h.y)
         }
 
-        val repBarXs = currentRepFrames.mapNotNull(::barXCm)
+        val repBarXs = repFrames.mapNotNull(::barXCm)
         val barXSpanCm = if (repBarXs.size >= 2) (repBarXs.max() - repBarXs.min()) else 0.0
 
         val platformMaxTorsos = priorCounted.mapNotNull { r ->
             r.frames.mapNotNull(::torsoPx).maxOrNull()
         }.sorted()
         val platformTorsoRef = if (platformMaxTorsos.isNotEmpty()) platformMaxTorsos[platformMaxTorsos.size / 2] else null
-        val curMaxTorso = currentRepFrames.mapNotNull(::torsoPx).maxOrNull()
+        val curMaxTorso = repFrames.mapNotNull(::torsoPx).maxOrNull()
         val torsoRatio = if (platformTorsoRef != null && curMaxTorso != null && platformTorsoRef > 15.0) {
             curMaxTorso / platformTorsoRef
         } else {
@@ -1059,7 +1066,7 @@ class LiftStateMachine(
 
         val platformAnkXs = priorCounted.flatMap { r -> r.frames.take(8).mapNotNull(::ankleXCm) }.sorted()
         val platformMedAnkX = if (platformAnkXs.isNotEmpty()) platformAnkXs[platformAnkXs.size / 2] else null
-        val endAnkX = currentRepFrames.takeLast(6).mapNotNull(::ankleXCm).lastOrNull() ?: ankleXCm(endFrame)
+        val endAnkX = repFrames.takeLast(6).mapNotNull(::ankleXCm).lastOrNull() ?: ankleXCm(endFrame)
         val ankShiftFromPlatformCm = if (platformMedAnkX != null && endAnkX != null) {
             abs(endAnkX - platformMedAnkX)
         } else {
@@ -1072,12 +1079,69 @@ class LiftStateMachine(
             ankShiftFromPlatformCm > 22.0
     }
 
-    private fun recordCompletedOrFailedRep(endFrame: PoseFrame, isLockoutAchieved: Boolean) {
+    /**
+     * SEG-2 / SEG-4: a pull set done touch-and-go from the top (RDLs taken from a rack) ends standing: after the
+     * last rep the lifter walks the bar back to the rack instead of lowering it. That last pull is a rep when
+     *  - it locked out on the platform before any walking,
+     *  - it began without a pause at the bottom (SEG-5), i.e. it is the next rep of the same rhythm, and
+     *  - it was no faster than [ThresholdConfig.segTrailingPullMaxSpeedFraction] times the set's typical rep
+     *    (average and fastest speed). With the bar in the hands the last pull of a set is never far quicker than
+     *    the others; hands rising because the lifter let go of the bar and stood up are.
+     *
+     * Returns the frames of the rep up to the end of its hold at the top when the pull is to be kept, or null.
+     */
+    private fun trailingPullLockedOutBeforeWalkAway(): List<PoseFrame>? {
+        val lockMs = lockoutReachedMs ?: return null
+        if (currentRepBeganAfterPause) return null
+        // Keep the short hold at the top too (until the bar starts to move again), so lockout checks see the lifter
+        // standing rather than only the last frames of the way up.
+        val holdEndMs = lockMs + (thresholds.segTrailingPullHoldSec * 1000.0).roundToLong()
+        val keepUntilMs = if (currentSubPhase == RepPhase.ECCENTRIC && eccentricStartMs > lockMs) {
+            minOf(eccentricStartMs, holdEndMs)
+        } else {
+            holdEndMs
+        }
+        val framesToLockout = currentRepFrames.filter { it.timestampMs <= keepUntilMs }
+        val lockoutFrame = framesToLockout.lastOrNull() ?: return null
+        if (isPostSetDeadliftWalkAway(lockoutFrame, framesToLockout)) return null
+
+        val prior = completedReps.filter { it.counted && !it.isFailedRep }
+        val typicalMean = median(prior.map { it.meanConcentricVelocityMpS })
+        val typicalPeak = median(prior.map { it.peakConcentricVelocityMpS })
+        if (typicalMean <= 0.0 || typicalPeak <= 0.0) return null
+        val pullSpeeds = Geometry.centralDifferenceVelocitiesMpS(
+            framesToLockout.filter { it.timestampMs in concentricStartMs..lockMs }.ifEmpty { framesToLockout },
+            nearSide,
+            scalePxPerCm,
+            thresholds
+        ).filter { it > 0.0 }
+        if (pullSpeeds.isEmpty()) return null
+        val maxFraction = thresholds.segTrailingPullMaxSpeedFraction
+        if (pullSpeeds.average() > maxFraction * typicalMean || pullSpeeds.max() > maxFraction * typicalPeak) return null
+        return framesToLockout
+    }
+
+    private fun recordCompletedOrFailedRep(requestedEndFrame: PoseFrame, isLockoutAchieved: Boolean) {
+        var endFrame = requestedEndFrame
+        var setEndsWithThisRep = false
         if (isPostSetDeadliftWalkAway(endFrame)) {
-            lastRepEndTimestampMs?.let { finalizeTrailingPause(it) }
-            currentState = SetState.SET_END
-            currentSubPhase = RepPhase.NONE
-            return
+            val framesToLockout = if (isLockoutAchieved) trailingPullLockedOutBeforeWalkAway() else null
+            if (framesToLockout == null) {
+                lastRepEndTimestampMs?.let { finalizeTrailingPause(it) }
+                currentState = SetState.SET_END
+                currentSubPhase = RepPhase.NONE
+                return
+            }
+            // The rep ends with its hold at the top; the walk to the rack afterwards is not part of it, so the bar
+            // travel is measured over the kept frames only (re-racking can lift the hands higher than the lockout).
+            currentRepFrames.clear()
+            currentRepFrames.addAll(framesToLockout)
+            endFrame = framesToLockout.last()
+            eccentricStartMs = endFrame.timestampMs
+            framesToLockout.mapNotNull { f ->
+                Geometry.barProxy(f, nearSide, thresholds)?.let { (f.frameHeightPx - it.pointPx.y) / scalePxPerCm }
+            }.maxOrNull()?.let { maxBarHeightDuringRepCm = it }
+            setEndsWithThisRep = true
         }
         val lockoutTs = lockoutReachedMs ?: endFrame.timestampMs
         val barRomCm = max(0.0, maxBarHeightDuringRepCm - minBarHeightDuringRepCm)
@@ -1163,6 +1227,11 @@ class LiftStateMachine(
 
         lastRepEndTimestampMs = endFrame.timestampMs
         readyForNextRepFromTop = isLockoutAchieved || (liftType == LiftType.DEADLIFT || liftType == LiftType.OVERHEAD_PRESS)
+        if (setEndsWithThisRep) {
+            currentState = SetState.SET_END
+            currentSubPhase = RepPhase.NONE
+            return
+        }
         transitionToPauseOrSetup(endFrame)
     }
 
