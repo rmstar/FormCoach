@@ -28,6 +28,8 @@ import com.example.formcoach.core.gemini.KinematicRepDurationsSec
 import com.example.formcoach.core.gemini.KinematicSetPayload
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.gemini.PreviousDebriefContext
+import com.example.formcoach.core.gemini.RepCountReconciler
+import com.example.formcoach.core.gemini.RepCountReconciliationOutcome
 import com.example.formcoach.core.gemini.UsageMetadata
 import com.example.formcoach.core.gemini.ValidatedIssue
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
@@ -47,6 +49,7 @@ import com.example.formcoach.core.state.LocalizedSetResult
 import com.example.formcoach.core.state.OverheadPressClassificationResult
 import com.example.formcoach.core.state.OverheadPressVariantClassifier
 import com.example.formcoach.core.state.PhaseTimestamps
+import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SquatClassificationResult
 import com.example.formcoach.core.state.SquatVariantClassifier
@@ -420,78 +423,13 @@ class OfflinePosePass(
             )
         )
 
-        for (repSeg in segmentedReps) {
-            val repEval = if (repSeg.counted && !repSeg.isFailedRep) {
-                ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber && it.counted && !it.isFailedRep }
-            } else {
-                null
-            }
-            val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
-            val repId = dao.insertRep(
-                RepEntity(
-                    setId = setId,
-                    repIndex = repSeg.repNumber,
-                    counted = repSeg.counted && !repSeg.isFailedRep,
-                    // REC-4: Persist phase_timestamps in raw recording time t_rec!
-                    phaseTimestampsJson = json.encodeToString(
-                        PhaseTimestamps.serializer(),
-                        repSeg.phaseTimestamps
-                    ),
-                    durationsJson = kinematicRep?.let {
-                        json.encodeToString(
-                            KinematicRepDurationsSec.serializer(),
-                            it.durations
-                        )
-                    } ?: "{}",
-                    romCm = repSeg.romCm,
-                    barPathJson = kinematicRep?.let {
-                        json.encodeToString(
-                            ListSerializer(BarPathSampleCm.serializer()),
-                            it.barPathCm
-                        )
-                    } ?: "[]",
-                    maxBarDeviationCm = kinematicRep?.maxHorizontalBarDeviationCm ?: 0.0,
-                    peakVelocityMpS = repSeg.peakConcentricVelocityMpS,
-                    meanVelocityMpS = repSeg.meanConcentricVelocityMpS,
-                    anglesAtKeyInstantsJson = kinematicRep?.let {
-                        json.encodeToString(
-                            KeyAnglesAtInstants.serializer(),
-                            it.keyAngles
-                        )
-                    } ?: "{}",
-                    hipShoulderRiseRatio = kinematicRep?.hipVsShoulderRiseRatio,
-                    faultsSummaryJson = json.encodeToString(
-                        ListSerializer(String.serializer()),
-                        repEval?.faults?.map { it.faultId } ?: emptyList()
-                    ),
-                    notEvaluatedJson = json.encodeToString(
-                        ListSerializer(String.serializer()),
-                        repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
-                    ),
-                    isReference = (repSeg.repNumber == ruleEval.bestRepNumber)
-                )
-            )
-            if (repEval != null && repEval.faults.isNotEmpty()) {
-                val faultEntities = repEval.faults.map { f ->
-                    val spokenCue = cueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.delivered }
-                    FaultEntity(
-                        repId = repId,
-                        faultId = f.faultId,
-                        severity = f.severity,
-                        confidence = f.confidence,
-                        phase = f.phase.name,
-                        frameRangeJson = """{"startFrame":${f.startFrameIndex},"endFrame":${f.endFrameIndex},"startMs":${f.startTimestampMs},"endMs":${f.endTimestampMs}}""",
-                        measuredValue = f.measuredValue,
-                        thresholdUsed = f.thresholdUsed,
-                        cueSpoken = spokenCue != null,
-                        cueText = spokenCue?.text,
-                        momentMs = FaultMoments.momentFor(f),
-                        metricUnit = FaultMoments.metricUnitFor(f.faultId, f.metricUnit)
-                    )
-                }
-                dao.insertFaults(faultEntities)
-            }
-        }
+        persistRepsAndFaults(
+            setId = setId,
+            reps = segmentedReps,
+            ruleEval = ruleEval,
+            kinematicPayload = kinematicPayload,
+            cueLogs = cueLogs
+        )
 
         if (cueLogs.isNotEmpty()) {
             dao.insertCueLogs(
@@ -698,6 +636,84 @@ class OfflinePosePass(
             }
         }
 
+        var effectiveReps = segmentedReps
+        var effectiveCountOnlyReps = localized.countOnlyReps?.repCount ?: 0
+        var effectiveRuleEval = ruleEval
+        var effectiveKinematicPayload = kinematicPayload
+        var effectiveKinematicJson = kinematicJson
+        var effectiveReportDto = finalReportDto
+        var effectiveRawReportJson = rawReportJson
+        var effectiveValidatedIssues = validatedIssues
+
+        if (usedGemini) {
+            val repReconciled = RepCountReconciler.reconcile(
+                segmentedReps = segmentedReps,
+                existingCountOnlyReps = effectiveCountOnlyReps,
+                feedback = RepCountReconciler.extractFeedback(effectiveReportDto),
+                thresholds = request.thresholds
+            )
+            if (repReconciled.wasAdjusted) {
+                effectiveReps = repReconciled.keptMeasuredReps
+                effectiveCountOnlyReps = repReconciled.countOnlyReps
+                effectiveRuleEval = RulesEngine.evaluateSet(
+                    reps = effectiveReps,
+                    liftType = request.liftType,
+                    nearSide = localized.nearSide,
+                    scalePxPerCm = localized.scalePxPerCm,
+                    profileHeightCm = request.lifterHeightCm,
+                    squatDepthMode = request.appSettings.squatDepthMode,
+                    baseline = effectiveBaseline,
+                    thresholds = request.thresholds,
+                    variant = effectiveVariant,
+                    cameraViewAngle = cameraViewAngle,
+                    estimatedBoxDepthBelowKneeCm = estimatedBoxDepthCm
+                )
+                effectiveKinematicPayload = KinematicJsonBuilder.buildPayload(
+                    liftType = request.liftType,
+                    variant = effectiveVariant,
+                    load = request.loadKgOrLb,
+                    units = request.loadUnits,
+                    nearSide = localized.nearSide,
+                    framingState = overallFraming,
+                    scalePxPerCm = localized.scalePxPerCm,
+                    poseFpsStats = poseFpsStats,
+                    segmentedReps = effectiveReps,
+                    ruleEvaluation = effectiveRuleEval,
+                    timeMapping = timeMapping,
+                    thresholds = request.thresholds
+                )
+                effectiveKinematicJson = KinematicJsonBuilder.buildJsonString(effectiveKinematicPayload)
+
+                val remappedIssues = if (repReconciled.outcome == RepCountReconciliationOutcome.DROPPED_FALSE_REPS) {
+                    RepCountReconciler.remapIssueReps(effectiveReportDto.issues, repReconciled)
+                } else {
+                    effectiveReportDto.issues
+                }
+                val resolvedNote = effectiveReportDto.repCountNote?.trim()?.takeIf { it.isNotBlank() }
+                    ?: repReconciled.note
+                effectiveReportDto = effectiveReportDto.copy(
+                    issues = remappedIssues,
+                    repCountNote = resolvedNote
+                )
+                effectiveRawReportJson = json.encodeToString(CoachReportDto.serializer(), effectiveReportDto)
+                effectiveValidatedIssues = GeminiContract.validateAndParseReport(
+                    effectiveRawReportJson,
+                    timeMapping
+                ).validatedIssues
+
+                dao.deleteRepsForSet(setId)
+                if (effectiveReps.isNotEmpty()) {
+                    persistRepsAndFaults(
+                        setId = setId,
+                        reps = effectiveReps,
+                        ruleEval = effectiveRuleEval,
+                        kinematicPayload = effectiveKinematicPayload,
+                        cueLogs = cueLogs
+                    )
+                }
+            }
+        }
+
         // REC-6: Delete untrimmed raw video immediately once trimmed clip exists unless retention hours > 0
         val storedVideoPath = if (
             request.appSettings.retainUntrimmedRecordingHours <= 0 &&
@@ -721,7 +737,8 @@ class OfflinePosePass(
                     variant = effectiveVariant.name,
                     status = updatedStatus,
                     videoUri = storedVideoPath,
-                    proxyVideoUri = proxyPath
+                    proxyVideoUri = proxyPath,
+                    countOnlyReps = effectiveCountOnlyReps
                 )
             )
         }
@@ -739,18 +756,18 @@ class OfflinePosePass(
                 actualCostUsd = actualCostUsd,
                 latencyMs = totalGeminiLatencyMs,
                 timeToSummaryMs = timeToSummaryMs,
-                rawJson = rawReportJson,
+                rawJson = effectiveRawReportJson,
                 schemaFailedRawOutput = schemaFailedRaw,
-                summary = finalReportDto.summary,
+                summary = effectiveReportDto.summary,
                 issuesJson = json.encodeToString(
                     ListSerializer(CoachReportIssueDto.serializer()),
-                    finalReportDto.issues
+                    effectiveReportDto.issues
                 ),
-                positivesJson = json.encodeToString(ListSerializer(String.serializer()), finalReportDto.positives),
-                nextSetFocus = finalReportDto.nextSetFocus,
-                safetyFlag = finalReportDto.safetyFlag,
-                disagreementNotes = finalReportDto.disagreementWithMeasurements,
-                cameraFeedback = finalReportDto.cameraFeedback,
+                positivesJson = json.encodeToString(ListSerializer(String.serializer()), effectiveReportDto.positives),
+                nextSetFocus = effectiveReportDto.nextSetFocus,
+                safetyFlag = effectiveReportDto.safetyFlag,
+                disagreementNotes = effectiveReportDto.disagreementWithMeasurements,
+                cameraFeedback = effectiveReportDto.cameraFeedback,
                 createdAt = nowMs
             )
         )
@@ -758,12 +775,12 @@ class OfflinePosePass(
         // 10. Cut 3-6s feedback snippets from stored trimmed clip via TimeBase & compute OVL-7 specs
         val persistedSnippets = cutAndPersistIssueSnippets(
             reportId = reportId,
-            validatedIssues = validatedIssues,
+            validatedIssues = effectiveValidatedIssues,
             timeMapping = timeMapping,
             trimmedFile = trimResult.trimmedFile,
             baseName = request.rawVideoFile.nameWithoutExtension,
             smoothedFrames = localized.smoothedFrames,
-            segmentedReps = segmentedReps,
+            segmentedReps = effectiveReps,
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = request.lifterHeightCm,
@@ -776,16 +793,16 @@ class OfflinePosePass(
             setId = setId,
             reportId = reportId,
             localizedSet = localized,
-            ruleEvaluation = ruleEval,
+            ruleEvaluation = effectiveRuleEval,
             cueLogs = cueLogs,
             timeMapping = timeMapping,
-            kinematicPayload = kinematicPayload,
-            kinematicJson = kinematicJson,
+            kinematicPayload = effectiveKinematicPayload,
+            kinematicJson = effectiveKinematicJson,
             phaseStills = phaseStills,
             trimmedVideoResult = trimResult,
             landmarkStreamFile = landmarkFile,
-            coachReport = finalReportDto,
-            validatedIssues = validatedIssues,
+            coachReport = effectiveReportDto,
+            validatedIssues = effectiveValidatedIssues,
             snippets = persistedSnippets,
             costEstimate = costEstimate,
             usedGemini = usedGemini,
@@ -1035,6 +1052,12 @@ class OfflinePosePass(
             estimate.introductoryCostUsd
         } else 0.0
 
+        var effectiveReps = segmentedReps
+        var effectiveCountOnlyReps = localized.countOnlyReps?.repCount ?: 0
+        var effectiveReport = resp.report
+        var effectiveRawJson = resp.rawResponseJson
+        var effectiveValidatedIssues = resp.validatedIssues
+
         if (resp.usedGemini) {
             estimator.calibrateWithActualUsage(estimate.totalInputTokens, resp.usageMetadata)
             settingsRepository?.recordDetailedGeminiUsage(
@@ -1069,7 +1092,93 @@ class OfflinePosePass(
                     benchClassification = reanalyzeBenchCls
                 )
             }
-            dao.updateSet(setEntity.copy(status = "analyzed", variant = reanalyzedVariant.name))
+            val repReconciled = RepCountReconciler.reconcile(
+                segmentedReps = segmentedReps,
+                existingCountOnlyReps = effectiveCountOnlyReps,
+                feedback = RepCountReconciler.extractFeedback(effectiveReport),
+                thresholds = thresholds
+            )
+            val existingMeasuredCount = dao.getRepsForSet(setId).count { it.counted }
+            val targetMeasuredCount = repReconciled.keptMeasuredReps.count { it.counted && !it.isFailedRep }
+            val shouldSyncReps = repReconciled.wasAdjusted ||
+                existingMeasuredCount != targetMeasuredCount ||
+                setEntity.countOnlyReps != repReconciled.countOnlyReps
+
+            if (repReconciled.wasAdjusted) {
+                effectiveReps = repReconciled.keptMeasuredReps
+                effectiveCountOnlyReps = repReconciled.countOnlyReps
+                val remappedIssues = if (repReconciled.outcome == RepCountReconciliationOutcome.DROPPED_FALSE_REPS) {
+                    RepCountReconciler.remapIssueReps(effectiveReport.issues, repReconciled)
+                } else {
+                    effectiveReport.issues
+                }
+                val resolvedNote = effectiveReport.repCountNote?.trim()?.takeIf { it.isNotBlank() }
+                    ?: repReconciled.note
+                effectiveReport = effectiveReport.copy(
+                    issues = remappedIssues,
+                    repCountNote = resolvedNote
+                )
+                effectiveRawJson = json.encodeToString(CoachReportDto.serializer(), effectiveReport)
+                effectiveValidatedIssues = GeminiContract.validateAndParseReport(
+                    effectiveRawJson,
+                    timeMapping
+                ).validatedIssues
+            }
+
+            if (shouldSyncReps) {
+                dao.deleteRepsForSet(setId)
+                if (effectiveReps.isNotEmpty()) {
+                    val syncedRuleEval = if (repReconciled.wasAdjusted || reanalyzedVariant != variant) {
+                        RulesEngine.evaluateSet(
+                            reps = effectiveReps,
+                            liftType = liftType,
+                            nearSide = localized.nearSide,
+                            scalePxPerCm = localized.scalePxPerCm,
+                            profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+                            baseline = effectiveBaseline,
+                            squatDepthMode = settings.squatDepthMode,
+                            thresholds = thresholds,
+                            variant = reanalyzedVariant,
+                            cameraViewAngle = cameraViewAngle,
+                            estimatedBoxDepthBelowKneeCm = reanalyzeSquatCls?.estimatedBoxDepthBelowKneeCm
+                        )
+                    } else {
+                        ruleEval
+                    }
+                    val syncedKinematic = if (repReconciled.wasAdjusted || reanalyzedVariant != variant) {
+                        KinematicJsonBuilder.buildPayload(
+                            liftType = liftType,
+                            variant = reanalyzedVariant,
+                            load = setEntity.load,
+                            units = units,
+                            nearSide = localized.nearSide,
+                            framingState = framingState,
+                            scalePxPerCm = localized.scalePxPerCm,
+                            poseFpsStats = poseFpsStats,
+                            segmentedReps = effectiveReps,
+                            ruleEvaluation = syncedRuleEval,
+                            timeMapping = timeMapping,
+                            thresholds = thresholds
+                        )
+                    } else {
+                        kinematicPayload
+                    }
+                    persistRepsAndFaults(
+                        setId = setId,
+                        reps = effectiveReps,
+                        ruleEval = syncedRuleEval,
+                        kinematicPayload = syncedKinematic,
+                        cueLogs = emptyList()
+                    )
+                }
+            }
+            dao.updateSet(
+                setEntity.copy(
+                    status = "analyzed",
+                    variant = reanalyzedVariant.name,
+                    countOnlyReps = effectiveCountOnlyReps
+                )
+            )
         }
 
         val newReport = CoachReportEntity(
@@ -1084,26 +1193,26 @@ class OfflinePosePass(
             actualCostUsd = actualCost,
             latencyMs = resp.totalLatencyMs,
             timeToSummaryMs = resp.timeToSummaryMs,
-            rawJson = resp.rawResponseJson,
+            rawJson = effectiveRawJson,
             schemaFailedRawOutput = resp.schemaFailedRawOutput,
-            summary = resp.report.summary,
-            issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), resp.report.issues),
-            positivesJson = json.encodeToString(ListSerializer(String.serializer()), resp.report.positives),
-            nextSetFocus = resp.report.nextSetFocus,
-            safetyFlag = resp.report.safetyFlag,
-            disagreementNotes = resp.report.disagreementWithMeasurements,
-            cameraFeedback = resp.report.cameraFeedback,
+            summary = effectiveReport.summary,
+            issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), effectiveReport.issues),
+            positivesJson = json.encodeToString(ListSerializer(String.serializer()), effectiveReport.positives),
+            nextSetFocus = effectiveReport.nextSetFocus,
+            safetyFlag = effectiveReport.safetyFlag,
+            disagreementNotes = effectiveReport.disagreementWithMeasurements,
+            cameraFeedback = effectiveReport.cameraFeedback,
             createdAt = nowMs
         )
         val reportId = dao.insertCoachReport(newReport)
         cutAndPersistIssueSnippets(
             reportId = reportId,
-            validatedIssues = resp.validatedIssues,
+            validatedIssues = effectiveValidatedIssues,
             timeMapping = timeMapping,
             trimmedFile = setEntity.videoUri?.let(::File) ?: videoFile,
             baseName = "set_${setId}_r${reportId}",
             smoothedFrames = localized.smoothedFrames,
-            segmentedReps = segmentedReps,
+            segmentedReps = effectiveReps,
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
@@ -1404,10 +1513,26 @@ class OfflinePosePass(
             ?: repairOhpCls?.detectedVariant
             ?: repairBenchCls?.detectedVariant
             ?: variant
-        // Merge in the AI video review's visual variant (e.g. a box seen under an SSB squat) so repairs never drop it
-        val priorAiDetectedVariant: String? = dao.getLatestReportForSet(setId)
+        // Merge in the AI video review's visual variant & rep-count fixup so repairs never drop them
+        val existingReport = dao.getLatestReportForSet(setId)
+        val hasRealAiReport = existingReport != null && existingReport.mode != "rules_only"
+        val priorAiDetectedVariant: String? = existingReport
             ?.takeIf { it.mode != "rules_only" }
             ?.let { rep -> runCatching { json.decodeFromString(CoachReportDto.serializer(), rep.rawJson).detectedVariant }.getOrNull() }
+        val priorAiRepFeedback = if (hasRealAiReport) {
+            RepCountReconciler.extractFeedbackFromRawJson(existingReport?.rawJson)
+        } else {
+            null
+        }
+        val repReconciled = RepCountReconciler.reconcile(
+            segmentedReps = segmentedReps,
+            existingCountOnlyReps = localized.countOnlyReps?.repCount ?: 0,
+            feedback = priorAiRepFeedback,
+            thresholds = thresholds
+        )
+        val finalReps = repReconciled.keptMeasuredReps
+        val finalCountOnlyReps = repReconciled.countOnlyReps
+
         val effectiveVariant = if (userPickedVariant) {
             // The lifter's pick is final: repairs re-run the form checks for it but never relabel it
             variant
@@ -1431,7 +1556,7 @@ class OfflinePosePass(
             )
 
         val ruleEval = RulesEngine.evaluateSet(
-            reps = segmentedReps,
+            reps = finalReps,
             liftType = liftType,
             nearSide = localized.nearSide,
             scalePxPerCm = localized.scalePxPerCm,
@@ -1461,77 +1586,25 @@ class OfflinePosePass(
             framingState = framingState,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = poseFpsStats,
-            segmentedReps = segmentedReps,
+            segmentedReps = finalReps,
             ruleEvaluation = ruleEval,
             timeMapping = timeMapping,
             thresholds = thresholds
         )
 
         dao.deleteRepsForSet(setId)
-        for (repSeg in segmentedReps) {
-            val repEval = if (repSeg.counted && !repSeg.isFailedRep) {
-                ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber && it.counted && !it.isFailedRep }
-            } else {
-                null
-            }
-            val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
-            val repId = dao.insertRep(
-                RepEntity(
-                    setId = setId,
-                    repIndex = repSeg.repNumber,
-                    counted = repSeg.counted && !repSeg.isFailedRep,
-                    phaseTimestampsJson = json.encodeToString(PhaseTimestamps.serializer(), repSeg.phaseTimestamps),
-                    durationsJson = kinematicRep?.let {
-                        json.encodeToString(KinematicRepDurationsSec.serializer(), it.durations)
-                    } ?: "{}",
-                    romCm = repSeg.romCm,
-                    barPathJson = kinematicRep?.let {
-                        json.encodeToString(ListSerializer(BarPathSampleCm.serializer()), it.barPathCm)
-                    } ?: "[]",
-                    maxBarDeviationCm = kinematicRep?.maxHorizontalBarDeviationCm ?: 0.0,
-                    peakVelocityMpS = repSeg.peakConcentricVelocityMpS,
-                    meanVelocityMpS = repSeg.meanConcentricVelocityMpS,
-                    anglesAtKeyInstantsJson = kinematicRep?.let {
-                        json.encodeToString(KeyAnglesAtInstants.serializer(), it.keyAngles)
-                    } ?: "{}",
-                    hipShoulderRiseRatio = kinematicRep?.hipVsShoulderRiseRatio,
-                    faultsSummaryJson = json.encodeToString(
-                        ListSerializer(String.serializer()),
-                        repEval?.faults?.map { it.faultId } ?: emptyList()
-                    ),
-                    notEvaluatedJson = json.encodeToString(
-                        ListSerializer(String.serializer()),
-                        repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
-                    ),
-                    isReference = (repSeg.repNumber == ruleEval.bestRepNumber)
-                )
+        if (finalReps.isNotEmpty()) {
+            persistRepsAndFaults(
+                setId = setId,
+                reps = finalReps,
+                ruleEval = ruleEval,
+                kinematicPayload = kinematicPayload,
+                cueLogs = emptyList()
             )
-            if (repEval != null && repEval.faults.isNotEmpty()) {
-                dao.insertFaults(
-                    repEval.faults.map { f ->
-                        FaultEntity(
-                            repId = repId,
-                            faultId = f.faultId,
-                            severity = f.severity,
-                            confidence = f.confidence,
-                            phase = f.phase.name,
-                            frameRangeJson = """{"startFrame":${f.startFrameIndex},"endFrame":${f.endFrameIndex},"startMs":${f.startTimestampMs},"endMs":${f.endTimestampMs}}""",
-                            measuredValue = f.measuredValue,
-                            thresholdUsed = f.thresholdUsed,
-                            cueSpoken = false,
-                            cueText = null,
-                            momentMs = FaultMoments.momentFor(f),
-                            metricUnit = FaultMoments.metricUnitFor(f.faultId, f.metricUnit)
-                        )
-                    }
-                )
-            }
         }
 
         val inferredRecordedAt = setEntity.videoUri?.let { SetProcessingRequest.extractEpochMsFromFileName(File(it)) }
             ?: setEntity.createdAt
-        val existingReport = dao.getLatestReportForSet(setId)
-        val hasRealAiReport = existingReport != null && existingReport.mode != "rules_only"
         dao.updateSet(
             setEntity.copy(
                 variant = effectiveVariant.name,
@@ -1543,7 +1616,7 @@ class OfflinePosePass(
                 trimmedEndMs = safeTrimEnd,
                 status = if (hasRealAiReport) "analyzed" else "rules_only",
                 createdAt = inferredRecordedAt,
-                countOnlyReps = localized.countOnlyReps?.repCount ?: 0
+                countOnlyReps = finalCountOnlyReps
             )
         )
 
@@ -1551,9 +1624,9 @@ class OfflinePosePass(
             val fallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
                 liftType = liftType,
                 ruleEvaluation = ruleEval,
-                segmentedReps = segmentedReps,
+                segmentedReps = finalReps,
                 timeMapping = timeMapping,
-                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
+                countOnlyRepCount = finalCountOnlyReps,
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
             )
             val rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
@@ -1585,21 +1658,21 @@ class OfflinePosePass(
                     trimmedFile = trimmedFile,
                     baseName = "set_${setId}_repair_${reportId}",
                     smoothedFrames = localized.smoothedFrames,
-                    segmentedReps = segmentedReps,
+                    segmentedReps = finalReps,
                     nearSide = localized.nearSide,
                     scalePxPerCm = localized.scalePxPerCm,
                     profileHeightCm = heightCm,
                     thresholds = thresholds
                 )
             }
-            if (allowAiReanalysis && segmentedReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
+            if (allowAiReanalysis && finalReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
                 runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP) }
             }
-        } else if (segmentedReps.any { it.counted && !it.isFailedRep }) {
+        } else if (finalReps.any { it.counted && !it.isFailedRep }) {
             // Reconcile existing AI report's measured issues with repaired rep count & rule evaluation.
             // Skipped when nothing was measured on-device (0 reps or count-only): the AI review saw the video
             // itself, so its issues must not be stripped just because the pose tracking could not follow the reps.
-            val countedLimit = segmentedReps.count { it.counted && !it.isFailedRep }
+            val countedLimit = finalReps.count { it.counted && !it.isFailedRep }
             val activeMeasuredFaultIds = ruleEval.repEvaluations
                 .flatMap { it.faults }
                 .filter { it.severity >= 1 }
@@ -1627,6 +1700,88 @@ class OfflinePosePass(
             }
         }
         true
+    }
+
+    private suspend fun persistRepsAndFaults(
+        setId: Long,
+        reps: List<SegmentedRep>,
+        ruleEval: SetRuleEvaluation,
+        kinematicPayload: KinematicSetPayload,
+        cueLogs: List<CueLogEntry>
+    ) {
+        val dao = database.dao()
+        for (repSeg in reps) {
+            val repEval = if (repSeg.counted && !repSeg.isFailedRep) {
+                ruleEval.repEvaluations.firstOrNull { it.repNumber == repSeg.repNumber && it.counted && !it.isFailedRep }
+            } else {
+                null
+            }
+            val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
+            val repId = dao.insertRep(
+                RepEntity(
+                    setId = setId,
+                    repIndex = repSeg.repNumber,
+                    counted = repSeg.counted && !repSeg.isFailedRep,
+                    // REC-4: Persist phase_timestamps in raw recording time t_rec!
+                    phaseTimestampsJson = json.encodeToString(
+                        PhaseTimestamps.serializer(),
+                        repSeg.phaseTimestamps
+                    ),
+                    durationsJson = kinematicRep?.let {
+                        json.encodeToString(
+                            KinematicRepDurationsSec.serializer(),
+                            it.durations
+                        )
+                    } ?: "{}",
+                    romCm = repSeg.romCm,
+                    barPathJson = kinematicRep?.let {
+                        json.encodeToString(
+                            ListSerializer(BarPathSampleCm.serializer()),
+                            it.barPathCm
+                        )
+                    } ?: "[]",
+                    maxBarDeviationCm = kinematicRep?.maxHorizontalBarDeviationCm ?: 0.0,
+                    peakVelocityMpS = repSeg.peakConcentricVelocityMpS,
+                    meanVelocityMpS = repSeg.meanConcentricVelocityMpS,
+                    anglesAtKeyInstantsJson = kinematicRep?.let {
+                        json.encodeToString(
+                            KeyAnglesAtInstants.serializer(),
+                            it.keyAngles
+                        )
+                    } ?: "{}",
+                    hipShoulderRiseRatio = kinematicRep?.hipVsShoulderRiseRatio,
+                    faultsSummaryJson = json.encodeToString(
+                        ListSerializer(String.serializer()),
+                        repEval?.faults?.map { it.faultId } ?: emptyList()
+                    ),
+                    notEvaluatedJson = json.encodeToString(
+                        ListSerializer(String.serializer()),
+                        repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
+                    ),
+                    isReference = (repSeg.repNumber == ruleEval.bestRepNumber)
+                )
+            )
+            if (repEval != null && repEval.faults.isNotEmpty()) {
+                val faultEntities = repEval.faults.map { f ->
+                    val spokenCue = cueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.delivered }
+                    FaultEntity(
+                        repId = repId,
+                        faultId = f.faultId,
+                        severity = f.severity,
+                        confidence = f.confidence,
+                        phase = f.phase.name,
+                        frameRangeJson = """{"startFrame":${f.startFrameIndex},"endFrame":${f.endFrameIndex},"startMs":${f.startTimestampMs},"endMs":${f.endTimestampMs}}""",
+                        measuredValue = f.measuredValue,
+                        thresholdUsed = f.thresholdUsed,
+                        cueSpoken = spokenCue != null,
+                        cueText = spokenCue?.text,
+                        momentMs = FaultMoments.momentFor(f),
+                        metricUnit = FaultMoments.metricUnitFor(f.faultId, f.metricUnit)
+                    )
+                }
+                dao.insertFaults(faultEntities)
+            }
+        }
     }
 
     private fun decodeVideoFramesOffline(

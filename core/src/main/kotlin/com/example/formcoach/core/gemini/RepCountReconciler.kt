@@ -1,0 +1,238 @@
+package com.example.formcoach.core.gemini
+
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.state.SegmentedRep
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * REP-AI-1..3: Reconciles on-device rep segmentation with the AI video review's visual rep count.
+ *
+ * Policy (owner decisions 2026-11-17):
+ * - If the AI saw FEWER reps and identified the exact non-bar/phantom rep(s) in `false_rep_indices`,
+ *   drop those flagged reps, renumber the remaining measured reps 1..N, and recalculate speed/fatigue
+ *   and form checks from the real reps.
+ * - If the AI saw MORE reps (e.g. phone missed occluded reps), convert the whole set to count-only
+ *   at the AI's rep count (never mix partial measured reps with unmeasured ones).
+ * - If the AI saw FEWER reps without pinpointing which exact reps were false, convert to count-only
+ *   at the AI's rep count rather than guessing which measured rep to delete (CUE-7).
+ */
+@Serializable
+enum class RepCountReconciliationOutcome {
+    UNCHANGED,
+    DROPPED_FALSE_REPS,
+    CONVERTED_TO_COUNT_ONLY,
+    UPDATED_COUNT_ONLY,
+    CLEARED_TO_ZERO
+}
+
+data class AiRepCountFeedback(
+    val observedRepCount: Int?,
+    val falseRepIndices: List<Int>,
+    val repCountNote: String?
+)
+
+data class RepCountReconciliationResult(
+    val outcome: RepCountReconciliationOutcome,
+    val keptMeasuredReps: List<SegmentedRep>,
+    val countOnlyReps: Int,
+    val onDeviceRepCount: Int,
+    val finalRepCount: Int,
+    val droppedOriginalIndices: List<Int> = emptyList(),
+    /** Maps original 1-based measured rep index -> new 1-based index after dropping false reps. */
+    val repIndexRemap: Map<Int, Int> = emptyMap(),
+    val note: String? = null
+) {
+    val wasAdjusted: Boolean
+        get() = outcome != RepCountReconciliationOutcome.UNCHANGED
+}
+
+object RepCountReconciler {
+
+    private val lenientJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    fun extractFeedback(report: CoachReportDto): AiRepCountFeedback = AiRepCountFeedback(
+        observedRepCount = report.observedRepCount,
+        falseRepIndices = report.falseRepIndices,
+        repCountNote = report.repCountNote?.trim()?.takeIf { it.isNotBlank() }
+    )
+
+    fun extractFeedbackFromRawJson(rawJson: String?): AiRepCountFeedback? {
+        if (rawJson.isNullOrBlank()) return null
+        val dto = runCatching {
+            lenientJson.decodeFromString(CoachReportDto.serializer(), rawJson)
+        }.getOrNull() ?: return null
+        if (dto.observedRepCount == null && dto.falseRepIndices.isEmpty()) return null
+        return extractFeedback(dto)
+    }
+
+    fun reconcile(
+        segmentedReps: List<SegmentedRep>,
+        existingCountOnlyReps: Int,
+        feedback: AiRepCountFeedback?,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): RepCountReconciliationResult {
+        val countedMeasured = segmentedReps.filter { it.counted && !it.isFailedRep }
+        val measuredCount = countedMeasured.size
+        val onDeviceCount = if (measuredCount > 0) measuredCount else existingCountOnlyReps.coerceAtLeast(0)
+
+        if (feedback == null) {
+            return RepCountReconciliationResult(
+                outcome = RepCountReconciliationOutcome.UNCHANGED,
+                keptMeasuredReps = segmentedReps,
+                countOnlyReps = if (measuredCount > 0) 0 else existingCountOnlyReps.coerceAtLeast(0),
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = onDeviceCount
+            )
+        }
+
+        val maxPlausible = thresholds.gemAiRepCountMaxPlausibleReps.toInt().coerceAtLeast(1)
+        val observed = feedback.observedRepCount?.takeIf { it in 0..maxPlausible }
+        val countedIndices = countedMeasured.map { it.repNumber }.toSet()
+        val validFalseIndices = feedback.falseRepIndices.distinct().filter { it in countedIndices }.sorted()
+
+        if (observed == null && validFalseIndices.isEmpty()) {
+            return RepCountReconciliationResult(
+                outcome = RepCountReconciliationOutcome.UNCHANGED,
+                keptMeasuredReps = segmentedReps,
+                countOnlyReps = if (measuredCount > 0) 0 else existingCountOnlyReps.coerceAtLeast(0),
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = onDeviceCount
+            )
+        }
+
+        // Case 0: AI confirms zero actual barbell reps occurred in the clip
+        if (observed == 0) {
+            val outcome = if (onDeviceCount == 0) {
+                RepCountReconciliationOutcome.UNCHANGED
+            } else {
+                RepCountReconciliationOutcome.CLEARED_TO_ZERO
+            }
+            return RepCountReconciliationResult(
+                outcome = outcome,
+                keptMeasuredReps = emptyList(),
+                countOnlyReps = 0,
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = 0,
+                droppedOriginalIndices = countedIndices.sorted(),
+                note = feedback.repCountNote ?: if (outcome != RepCountReconciliationOutcome.UNCHANGED) {
+                    "AI video review found 0 completed barbell reps."
+                } else null
+            )
+        }
+
+        // Case 1: Already count-only on-device (no measured reps) -> adopt AI's count if different
+        if (measuredCount == 0) {
+            val target = observed ?: existingCountOnlyReps.coerceAtLeast(0)
+            val outcome = if (target != existingCountOnlyReps.coerceAtLeast(0)) {
+                RepCountReconciliationOutcome.UPDATED_COUNT_ONLY
+            } else {
+                RepCountReconciliationOutcome.UNCHANGED
+            }
+            return RepCountReconciliationResult(
+                outcome = outcome,
+                keptMeasuredReps = emptyList(),
+                countOnlyReps = target,
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = target,
+                note = if (outcome != RepCountReconciliationOutcome.UNCHANGED) {
+                    feedback.repCountNote ?: "AI video review counted $target ${if (target == 1) "rep" else "reps"}."
+                } else null
+            )
+        }
+
+        // Case 2: Measured reps exist & AI identified exact false/phantom rep(s) to remove
+        val targetFromFalseRemoval = measuredCount - validFalseIndices.size
+        if (validFalseIndices.isNotEmpty() && (observed == null || observed == targetFromFalseRemoval)) {
+            if (targetFromFalseRemoval <= 0) {
+                return RepCountReconciliationResult(
+                    outcome = RepCountReconciliationOutcome.CLEARED_TO_ZERO,
+                    keptMeasuredReps = emptyList(),
+                    countOnlyReps = 0,
+                    onDeviceRepCount = onDeviceCount,
+                    finalRepCount = 0,
+                    droppedOriginalIndices = validFalseIndices,
+                    note = feedback.repCountNote ?: "AI video review flagged all detected movements as non-reps."
+                )
+            }
+            val dropSet = validFalseIndices.toSet()
+            val remap = linkedMapOf<Int, Int>()
+            var nextNum = 1
+            val kept = segmentedReps.mapNotNull { rep ->
+                if (rep.counted && !rep.isFailedRep && rep.repNumber in dropSet) {
+                    null
+                } else {
+                    val assigned = nextNum++
+                    remap[rep.repNumber] = assigned
+                    rep.copy(repNumber = assigned)
+                }
+            }
+            val newCounted = kept.count { it.counted && !it.isFailedRep }
+            return RepCountReconciliationResult(
+                outcome = RepCountReconciliationOutcome.DROPPED_FALSE_REPS,
+                keptMeasuredReps = kept,
+                countOnlyReps = 0,
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = newCounted,
+                droppedOriginalIndices = validFalseIndices,
+                repIndexRemap = remap,
+                note = feedback.repCountNote ?: defaultDroppedNote(validFalseIndices, newCounted)
+            )
+        }
+
+        // Case 3: AI agrees with on-device measured count
+        if (observed == null || observed == measuredCount) {
+            return RepCountReconciliationResult(
+                outcome = RepCountReconciliationOutcome.UNCHANGED,
+                keptMeasuredReps = segmentedReps,
+                countOnlyReps = 0,
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = measuredCount
+            )
+        }
+
+        // Case 4: AI says MORE reps (owner decision (b)), OR AI says FEWER without pinpointing exact false reps ->
+        // convert whole set to count-only at the AI's rep count so partial/misaligned per-rep speeds aren't shown.
+        return RepCountReconciliationResult(
+            outcome = RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY,
+            keptMeasuredReps = emptyList(),
+            countOnlyReps = observed,
+            onDeviceRepCount = onDeviceCount,
+            finalRepCount = observed,
+            note = feedback.repCountNote ?: if (observed > measuredCount) {
+                "AI video review counted $observed reps (camera only tracked $measuredCount)."
+            } else {
+                "AI video review counted $observed reps (camera tracked $measuredCount)."
+            }
+        )
+    }
+
+    /**
+     * Updates an AI report's `issues[].reps` after dropping phantom reps so issue badges stay aligned
+     * with the renumbered real reps (e.g., if rep 1 was a walk-out and dropped, old rep 2 -> rep 1).
+     */
+    fun remapIssueReps(
+        issues: List<CoachReportIssueDto>,
+        result: RepCountReconciliationResult
+    ): List<CoachReportIssueDto> {
+        if (result.outcome != RepCountReconciliationOutcome.DROPPED_FALSE_REPS || result.repIndexRemap.isEmpty()) {
+            return issues
+        }
+        val validFinalRange = 1..result.finalRepCount.coerceAtLeast(1)
+        return issues.map { issue ->
+            val remapped = issue.reps.mapNotNull { r ->
+                result.repIndexRemap[r] ?: r.takeIf { it in validFinalRange && r !in result.droppedOriginalIndices }
+            }.distinct().sorted()
+            if (remapped.isNotEmpty()) issue.copy(reps = remapped) else issue
+        }
+    }
+
+    private fun defaultDroppedNote(dropped: List<Int>, finalCount: Int): String {
+        val droppedLabel = if (dropped.size == 1) "Rep ${dropped.first()}" else "Reps ${dropped.joinToString(", ")}"
+        val repWord = if (finalCount == 1) "rep" else "reps"
+        return "$droppedLabel removed after AI video review ($finalCount $repWord counted)."
+    }
+}

@@ -1141,6 +1141,9 @@ enum class FakeGeminiBehavior {
 class FakeGeminiClient(
     var behavior: FakeGeminiBehavior = FakeGeminiBehavior.VALID_FROM_KINEMATICS,
     var simulatedDetectedVariant: String? = null,
+    var simulatedObservedRepCount: Int? = null,
+    var simulatedFalseRepIndices: List<Int> = emptyList(),
+    var simulatedRepCountNote: String? = null,
     private val clock: Clock = SystemClock
 ) : GeminiClient {
 
@@ -1195,7 +1198,11 @@ class FakeGeminiClient(
             timeMapping = request.timeMapping,
             detectedVariant = simulatedDetectedVariant ?: request.kinematicPayload.variant,
             countOnlyRepCount = request.countOnlyRepCount,
-                countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
+            countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
+        ).copy(
+            observedRepCount = simulatedObservedRepCount,
+            falseRepIndices = simulatedFalseRepIndices,
+            repCountNote = simulatedRepCountNote
         )
 
         return when (behavior) {

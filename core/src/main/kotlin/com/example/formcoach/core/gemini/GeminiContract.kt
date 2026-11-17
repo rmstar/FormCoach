@@ -65,7 +65,10 @@ data class CoachReportDto(
     @SerialName("camera_feedback") val cameraFeedback: String? = null,
     @SerialName("safety_flag") val safetyFlag: Boolean,
     @SerialName("safety_reason") val safetyReason: String? = null,
-    @SerialName("detected_variant") val detectedVariant: String? = null
+    @SerialName("detected_variant") val detectedVariant: String? = null,
+    @SerialName("observed_rep_count") val observedRepCount: Int? = null,
+    @SerialName("false_rep_indices") val falseRepIndices: List<Int> = emptyList(),
+    @SerialName("rep_count_note") val repCountNote: String? = null
 )
 
 @Serializable
@@ -139,6 +142,15 @@ object GeminiContract {
         }
         if (dto.safetyFlag && dto.safetyReason.isNullOrBlank()) {
             errors += "safety_reason is required when safety_flag is true"
+        }
+        if (dto.observedRepCount != null && dto.observedRepCount < 0) {
+            errors += "observed_rep_count must be >= 0 (got ${dto.observedRepCount})"
+        }
+        if (dto.falseRepIndices.any { it < 1 }) {
+            errors += "false_rep_indices must contain 1-based rep indices"
+        }
+        if (dto.repCountNote != null && dto.repCountNote.length > 200) {
+            errors += "rep_count_note exceeds 200 characters"
         }
 
         var anyClamped = false
@@ -231,6 +243,9 @@ object GeminiContract {
                 add(kotlinx.serialization.json.JsonPrimitive("safety_flag"))
                 add(kotlinx.serialization.json.JsonPrimitive("safety_reason"))
                 add(kotlinx.serialization.json.JsonPrimitive("detected_variant"))
+                add(kotlinx.serialization.json.JsonPrimitive("observed_rep_count"))
+                add(kotlinx.serialization.json.JsonPrimitive("false_rep_indices"))
+                add(kotlinx.serialization.json.JsonPrimitive("rep_count_note"))
             }
         )
         put(
@@ -365,6 +380,15 @@ object GeminiContract {
                 put("safety_flag", buildJsonObject { put("type", "BOOLEAN") })
                 put("safety_reason", buildJsonObject { put("type", "STRING"); put("nullable", true) })
                 put("detected_variant", buildJsonObject { put("type", "STRING"); put("nullable", true) })
+                put("observed_rep_count", buildJsonObject { put("type", "INTEGER"); put("nullable", true) })
+                put(
+                    "false_rep_indices",
+                    buildJsonObject {
+                        put("type", "ARRAY")
+                        put("items", buildJsonObject { put("type", "INTEGER") })
+                    }
+                )
+                put("rep_count_note", buildJsonObject { put("type", "STRING"); put("nullable", true) })
             }
         )
     }
@@ -378,7 +402,8 @@ object GeminiContract {
     private val STATIC_COACHING_PREFIX: String by lazy {
         val sb = StringBuilder(36_000)
         sb.appendLine("You are an experienced barbell strength coach (powerlifting and general strength). You are direct, specific, use short external cues, and never use hype or motivational filler.")
-        sb.appendLine("GROUND TRUTH RULE: The kinematic JSON provided in the request is measured by on-device pose tracking and is authoritative for angles, timing, bar path, velocity, and rep count. Use the video and phase stills to confirm, to assess visual-only aspects that 33 landmarks cannot capture (lumbar spine neutrality vs flexion, knee tracking/valgus, bar tilt, bracing, grip symmetry, foot stability, bar control), and to flag any disagreement in the `disagreement_with_measurements` field — never by altering or contradicting the measured numbers.")
+        sb.appendLine("GROUND TRUTH RULE: The kinematic JSON provided in the request is measured by on-device pose tracking and is authoritative for angles, timing, bar path, and velocity. Use the video and phase stills to confirm, to assess visual-only aspects that 33 landmarks cannot capture (lumbar spine neutrality vs flexion, knee tracking/valgus, bar tilt, bracing, grip symmetry, foot stability, bar control), and to flag any disagreement in the `disagreement_with_measurements` field — never by altering or contradicting the measured angle/speed numbers.")
+        sb.appendLine("REP COUNT VERIFICATION RULE: Always watch the full video clip and count ONLY completed reps where the lifter is actually holding and moving the barbell through a full rep (never count walking out, unracking, setting the bar down, or standing up empty-handed without the bar). Set `observed_rep_count` to the true number of completed barbell reps you see. If on-device tracking counted a non-bar or phantom movement (e.g., standing up without the bar at the end of a deadlift set), list its 1-based on-device rep number(s) in `false_rep_indices` and briefly explain why in `rep_count_note`. If on-device tracking missed real reps (e.g., hidden behind plates or rack), set `observed_rep_count` to the full count you see and briefly explain in `rep_count_note`. Leave `false_rep_indices` empty and `rep_count_note` null when all detected reps match what you see.")
         sb.appendLine("SCOPE RULE: Comment only on what is visible or measured in this set. Report at most 3 issues, ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start (bracketing the event by 0.5–3.0 seconds). If the set is clean, say so briefly and give one refinement.")
         sb.appendLine("POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. When prior debriefs are provided, state whether previously flagged issues improved, persisted, or worsened in `progress_vs_previous`.")
         sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot').")

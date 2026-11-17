@@ -74,6 +74,7 @@ object CountOnlyLabels {
 fun CountOnlyRepsCard(
     repCount: Int,
     liftType: LiftType,
+    aiRepCountNote: String? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -100,14 +101,46 @@ fun CountOnlyRepsCard(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
+                if (!aiRepCountNote.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFF0E3A4A),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.padding(bottom = 3.dp)
+                    ) {
+                        Text(
+                            text = "AI video count",
+                            color = Color(0xFF7DD3FC),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
-            Text(
-                text = CountOnlyLabels.whatHappened(liftType),
-                color = Color(0xFFFFCA28),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.testTag("review_count_only_reason")
-            )
+            if (!aiRepCountNote.isNullOrBlank()) {
+                Text(
+                    text = aiRepCountNote,
+                    color = Color(0xFFBAE6FD),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.testTag("review_ai_rep_count_note")
+                )
+                Text(
+                    text = "Bar speed and per-rep pose metrics are hidden because the camera did not track every rep.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.testTag("review_count_only_reason")
+                )
+            } else {
+                Text(
+                    text = CountOnlyLabels.whatHappened(liftType),
+                    color = Color(0xFFFFCA28),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.testTag("review_count_only_reason")
+                )
+            }
             Text(
                 text = "For your next set",
                 color = Color(0xFF94A3B8),

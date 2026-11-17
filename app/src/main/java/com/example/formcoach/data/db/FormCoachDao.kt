@@ -133,10 +133,10 @@ interface FormCoachDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCoachReport(report: CoachReportEntity): Long
 
-    @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC LIMIT 1")
+    @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC, id DESC LIMIT 1")
     suspend fun getLatestReportForSet(setId: Long): CoachReportEntity?
 
-    @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC LIMIT 1")
+    @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC, id DESC LIMIT 1")
     fun observeLatestReportForSet(setId: Long): Flow<CoachReportEntity?>
 
     @Query("SELECT * FROM coach_reports ORDER BY created_at DESC")

@@ -241,7 +241,9 @@ data class ReviewOverlayThresholds(
     /** TRK-2/TRK-4: with fewer camera frames than this the check does not give a verdict. */
     val frmTrackingCheckMinFrames: Double = 10.0,
     /** TRK-4: after the first rep, a warning is spoken when a needed part was lost in at least this share of the rep. */
-    val frmFirstRepMaxLostFraction: Double = 0.25
+    val frmFirstRepMaxLostFraction: Double = 0.25,
+    /** REP-AI-1: ignore AI-reported rep counts above this plausible single-set cap so a bad number never corrupts a set. */
+    val gemAiRepCountMaxPlausibleReps: Double = 50.0
 )
 
 @Serializable
@@ -652,6 +654,7 @@ data class ThresholdConfig(
         "frmTrackingCheckMinSeenFraction" to frmTrackingCheckMinSeenFraction,
         "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
         "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
+        "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
@@ -719,6 +722,7 @@ data class ThresholdConfig(
     val frmTrackingCheckMinSeenFraction: Double get() = reviewOverlay.frmTrackingCheckMinSeenFraction
     val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
     val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
+    val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
@@ -904,6 +908,7 @@ data class ThresholdConfig(
                     frmTrackingCheckMinSeenFraction = map["frmTrackingCheckMinSeenFraction"] ?: d.reviewOverlay.frmTrackingCheckMinSeenFraction,
                     frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
                     frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
+                    gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,
@@ -984,7 +989,7 @@ data class ThresholdConfig(
                     key.endsWith("Kg") -> "kg"
                     key.endsWith("Rpe") -> "RPE"
                     key.endsWith("Sets") -> "sets"
-                    key.endsWith("RepsToFailure") -> "reps"
+                    key.endsWith("RepsToFailure") || key.endsWith("Reps") -> "reps"
                     key.endsWith("Cm") -> "cm"
                     key.endsWith("Deg") -> "deg"
                     key.endsWith("Sec") -> "s"

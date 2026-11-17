@@ -126,6 +126,7 @@ import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.gemini.CoachReportIssueDto
 import com.example.formcoach.core.gemini.CostEstimator
 import com.example.formcoach.core.gemini.KinematicRepDurationsSec
+import com.example.formcoach.core.gemini.RepCountReconciler
 import com.example.formcoach.core.live.LiveCoachingSession
 import com.example.formcoach.core.live.LiveCompletedSetSummary
 import com.example.formcoach.core.live.LiveFrameOutcome
@@ -3139,6 +3140,11 @@ fun PostSetReviewScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp).testTag("review_metrics_header")
             )
+            val aiRepCountNote = remember(reviewState.report?.rawJson, reviewState.report?.mode) {
+                reviewState.report
+                    ?.takeIf { it.mode != "rules_only" }
+                    ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson)?.repCountNote }
+            }
             if (countedReps.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -3204,6 +3210,23 @@ fun PostSetReviewScreen(
                         )
                     }
                 }
+                if (!aiRepCountNote.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFF0E2936),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = "Rep count verified by AI video review: $aiRepCountNote",
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("review_ai_rep_count_note")
+                        )
+                    }
+                }
                 if (rpePickerExpanded) {
                     Surface(
                         color = Color(0xFF14202E),
@@ -3225,6 +3248,7 @@ fun PostSetReviewScreen(
                 CountOnlyRepsCard(
                     repCount = countOnlyReps,
                     liftType = reviewLiftType,
+                    aiRepCountNote = aiRepCountNote,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
                 // Filming cue: the moment the camera lost the lifter, searched inside the saved clip only
@@ -3258,6 +3282,22 @@ fun PostSetReviewScreen(
                         videoFile = reviewState.setEntity?.videoUri?.let(::File),
                         videoStartOffsetRawMs = clipStartRawMs,
                         modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+            } else if (!aiRepCountNote.isNullOrBlank()) {
+                Surface(
+                    color = Color(0xFF0E2936),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = aiRepCountNote,
+                        color = Color(0xFFBAE6FD),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("review_ai_rep_count_note")
                     )
                 }
             }
