@@ -213,6 +213,69 @@ class SquatRepairRobolectricTest {
     }
 
     @Test
+    fun `squat set the camera kept losing is saved as count-only, says so, and starts the AI review`() {
+        // Five squats; the lifter is lost for 1.2 s on the way up in every rep (a rack post in the way).
+        val squatSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 5, concentricSec = 1.8, interRepPauseSec = 2.0)
+        val clean = SyntheticLiftGenerator.generateRawFrames(squatSpec)
+        val hipY = clean.map { it.imageLandmark(LandmarkIndex.LEFT_HIP).y }
+        val level = hipY.max() - 0.15 * (hipY.max() - hipY.min())
+        val lostFrom = (1 until clean.size).filter { hipY[it - 1] > level && hipY[it] <= level }
+        assertEquals(5, lostFrom.size)
+        val frames = clean.mapIndexed { i, f ->
+            if (lostFrom.any { i in it until it + 36 }) {
+                f.copy(
+                    numPosesDetected = 0,
+                    imageLandmarks = f.imageLandmarks.map { it.copy(visibility = 0.0) },
+                    worldLandmarks = f.worldLandmarks.map { it.copy(visibility = 0.0) }
+                )
+            } else {
+                f
+            }
+        }
+        val videoFile = File(File(context.filesDir, "sets").apply { mkdirs() }, "set_1794862319183_back_squat.mp4")
+        com.example.formcoach.pipeline.VideoProcessor.writeSyntheticTestMp4IfNeeded(videoFile)
+        val setId = runBlocking {
+            controller.executeSetAnalysisFromFrames(
+                rawFrames = frames,
+                rawVideoFile = videoFile,
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                overrideScalePxPerCm = squatSpec.scalePxPerCm
+            )
+        }.setId
+
+        val dao = database.dao()
+        val set = runBlocking { dao.getSetById(setId) }!!
+        assertEquals(5, set.countOnlyReps)
+        // Nothing measured is stored: no speeds, no form flags.
+        assertTrue(runBlocking { dao.getRepsForSet(setId) }.isEmpty())
+        // Count-only sets start the AI video review (owner decision 2026-11-16), which is told the count.
+        assertEquals(1, fakeGemini.callCount)
+        val request = fakeGemini.recordedRequests.single()
+        assertEquals(5, request.countOnlyRepCount)
+        assertTrue(request.countOnlyLostTrackingFraction!! > 0.10)
+        assertTrue(request.segmentedReps.isEmpty())
+
+        // The on-device report for such a set says what happened and how to film the next one.
+        val report = com.example.formcoach.gemini.RulesOnlyReportBuilder.buildCountOnlyReport(
+            liftType = LiftType.BACK_SQUAT,
+            countOnlyRepCount = 6,
+            lostTrackingFraction = 0.47
+        )
+        assertEquals(
+            "Counted 6 back squat reps, but the camera lost sight of you for about 47% of the set, so some reps may be missing. " +
+                "Bar speed and form checks weren't possible.",
+            report.summary
+        )
+        assertTrue(report.issues.isEmpty() && report.positives.isEmpty())
+        assertEquals(com.example.formcoach.gemini.RulesOnlyReportBuilder.COUNT_ONLY_LOST_LIFTER_CAMERA_FEEDBACK, report.cameraFeedback)
+        assertTrue(report.nextSetFocus.contains("hip height", ignoreCase = true))
+        assertTrue(com.example.formcoach.ui.CountOnlyLabels.whatHappened(LiftType.BACK_SQUAT).contains("Some reps may be missing"))
+        assertTrue(com.example.formcoach.ui.CountOnlyLabels.whatHappened(LiftType.BENCH_PRESS).contains("your arm"))
+        assertTrue(com.example.formcoach.ui.CountOnlyLabels.howToFix(LiftType.BACK_SQUAT).contains("your body"))
+    }
+
+    @Test
     fun `hip-shift arrow runs from the stance centre line to the pelvis`() {
         // Pelvis to the right of the centre line: the arrow points right, the way the hips went.
         val (startRight, endRight) = hipShiftArrowEndpoints(pelvisCenter = Offset(120f, 50f), stanceCenterX = 100f)

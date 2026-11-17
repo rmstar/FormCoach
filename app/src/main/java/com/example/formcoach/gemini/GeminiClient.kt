@@ -34,6 +34,7 @@ import java.io.File
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +84,9 @@ data class DebriefRequest(
     val previousDebriefContexts: List<PreviousDebriefContext> = emptyList(),
     val customPromptAddendum: String? = null,
     /** SEG-2 count-only fallback: reps counted without measurements (0 = not used); only shapes the rules-only fallback text. */
-    val countOnlyRepCount: Int = 0
+    val countOnlyRepCount: Int = 0,
+    /** Set for a poorly tracked set: fraction of the set in which the lifter was not tracked. */
+    val countOnlyLostTrackingFraction: Double? = null
 )
 
 data class GeminiDebriefResponse(
@@ -187,13 +190,23 @@ object RulesOnlyReportBuilder {
     fun buildCountOnlyReport(
         liftType: LiftType,
         countOnlyRepCount: Int,
-        detectedVariant: String? = null
+        detectedVariant: String? = null,
+        lostTrackingFraction: Double? = null
     ): CoachReportDto {
         val guide = FramingEvaluator.cameraSetupGuideFor(liftType)
         val repWord = if (countOnlyRepCount == 1) "rep" else "reps"
+        val liftName = liftType.displayName.lowercase()
+        val summary = if (lostTrackingFraction != null) {
+            // Poorly tracked set: reps done while nothing was tracked are not in the count
+            val lostPct = (lostTrackingFraction * 100.0).roundToInt()
+            "Counted $countOnlyRepCount $liftName $repWord, but the camera lost sight of you for about $lostPct% of the " +
+                "set, so some reps may be missing. Bar speed and form checks weren't possible."
+        } else {
+            "Counted $countOnlyRepCount $liftName $repWord. Bar speed and form checks " +
+                "weren't possible because the camera lost sight of your arm during the reps."
+        }
         return CoachReportDto(
-            summary = ("Counted $countOnlyRepCount ${liftType.displayName.lowercase()} $repWord. Bar speed and form checks " +
-                "weren't possible because the camera lost sight of your arm during the reps.").take(240),
+            summary = summary.take(240),
             overallQuality = OverallQuality.CLEAN,
             issues = emptyList(),
             positives = emptyList(),
@@ -201,7 +214,7 @@ object RulesOnlyReportBuilder {
                 "${guide.distanceRecommendation}.").take(200),
             progressVsPrevious = null,
             disagreementWithMeasurements = null,
-            cameraFeedback = COUNT_ONLY_CAMERA_FEEDBACK.take(160),
+            cameraFeedback = countOnlyCameraFeedback(lostTrackingFraction != null).take(160),
             safetyFlag = false,
             safetyReason = null,
             detectedVariant = detectedVariant
@@ -210,6 +223,12 @@ object RulesOnlyReportBuilder {
 
     const val COUNT_ONLY_CAMERA_FEEDBACK: String =
         "The camera lost sight of your arm during the reps. Keep plates and rack posts out of the line between the camera and your shoulder."
+
+    const val COUNT_ONLY_LOST_LIFTER_CAMERA_FEEDBACK: String =
+        "The camera kept losing sight of you. Keep rack posts and plates out of the line between the camera and your body."
+
+    fun countOnlyCameraFeedback(lifterWasLost: Boolean): String =
+        if (lifterWasLost) COUNT_ONLY_LOST_LIFTER_CAMERA_FEEDBACK else COUNT_ONLY_CAMERA_FEEDBACK
 
     /**
      * GEM-8: Deterministic rules-only fallback report when offline, no API key, or Gemini fails after retry.
@@ -220,12 +239,13 @@ object RulesOnlyReportBuilder {
         segmentedReps: List<SegmentedRep>,
         timeMapping: RecordingTimeMapping,
         detectedVariant: String? = null,
-        countOnlyRepCount: Int = 0
+        countOnlyRepCount: Int = 0,
+        countOnlyLostTrackingFraction: Double? = null
     ): CoachReportDto {
         val countedReps = segmentedReps.filter { it.counted && !it.isFailedRep }
         val repCount = countedReps.size
         if (repCount == 0 && countOnlyRepCount > 0) {
-            return buildCountOnlyReport(liftType, countOnlyRepCount, detectedVariant)
+            return buildCountOnlyReport(liftType, countOnlyRepCount, detectedVariant, countOnlyLostTrackingFraction)
         }
         val lastRepNum = countedReps.lastOrNull()?.repNumber ?: 1
         val allFaultsByRep = ruleEvaluation.repEvaluations.flatMap { repEval ->
@@ -632,7 +652,8 @@ class RealGeminiClient(
                 ruleEvaluation = request.ruleEvaluation,
                 segmentedReps = request.segmentedReps,
                 timeMapping = request.timeMapping,
-                countOnlyRepCount = request.countOnlyRepCount
+                countOnlyRepCount = request.countOnlyRepCount,
+                countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
             )
             onSummaryReady(fallback.summary)
             val validated = GeminiContract.validateAndParseReport(
@@ -791,7 +812,8 @@ class RealGeminiClient(
             ruleEvaluation = request.ruleEvaluation,
             segmentedReps = request.segmentedReps,
             timeMapping = request.timeMapping,
-            countOnlyRepCount = request.countOnlyRepCount
+            countOnlyRepCount = request.countOnlyRepCount,
+                countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
         )
         if (summaryEmittedAtMs == null) {
             onSummaryReady(fallback.summary)
@@ -1108,7 +1130,8 @@ class FakeGeminiClient(
             segmentedReps = request.segmentedReps,
             timeMapping = request.timeMapping,
             detectedVariant = simulatedDetectedVariant ?: request.kinematicPayload.variant,
-            countOnlyRepCount = request.countOnlyRepCount
+            countOnlyRepCount = request.countOnlyRepCount,
+                countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
         )
 
         return when (behavior) {

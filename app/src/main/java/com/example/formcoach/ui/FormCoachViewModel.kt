@@ -1486,7 +1486,8 @@ class FormCoachController(
          * v3: re-segment once with glitch-frame rejection, the stricter failed-squat-rep rule and the side-view-only
          * safety-bar check, so squat sets filmed through a rack get the right rep count and variation (no AI calls).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 3
+        /** v4: squat sets in which the camera kept losing the lifter become count-only (no speeds or form flags). */
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 4
 
         fun defaultFixtureSpecForLift(liftType: LiftType): SyntheticSetSpec = when (liftType) {
             LiftType.DEADLIFT -> SyntheticSetSpec(

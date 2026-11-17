@@ -609,7 +609,8 @@ class OfflinePosePass(
                 lifterCoachNotes = profile?.coachNotes.orEmpty(),
                 previousDebriefContexts = previousContexts,
                 customPromptAddendum = request.liveFramingDegradedNote,
-                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
+                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
+                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
             )
             val resp = geminiClient.generateDebrief(debriefReq, onStreamingSummary)
             usedGemini = resp.usedGemini
@@ -663,7 +664,8 @@ class OfflinePosePass(
                 segmentedReps = segmentedReps,
                 timeMapping = timeMapping,
                 detectedVariant = effectiveVariant.name,
-                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
+                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
+                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
             )
             val fallback = if (!request.liveFramingDegradedNote.isNullOrBlank() && baseFallback.cameraFeedback == null) {
                 baseFallback.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
@@ -1021,7 +1023,8 @@ class OfflinePosePass(
             lifterCoachNotes = profile?.coachNotes.orEmpty(),
             previousDebriefContexts = prevContexts,
             customPromptAddendum = customPromptAddendum,
-            countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
+            countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
+                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)
@@ -1550,7 +1553,8 @@ class OfflinePosePass(
                 ruleEvaluation = ruleEval,
                 segmentedReps = segmentedReps,
                 timeMapping = timeMapping,
-                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0
+                countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
+                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
             )
             val rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
             val validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues

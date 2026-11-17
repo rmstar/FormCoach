@@ -129,7 +129,13 @@ object SetLocalizer {
             // Unsmoothed frames: smoothing lags the quick turnaround at the top of touch-and-go reps.
             CountOnlyRepCounter.estimate(sanitizedRawFrames, liftType, nearSide, thresholds)
         } else {
-            null
+            poorlyTrackedSquatCount(liftType, smoothedFrames, snap, nearSide, thresholds)
+        }
+        // A count-only set carries no measured reps downstream: no speeds, no form rules, no trends.
+        val reportedSnap = if (countOnlyReps != null && snap.completedReps.isNotEmpty()) {
+            snap.copy(repCount = 0, failedRepCount = 0, completedReps = emptyList())
+        } else {
+            snap
         }
 
         val firstRecordingMs = smoothedFrames.first().timestampMs
@@ -166,10 +172,63 @@ object SetLocalizer {
             requestedTrimEndRawMs = requestedTrimEndRawMs,
             frameClassifications = classifications,
             smoothedFrames = smoothedFrames,
-            stateMachineSnapshot = snap,
+            stateMachineSnapshot = reportedSnap,
             countOnlyReps = countOnlyReps
         )
     }
+
+    /**
+     * Owner decision 2026-11-16: a squat set in which the camera kept losing the lifter is reported as count-only.
+     * Speeds, depth and lockout measured across frames that were never seen are not measurements, and showing
+     * them produced false "stand all the way up" flags. Returns the reps that were seen, or null when the set
+     * was tracked well enough to measure.
+     */
+    private fun poorlyTrackedSquatCount(
+        liftType: LiftType,
+        smoothedFrames: List<PoseFrame>,
+        snap: StateMachineSnapshot,
+        nearSide: BodySide,
+        thresholds: ThresholdConfig
+    ): CountOnlyRepEstimate? {
+        if (liftType != LiftType.BACK_SQUAT) return null
+        val counted = snap.completedReps.filter { it.counted && !it.isFailedRep }
+        if (counted.isEmpty()) return null
+        val setStartMs = counted.first().phaseTimestamps.repStartMs
+        val setEndMs = counted.last().phaseTimestamps.repEndMs
+        val inSet = smoothedFrames.filter { it.timestampMs in setStartMs..setEndMs }
+        if (inSet.isEmpty()) return null
+        val lostFraction = inSet.count { !isTracked(it, nearSide, thresholds) }.toDouble() / inSet.size
+
+        // Longest stretch without a tracked frame inside any one rep (descent to lockout)
+        val longestGapInRepMs = counted.maxOf { rep ->
+            val fromMs = rep.phaseTimestamps.eccentricStartMs
+            val toMs = rep.phaseTimestamps.lockoutMs
+            var lastSeenMs = fromMs
+            var longestMs = 0L
+            for (frame in rep.frames) {
+                if (frame.timestampMs !in fromMs..toMs) continue
+                longestMs = max(longestMs, frame.timestampMs - lastSeenMs)
+                lastSeenMs = frame.timestampMs
+            }
+            max(longestMs, toMs - lastSeenMs)
+        }
+        val poorlyTracked = lostFraction >= thresholds.segPoorTrackingLostFraction ||
+            longestGapInRepMs >= (thresholds.segPoorTrackingMaxGapSec * 1000.0).roundToLong()
+        if (!poorlyTracked) return null
+        return CountOnlyRepEstimate(
+            repCount = counted.size,
+            reps = counted.map { CountOnlyRep(startMs = it.phaseTimestamps.repStartMs, endMs = it.phaseTimestamps.repEndMs) },
+            lostTrackingFraction = lostFraction
+        )
+    }
+
+    private fun isTracked(frame: PoseFrame, nearSide: BodySide, thresholds: ThresholdConfig): Boolean =
+        frame.numPosesDetected >= 1 && Geometry.effectiveJoint2D(
+            frame,
+            SideLandmarkIndices.hip(nearSide),
+            SideLandmarkIndices.hip(nearSide.opposite()),
+            thresholds
+        ) != null
 
     /**
      * Strips any leading pre-reset camera frames emitted before the recording presentation clock

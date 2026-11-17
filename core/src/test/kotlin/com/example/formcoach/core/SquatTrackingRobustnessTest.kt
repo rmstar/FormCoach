@@ -167,8 +167,16 @@ class SquatTrackingRobustnessTest {
         // Lost for 2.5 s on the way up (well under the idle limit on its own), then seen again near the top.
         val lostBriefly = frames.mapIndexed { i, f -> if (i in (thirdBottom + 15) until (thirdBottom + 90)) f.lost() else f }
         val kept = SetLocalizer.localizeAndSegment(lostBriefly, LiftType.BACK_SQUAT, slowSpec.anthropometry.heightCm)
-        assertEquals(3, kept.stateMachineSnapshot.repCount)
+        // All three reps are found and the set runs to the last one. (Because the lifter was unseen for 2.5 s of a
+        // rep, the set is reported as count-only rather than measured: see the poorly-tracked-set test.)
+        assertEquals(3, kept.countOnlyReps?.repCount)
         assertTrue("the set runs to the last rep", kept.setEndRawMs >= frames[thirdBottom + 90].timestampMs)
+        // With the count-only rule out of the picture the same three reps are measured, so the set itself continued.
+        val measured = SetLocalizer.localizeAndSegment(
+            lostBriefly, LiftType.BACK_SQUAT, slowSpec.anthropometry.heightCm,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("segPoorTrackingMaxGapSec", 10.0).withOverride("segPoorTrackingLostFraction", 1.0)
+        )
+        assertEquals(3, measured.stateMachineSnapshot.repCount)
 
         // Lost for longer than the idle limit: the set does end.
         val gone = frames.take(thirdBottom + 15) + List(300) { k ->
@@ -267,10 +275,60 @@ class SquatTrackingRobustnessTest {
     }
 
     @Test
+    fun `squat set in which the camera kept losing the lifter is count-only, a well tracked one is measured`() {
+        // Lost for 1.2 s on the way up in every rep: nothing measured across that gap can be trusted.
+        val lostEachRep = withTrackingTrouble(ascentIndices(0.15), List(36) { lost })
+        val poor = SetLocalizer.localizeAndSegment(lostEachRep, LiftType.BACK_SQUAT, spec.anthropometry.heightCm)
+        val countOnly = poor.countOnlyReps
+        assertTrue(countOnly != null)
+        assertEquals(5, countOnly!!.repCount)
+        assertEquals(5, countOnly.reps.size)
+        assertTrue("says how much of the set was not tracked", countOnly.lostTrackingFraction!! in 0.10..0.40)
+        // No measured reps are passed on: no speeds, no form rules, no trends.
+        assertEquals(0, poor.stateMachineSnapshot.repCount)
+        assertTrue(poor.stateMachineSnapshot.completedReps.isEmpty())
+        // The set is still located in the recording (the saved clip is not cut short).
+        assertTrue(poor.setEndRawMs >= countOnly.reps.last().endMs)
+
+        // A few lost or misplaced frames per rep is normal: the set stays measured.
+        val fine = SetLocalizer.localizeAndSegment(
+            withTrackingTrouble(ascentIndices(0.25), listOf(lost, misplaced, lost)), LiftType.BACK_SQUAT, spec.anthropometry.heightCm
+        )
+        assertEquals(null, fine.countOnlyReps)
+        assertEquals(5, fine.stateMachineSnapshot.repCount)
+        assertEquals(null, SetLocalizer.localizeAndSegment(clean, LiftType.BACK_SQUAT, spec.anthropometry.heightCm).countOnlyReps)
+
+        // Tunable: with the limits raised the same set is measured again.
+        val lenient = ThresholdConfig.DEFAULTS.withOverride("segPoorTrackingLostFraction", 0.9).withOverride("segPoorTrackingMaxGapSec", 5.0)
+        assertEquals(null, SetLocalizer.localizeAndSegment(lostEachRep, LiftType.BACK_SQUAT, spec.anthropometry.heightCm, thresholds = lenient).countOnlyReps)
+
+        // Only squats were approved for this: a deadlift with the same kind of gap is left as it was.
+        val dlSpec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, concentricSec = 2.4)
+        val dlFrames = SyntheticLiftGenerator.generateRawFrames(dlSpec)
+        val dlLost = dlFrames.mapIndexed { i, f -> if (i % 150 in 60 until 96) f.lost() else f }
+        assertEquals(null, SetLocalizer.localizeAndSegment(dlLost, LiftType.DEADLIFT, dlSpec.anthropometry.heightCm).countOnlyReps)
+    }
+
+    @Test
+    fun `hip-shift and knee-cave pictures are only drawn from straight in front or behind`() {
+        for (id in listOf("SQ-11", "SQ-8", "sq-11 ")) {
+            assertEquals(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.OBLIQUE))
+            assertEquals(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.SIDE))
+            assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.FRONT_REAR))
+        }
+        // Other drawings are not affected by this rule.
+        for (id in listOf("SQ-2", "DL-7", "SQ-1", "OP-1")) {
+            assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.OBLIQUE))
+        }
+        assertTrue(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON.contains("The AI spotted it in the video"))
+    }
+
+    @Test
     fun `new limits are surfaced in Settings`() {
         listOf(
             "segGlitchMaxDeviationToTorso", "segGlitchNeighborFrames", "segGlitchWindowSec",
-            "segFailedRepMinDropFraction", "segTopReversalMinTopSec", "segTopReversalMinTopFrames", "segSpeedSettleAfterLossSec"
+            "segFailedRepMinDropFraction", "segTopReversalMinTopSec", "segTopReversalMinTopFrames", "segSpeedSettleAfterLossSec",
+            "segPoorTrackingLostFraction", "segPoorTrackingMaxGapSec"
         ).forEach { key ->
             val descriptor = ThresholdConfig.DESCRIPTORS.firstOrNull { it.key == key }
             assertTrue("$key is surfaced in Settings", descriptor != null && descriptor.section == "Segmentation")

@@ -269,7 +269,15 @@ data class SegmentationRefinementThresholds(
      * Squat lockout: after the lifter was lost and found again, a "standing still" reading is only trusted once
      * they have been tracked for this long (the first speeds after a gap read too low).
      */
-    val segSpeedSettleAfterLossSec: Double = 0.20
+    val segSpeedSettleAfterLossSec: Double = 0.20,
+    /**
+     * Poorly tracked squat set (owner decision 2026-11-16): when the lifter was not tracked for at least this
+     * fraction of the frames between the first and last rep, the set is reported as count-only (no speeds, no
+     * form flags) because nothing measured from it can be trusted.
+     */
+    val segPoorTrackingLostFraction: Double = 0.25,
+    /** Poorly tracked squat set: or when the lifter was lost for at least this long in one stretch inside a rep. */
+    val segPoorTrackingMaxGapSec: Double = 1.0
 )
 
 @Serializable
@@ -601,6 +609,8 @@ data class ThresholdConfig(
         "segTopReversalMinTopSec" to segTopReversalMinTopSec,
         "segTopReversalMinTopFrames" to segTopReversalMinTopFrames,
         "segSpeedSettleAfterLossSec" to segSpeedSettleAfterLossSec,
+        "segPoorTrackingLostFraction" to segPoorTrackingLostFraction,
+        "segPoorTrackingMaxGapSec" to segPoorTrackingMaxGapSec,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -655,6 +665,8 @@ data class ThresholdConfig(
     val segTopReversalMinTopSec: Double get() = segRefinement.segTopReversalMinTopSec
     val segTopReversalMinTopFrames: Double get() = segRefinement.segTopReversalMinTopFrames
     val segSpeedSettleAfterLossSec: Double get() = segRefinement.segSpeedSettleAfterLossSec
+    val segPoorTrackingLostFraction: Double get() = segRefinement.segPoorTrackingLostFraction
+    val segPoorTrackingMaxGapSec: Double get() = segRefinement.segPoorTrackingMaxGapSec
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -827,6 +839,8 @@ data class ThresholdConfig(
                     segTopReversalMinTopSec = map["segTopReversalMinTopSec"] ?: d.segRefinement.segTopReversalMinTopSec,
                     segTopReversalMinTopFrames = map["segTopReversalMinTopFrames"] ?: d.segRefinement.segTopReversalMinTopFrames,
                     segSpeedSettleAfterLossSec = map["segSpeedSettleAfterLossSec"] ?: d.segRefinement.segSpeedSettleAfterLossSec,
+                    segPoorTrackingLostFraction = map["segPoorTrackingLostFraction"] ?: d.segRefinement.segPoorTrackingLostFraction,
+                    segPoorTrackingMaxGapSec = map["segPoorTrackingMaxGapSec"] ?: d.segRefinement.segPoorTrackingMaxGapSec,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

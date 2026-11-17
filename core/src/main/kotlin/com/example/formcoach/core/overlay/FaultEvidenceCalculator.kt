@@ -31,6 +31,26 @@ object FaultEvidenceCalculator {
 
     private val visualOnlyIds = setOf("DL-12", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-8", "BP-9", "OP-8", "other")
 
+    /** Side-to-side checks the app only measures from straight in front of or behind the lifter. */
+    private val FRONT_OR_BACK_ONLY_DRAWINGS = setOf("SQ-8", "SQ-11")
+
+    const val FRONT_OR_BACK_ONLY_REASON: String =
+        "No drawing for this one: a sideways shift can only be measured from straight in front of or behind you, " +
+            "and this set was filmed from an angle. The AI spotted it in the video itself."
+
+    /**
+     * Owner decision 2026-11-16: hip-shift (SQ-11) and knee-cave (SQ-8) pictures are not drawn from an angled or
+     * side camera. From there the offset between hips and feet is mostly perspective, so a centre line and a
+     * "shifted" marker would look like a measurement that was never taken. Returns the plain-English reason to
+     * show instead, or null when the drawing is valid for this camera angle.
+     */
+    fun drawingHiddenReason(faultId: String, cameraViewAngle: CameraViewAngle): String? =
+        if (faultId.trim().uppercase() in FRONT_OR_BACK_ONLY_DRAWINGS && cameraViewAngle != CameraViewAngle.FRONT_REAR) {
+            FRONT_OR_BACK_ONLY_REASON
+        } else {
+            null
+        }
+
     fun isVisualOnlyFault(
         faultId: String,
         cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE

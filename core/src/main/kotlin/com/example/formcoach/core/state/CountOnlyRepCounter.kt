@@ -25,7 +25,13 @@ data class CountOnlyRep(
 @Serializable
 data class CountOnlyRepEstimate(
     val repCount: Int,
-    val reps: List<CountOnlyRep>
+    val reps: List<CountOnlyRep>,
+    /**
+     * Set when the count comes from a set whose tracking was too poor to measure: the fraction of frames between
+     * the first and last rep in which the lifter was not tracked. Reps done while nothing was tracked are not in
+     * [repCount], so the real number can be higher.
+     */
+    val lostTrackingFraction: Double? = null
 )
 
 /**

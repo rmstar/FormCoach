@@ -2738,6 +2738,10 @@ fun PostSetReviewScreen(
     val playbackFrames = remember(reviewState.processedBundle, reviewState.smoothedFrames) {
         reviewState.processedBundle?.localizedSet?.smoothedFrames ?: reviewState.smoothedFrames
     }
+    // Camera angle of this set (same detector the rules use), so Coach-tab pictures follow the rules' view routing
+    val setCameraViewAngle = remember(playbackFrames, thresholds) {
+        SquatVariantClassifier.dominantViewAngle(playbackFrames.filter { it.numPosesDetected > 0 }, thresholds)
+    }
 
     // Slice frames to the active issue snippet window when watching a specific rep's clip
     val displayedPlaybackFrames = remember(playbackFrames, activeSnippetStartRawMs, activeSnippetEndRawMs) {
@@ -3829,7 +3833,8 @@ fun PostSetReviewScreen(
                                     nearSide = nearSideForReview,
                                     scalePxPerCm = setScalePxPerCm,
                                     thresholds = thresholds,
-                                    onWatchSlowMo = triggerWatchIssueSlowMo
+                                    onWatchSlowMo = triggerWatchIssueSlowMo,
+                                    drawingHiddenReason = FaultEvidenceCalculator.drawingHiddenReason(issue.id, setCameraViewAngle)
                                 )
                             }
 

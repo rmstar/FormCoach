@@ -758,6 +758,8 @@ fun IssueBeforeAndFaultComparisonCard(
     measuredValue: Double? = null,
     thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     onWatchSlowMo: (() -> Unit)? = null,
+    /** When set, the frame is shown without any drawing and this plain-English reason replaces the legend. */
+    drawingHiddenReason: String? = null,
     modifier: Modifier = Modifier
 ) {
     val isInspection = LocalInspectionMode.current
@@ -872,12 +874,14 @@ fun IssueBeforeAndFaultComparisonCard(
                     maxLines = 1,
                     modifier = Modifier.weight(1f).padding(end = 6.dp)
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LegendDotChip(color = Color(0xFFFF5252), label = "Yours")
-                    LegendDotChip(color = Color(0xFF00E676), label = "Target")
+                if (drawingHiddenReason == null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LegendDotChip(color = Color(0xFFFF5252), label = "Yours")
+                        LegendDotChip(color = Color(0xFF00E676), label = "Target")
+                    }
                 }
             }
 
@@ -933,6 +937,7 @@ fun IssueBeforeAndFaultComparisonCard(
                     thresholds = thresholds,
                     isReferenceStartStep = false,
                     showSlowMoHint = onWatchSlowMo != null,
+                    drawGraphics = drawingHiddenReason == null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(212.dp)
@@ -940,6 +945,16 @@ fun IssueBeforeAndFaultComparisonCard(
                 )
             }
 
+            if (drawingHiddenReason != null) {
+                // Nothing was measured from this camera angle, so there are no red/green lines to explain
+                Text(
+                    text = drawingHiddenReason,
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.testTag("issue_drawing_hidden_reason")
+                )
+            } else
             // Explicit 2-line coach legend directly linking the red & green telestrator lines to action
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 VisualKeyRow(
@@ -1019,6 +1034,7 @@ private fun TelestratorPosePanel(
     thresholds: ThresholdConfig,
     isReferenceStartStep: Boolean,
     showSlowMoHint: Boolean,
+    drawGraphics: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -1109,7 +1125,7 @@ private fun TelestratorPosePanel(
                 )
             }
 
-            drawFaultTelestratorGraphics(
+            if (drawGraphics) drawFaultTelestratorGraphics(
                 crop = crop,
                 frame = frame,
                 referenceStartFrame = referenceStartFrame,
