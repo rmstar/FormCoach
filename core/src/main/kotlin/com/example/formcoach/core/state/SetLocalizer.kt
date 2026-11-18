@@ -129,7 +129,7 @@ object SetLocalizer {
             // Unsmoothed frames: smoothing lags the quick turnaround at the top of touch-and-go reps.
             CountOnlyRepCounter.estimate(sanitizedRawFrames, liftType, nearSide, thresholds)
         } else {
-            poorlyTrackedSquatCount(liftType, smoothedFrames, snap, nearSide, thresholds)
+            poorlyTrackedSetCount(liftType, smoothedFrames, snap, nearSide, thresholds)
         }
         // A count-only set carries no measured reps downstream: no speeds, no form rules, no trends.
         val reportedSnap = if (countOnlyReps != null && snap.completedReps.isNotEmpty()) {
@@ -178,26 +178,43 @@ object SetLocalizer {
     }
 
     /**
-     * Owner decision 2026-11-16: a squat set in which the camera kept losing the lifter is reported as count-only.
-     * Speeds, depth and lockout measured across frames that were never seen are not measurements, and showing
-     * them produced false "stand all the way up" flags. Returns the reps that were seen, or null when the set
-     * was tracked well enough to measure.
+     * Owner decision 2026-11-16 & 2026-11-17 (SEG-2 / POSE-13 / CUE-7):
+     * A squat set in which the camera kept losing the lifter — or a bench set whose tracking was lost
+     * too often or whose wrist positions flipped onto foreground knees (impossible ROM > segBenchMaxPlausibleRomCm) —
+     * is reported as count-only so bogus speeds and false form flags are never shown.
      */
-    private fun poorlyTrackedSquatCount(
+    private fun poorlyTrackedSetCount(
         liftType: LiftType,
         smoothedFrames: List<PoseFrame>,
         snap: StateMachineSnapshot,
         nearSide: BodySide,
         thresholds: ThresholdConfig
     ): CountOnlyRepEstimate? {
-        if (liftType != LiftType.BACK_SQUAT) return null
+        if (liftType != LiftType.BACK_SQUAT && liftType != LiftType.BENCH_PRESS) return null
         val counted = snap.completedReps.filter { it.counted && !it.isFailedRep }
         if (counted.isEmpty()) return null
         val setStartMs = counted.first().phaseTimestamps.repStartMs
         val setEndMs = counted.last().phaseTimestamps.repEndMs
         val inSet = smoothedFrames.filter { it.timestampMs in setStartMs..setEndMs }
         if (inSet.isEmpty()) return null
-        val lostFraction = inSet.count { !isTracked(it, nearSide, thresholds) }.toDouble() / inSet.size
+        val lostFraction = inSet.count { !isTracked(it, liftType, nearSide, thresholds) }.toDouble() / inSet.size
+
+        if (liftType == LiftType.BENCH_PRESS) {
+            val sortedRoms = counted.map { it.romCm }.sorted()
+            val medianRomCm = if (sortedRoms.size % 2 == 1) {
+                sortedRoms[sortedRoms.size / 2]
+            } else {
+                (sortedRoms[sortedRoms.size / 2 - 1] + sortedRoms[sortedRoms.size / 2]) * 0.5
+            }
+            val implausibleRom = medianRomCm > thresholds.segBenchMaxPlausibleRomCm
+            val poorlyTracked = implausibleRom || lostFraction >= thresholds.segPoorTrackingLostFraction
+            if (!poorlyTracked) return null
+            return CountOnlyRepEstimate(
+                repCount = counted.size,
+                reps = counted.map { CountOnlyRep(startMs = it.phaseTimestamps.repStartMs, endMs = it.phaseTimestamps.repEndMs) },
+                lostTrackingFraction = lostFraction
+            )
+        }
 
         // Longest stretch without a tracked frame inside any one rep (descent to lockout)
         val longestGapInRepMs = counted.maxOf { rep ->
@@ -222,13 +239,19 @@ object SetLocalizer {
         )
     }
 
-    private fun isTracked(frame: PoseFrame, nearSide: BodySide, thresholds: ThresholdConfig): Boolean =
-        frame.numPosesDetected >= 1 && Geometry.effectiveJoint2D(
-            frame,
-            SideLandmarkIndices.hip(nearSide),
-            SideLandmarkIndices.hip(nearSide.opposite()),
-            thresholds
-        ) != null
+    private fun isTracked(frame: PoseFrame, liftType: LiftType, nearSide: BodySide, thresholds: ThresholdConfig): Boolean {
+        if (frame.numPosesDetected < 1) return false
+        return if (liftType == LiftType.BENCH_PRESS) {
+            Geometry.barProxy(frame, nearSide, thresholds) != null
+        } else {
+            Geometry.effectiveJoint2D(
+                frame,
+                SideLandmarkIndices.hip(nearSide),
+                SideLandmarkIndices.hip(nearSide.opposite()),
+                thresholds
+            ) != null
+        }
+    }
 
     /**
      * Strips any leading pre-reset camera frames emitted before the recording presentation clock

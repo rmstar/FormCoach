@@ -53,6 +53,7 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
 enum class DebriefMode {
@@ -86,7 +87,9 @@ data class DebriefRequest(
     /** SEG-2 count-only fallback: reps counted without measurements (0 = not used); only shapes the rules-only fallback text. */
     val countOnlyRepCount: Int = 0,
     /** Set for a poorly tracked set: fraction of the set in which the lifter was not tracked. */
-    val countOnlyLostTrackingFraction: Double? = null
+    val countOnlyLostTrackingFraction: Double? = null,
+    /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload first. */
+    val filesApiMinFileMb: Double = ThresholdConfig.DEFAULTS.gemFilesApiMinFileMb
 )
 
 data class GeminiDebriefResponse(
@@ -368,7 +371,8 @@ object GeminiRequestPayloadBuilder {
     fun buildGenerateContentJson(
         request: DebriefRequest,
         repairInstruction: String? = null,
-        forceTemperatureZero: Boolean = false
+        forceTemperatureZero: Boolean = false,
+        uploadedVideoFileUri: String? = null
     ): JsonObject {
         val videoByteLen = if (request.trimmedVideoFile.exists()) request.trimmedVideoFile.length() else 0L
         val effectiveStills = when {
@@ -383,12 +387,17 @@ object GeminiRequestPayloadBuilder {
             }
             else -> request.phaseStills
         }
-        val videoBytes = if (request.trimmedVideoFile.exists()) {
-            request.trimmedVideoFile.readBytes()
+        val cleanUploadedUri = uploadedVideoFileUri?.trim()?.takeIf { it.isNotEmpty() }
+        val videoBase64 = if (cleanUploadedUri != null) {
+            ""
         } else {
-            ByteArray(0)
+            val videoBytes = if (request.trimmedVideoFile.exists()) {
+                request.trimmedVideoFile.readBytes()
+            } else {
+                ByteArray(0)
+            }
+            Base64.getEncoder().encodeToString(videoBytes)
         }
-        val videoBase64 = Base64.getEncoder().encodeToString(videoBytes)
         val rawSentDurationSec = (request.timeMapping.sentDurationMs / 1000.0).coerceAtLeast(1.0)
         // GEM-3: Never send > 90 seconds of video in one request
         val wasCappedTo90Sec = rawSentDurationSec > ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC
@@ -471,16 +480,26 @@ object GeminiRequestPayloadBuilder {
                                         )
                                     }
 
-                                    // 3. Trimmed set video with EXPLICIT sampling fps & mediaResolution (GEM-3, GEM-5, GEM-15)
+                                    // 3. Trimmed set video with EXPLICIT sampling fps & mediaResolution (GEM-3, GEM-5, GEM-15, GEM-18)
                                     add(
                                         buildJsonObject {
-                                            put(
-                                                "inlineData",
-                                                buildJsonObject {
-                                                    put("mimeType", "video/mp4")
-                                                    put("data", videoBase64)
-                                                }
-                                            )
+                                            if (cleanUploadedUri != null) {
+                                                put(
+                                                    "fileData",
+                                                    buildJsonObject {
+                                                        put("mimeType", "video/mp4")
+                                                        put("fileUri", cleanUploadedUri)
+                                                    }
+                                                )
+                                            } else {
+                                                put(
+                                                    "inlineData",
+                                                    buildJsonObject {
+                                                        put("mimeType", "video/mp4")
+                                                        put("data", videoBase64)
+                                                    }
+                                                )
+                                            }
                                             put(
                                                 "videoMetadata",
                                                 buildJsonObject {
@@ -628,6 +647,14 @@ object GeminiRequestPayloadBuilder {
 }
 
 /**
+ * GEM-18: Resumable Files API upload metadata for videos sent by `fileData.fileUri` instead of base64 inlineData.
+ */
+internal data class UploadedGeminiFile(
+    val name: String,
+    val uri: String
+)
+
+/**
  * Production REST implementation of GeminiClient using OkHttp with SSE streaming (GEM-1..19).
  */
 class RealGeminiClient(
@@ -636,9 +663,11 @@ class RealGeminiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .build(),
-    private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta"
+    private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
+    private val filesApiPollDelayMs: Long = 1_500L,
+    private val filesApiMaxPollAttempts: Int = 30
 ) : GeminiClient {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -676,14 +705,33 @@ class RealGeminiClient(
             )
         }
 
-        val requestBodyString = GeminiRequestPayloadBuilder.buildGenerateContentJson(request).toString()
+        val startMs = clock.nowMs()
+        val filesApiThresholdBytes = (request.filesApiMinFileMb.coerceAtLeast(0.0) * 1024.0 * 1024.0).toLong()
+        val shouldUseFilesApi = request.trimmedVideoFile.exists() &&
+            request.trimmedVideoFile.length() > 0L &&
+            request.trimmedVideoFile.length() >= filesApiThresholdBytes
+        val uploadedFile: UploadedGeminiFile? = if (shouldUseFilesApi) {
+            runCatching {
+                uploadVideoViaFilesApi(
+                    videoFile = request.trimmedVideoFile,
+                    apiKey = apiKey,
+                    displayName = "formcoach_set_${request.setId}.mp4"
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val requestBodyString = GeminiRequestPayloadBuilder.buildGenerateContentJson(
+            request = request,
+            uploadedVideoFileUri = uploadedFile?.uri
+        ).toString()
         val retainedRequestJson = if (requestBodyString.length > 256_000) {
             """{"omittedInlineVideoRequestChars":${requestBodyString.length}}"""
         } else {
             requestBodyString
         }
 
-        val startMs = clock.nowMs()
         var summaryEmittedAtMs: Long? = null
 
         var attempt = 0
@@ -691,121 +739,128 @@ class RealGeminiClient(
         var lastFailedCandidateText: String? = null
         val maxAttempts = 2
 
-        while (attempt < maxAttempts) {
-            attempt += 1
-            val summaryExtractor = StreamingSummaryExtractor()
-            summaryEmittedAtMs = null
-            val isRepairRetry = repairNote != null
-            val currentPayload = if (!isRepairRetry) {
-                requestBodyString
-            } else {
-                GeminiRequestPayloadBuilder.buildGenerateContentJson(
-                    request = request,
-                    repairInstruction = repairNote,
-                    forceTemperatureZero = true // GEM-4: retry at temperature 0
-                ).toString()
-            }
+        try {
+            while (attempt < maxAttempts) {
+                attempt += 1
+                val summaryExtractor = StreamingSummaryExtractor()
+                summaryEmittedAtMs = null
+                val isRepairRetry = repairNote != null
+                val currentPayload = if (!isRepairRetry) {
+                    requestBodyString
+                } else {
+                    GeminiRequestPayloadBuilder.buildGenerateContentJson(
+                        request = request,
+                        repairInstruction = repairNote,
+                        forceTemperatureZero = true, // GEM-4: retry at temperature 0
+                        uploadedVideoFileUri = uploadedFile?.uri
+                    ).toString()
+                }
 
-            try {
-                // GEM-17 & SEC-1: SSE streaming endpoint with API key in header (never in URL)
-                val url = "$baseUrl/models/${request.modelId}:streamGenerateContent?alt=sse"
-                val httpRequest = Request.Builder()
-                    .url(url)
-                    .header("x-goog-api-key", apiKey)
-                    .header("Accept", "text/event-stream, application/json")
-                    .post(currentPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
+                try {
+                    // GEM-17 & SEC-1: SSE streaming endpoint with API key in header (never in URL)
+                    val url = "${baseUrl.trimEnd('/')}/models/${request.modelId}:streamGenerateContent?alt=sse"
+                    val httpRequest = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", apiKey)
+                        .header("Accept", "text/event-stream, application/json")
+                        .post(currentPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
 
-                httpClient.newCall(httpRequest).execute().use { response ->
-                    if (response.code == 429 || response.code in 500..599) {
-                        if (attempt < maxAttempts) {
-                            delay(500L * attempt)
-                            continue
+                    httpClient.newCall(httpRequest).execute().use { response ->
+                        if (response.code == 429 || response.code in 500..599) {
+                            if (attempt < maxAttempts) {
+                                delay(500L * attempt)
+                                continue
+                            }
                         }
-                    }
-                    if (!response.isSuccessful) {
-                        val errSnippet = runCatching { response.body?.string()?.take(500) }.getOrNull().orEmpty()
-                        lastFailedCandidateText = "HTTP ${response.code}: $errSnippet"
-                        break
-                    }
+                        if (!response.isSuccessful) {
+                            val errSnippet = runCatching { response.body?.string()?.take(500) }.getOrNull().orEmpty()
+                            lastFailedCandidateText = "HTTP ${response.code}: $errSnippet"
+                            break
+                        }
 
-                    val body = response.body
-                    val rawLines = mutableListOf<String>()
-                    val streamedCandidateBuilder = StringBuilder()
-                    var parsedAnySse = false
-                    var latestUsage = UsageMetadata(0, 0)
+                        val body = response.body
+                        val rawLines = mutableListOf<String>()
+                        val streamedCandidateBuilder = StringBuilder()
+                        var parsedAnySse = false
+                        var latestUsage = UsageMetadata(0, 0)
 
-                    body?.charStream()?.buffered()?.useLines { lines ->
-                        for (line in lines) {
-                            rawLines += line
-                            val sseChunk = SseStreamChunkParser.parseSseLine(line)
-                            if (sseChunk != null) {
-                                parsedAnySse = true
-                                if (sseChunk.textDelta.isNotEmpty()) {
-                                    streamedCandidateBuilder.append(sseChunk.textDelta)
-                                    val extracted = summaryExtractor.onChunk(sseChunk.textDelta)
-                                    if (extracted != null && summaryEmittedAtMs == null) {
-                                        summaryEmittedAtMs = clock.nowMs() - startMs
-                                        onSummaryReady(extracted)
+                        body?.charStream()?.buffered()?.useLines { lines ->
+                            for (line in lines) {
+                                rawLines += line
+                                val sseChunk = SseStreamChunkParser.parseSseLine(line)
+                                if (sseChunk != null) {
+                                    parsedAnySse = true
+                                    if (sseChunk.textDelta.isNotEmpty()) {
+                                        streamedCandidateBuilder.append(sseChunk.textDelta)
+                                        val extracted = summaryExtractor.onChunk(sseChunk.textDelta)
+                                        if (extracted != null && summaryEmittedAtMs == null) {
+                                            summaryEmittedAtMs = clock.nowMs() - startMs
+                                            onSummaryReady(extracted)
+                                        }
                                     }
+                                    sseChunk.usageMetadata?.let { latestUsage = it }
                                 }
-                                sseChunk.usageMetadata?.let { latestUsage = it }
                             }
                         }
-                    }
 
-                    val (candidateText, usage) = if (parsedAnySse) {
-                        streamedCandidateBuilder.toString() to latestUsage
-                    } else {
-                        val fullBodyStr = rawLines.joinToString("\n")
-                        val pair = extractCandidateTextAndUsage(fullBodyStr)
-                        // Feed non-SSE envelope response in chunks so summary callback still fires
-                        val chunkStep = 32
-                        var cursor = 0
-                        while (cursor < pair.first.length) {
-                            val end = minOf(pair.first.length, cursor + chunkStep)
-                            val extracted = summaryExtractor.onChunk(pair.first.substring(cursor, end))
-                            if (extracted != null && summaryEmittedAtMs == null) {
-                                summaryEmittedAtMs = clock.nowMs() - startMs
-                                onSummaryReady(extracted)
+                        val (candidateText, usage) = if (parsedAnySse) {
+                            streamedCandidateBuilder.toString() to latestUsage
+                        } else {
+                            val fullBodyStr = rawLines.joinToString("\n")
+                            val pair = extractCandidateTextAndUsage(fullBodyStr)
+                            // Feed non-SSE envelope response in chunks so summary callback still fires
+                            val chunkStep = 32
+                            var cursor = 0
+                            while (cursor < pair.first.length) {
+                                val end = minOf(pair.first.length, cursor + chunkStep)
+                                val extracted = summaryExtractor.onChunk(pair.first.substring(cursor, end))
+                                if (extracted != null && summaryEmittedAtMs == null) {
+                                    summaryEmittedAtMs = clock.nowMs() - startMs
+                                    onSummaryReady(extracted)
+                                }
+                                cursor = end
                             }
-                            cursor = end
+                            pair
                         }
-                        pair
-                    }
 
-                    val validation = GeminiContract.validateAndParseReport(candidateText, request.timeMapping)
-                    val validReport = validation.report
-                    if (validation.isValid && validReport != null) {
-                        val totalMs = clock.nowMs() - startMs
-                        if (summaryEmittedAtMs == null) {
-                            summaryEmittedAtMs = totalMs
-                            onSummaryReady(validReport.summary)
+                        val validation = GeminiContract.validateAndParseReport(candidateText, request.timeMapping)
+                        val validReport = validation.report
+                        if (validation.isValid && validReport != null) {
+                            val totalMs = clock.nowMs() - startMs
+                            if (summaryEmittedAtMs == null) {
+                                summaryEmittedAtMs = totalMs
+                                onSummaryReady(validReport.summary)
+                            }
+                            val resp = GeminiDebriefResponse(
+                                report = validReport,
+                                validatedIssues = validation.validatedIssues,
+                                rawResponseJson = candidateText,
+                                requestBodyJson = retainedRequestJson,
+                                usedGemini = true,
+                                modelUsed = request.modelId,
+                                timeToSummaryMs = summaryEmittedAtMs,
+                                totalLatencyMs = totalMs,
+                                usageMetadata = usage,
+                                retryCount = attempt - 1
+                            )
+                            recordInspectorSnapshot(request, resp, clock.nowMs())
+                            return@withContext resp
+                        } else {
+                            lastFailedCandidateText = candidateText
+                            repairNote = "Previous JSON failed validation: ${validation.errors.joinToString("; ")}"
                         }
-                        val resp = GeminiDebriefResponse(
-                            report = validReport,
-                            validatedIssues = validation.validatedIssues,
-                            rawResponseJson = candidateText,
-                            requestBodyJson = retainedRequestJson,
-                            usedGemini = true,
-                            modelUsed = request.modelId,
-                            timeToSummaryMs = summaryEmittedAtMs,
-                            totalLatencyMs = totalMs,
-                            usageMetadata = usage,
-                            retryCount = attempt - 1
-                        )
-                        recordInspectorSnapshot(request, resp, clock.nowMs())
-                        return@withContext resp
-                    } else {
-                        lastFailedCandidateText = candidateText
-                        repairNote = "Previous JSON failed validation: ${validation.errors.joinToString("; ")}"
+                    }
+                } catch (e: Exception) {
+                    lastFailedCandidateText = "${e::class.java.simpleName}: ${e.message}"
+                    if (attempt < maxAttempts) {
+                        delay(300L)
                     }
                 }
-            } catch (e: Exception) {
-                lastFailedCandidateText = "${e::class.java.simpleName}: ${e.message}"
-                if (attempt < maxAttempts) {
-                    delay(300L)
-                }
+            }
+        } finally {
+            if (uploadedFile != null) {
+                deleteUploadedFileBestEffort(uploadedFile.name, apiKey)
             }
         }
 
@@ -816,7 +871,7 @@ class RealGeminiClient(
             segmentedReps = request.segmentedReps,
             timeMapping = request.timeMapping,
             countOnlyRepCount = request.countOnlyRepCount,
-                countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
+            countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
         )
         if (summaryEmittedAtMs == null) {
             onSummaryReady(fallback.summary)
@@ -838,6 +893,117 @@ class RealGeminiClient(
         )
         recordInspectorSnapshot(request, fallbackResp, clock.nowMs())
         fallbackResp
+    }
+
+    /**
+     * GEM-18 & SEC-1: Streams the trimmed MP4 to the Gemini Files API via resumable upload (avoiding base64
+     * expansion & memory bloat) and polls until the uploaded file reaches state ACTIVE.
+     */
+    internal suspend fun uploadVideoViaFilesApi(
+        videoFile: File,
+        apiKey: String,
+        displayName: String
+    ): UploadedGeminiFile? {
+        val fileLen = videoFile.length()
+        if (!videoFile.exists() || fileLen <= 0L) return null
+        val startUrl = uploadFilesStartUrl(baseUrl)
+        val startBody = buildJsonObject {
+            put(
+                "file",
+                buildJsonObject {
+                    put("display_name", displayName)
+                }
+            )
+        }.toString()
+        val startReq = Request.Builder()
+            .url(startUrl)
+            .header("x-goog-api-key", apiKey)
+            .header("X-Goog-Upload-Protocol", "resumable")
+            .header("X-Goog-Upload-Command", "start")
+            .header("X-Goog-Upload-Header-Content-Length", fileLen.toString())
+            .header("X-Goog-Upload-Header-Content-Type", "video/mp4")
+            .post(startBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        val uploadUrl = httpClient.newCall(startReq).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.header("x-goog-upload-url")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        }
+
+        val uploadReq = Request.Builder()
+            .url(uploadUrl)
+            .header("x-goog-api-key", apiKey)
+            .header("X-Goog-Upload-Offset", "0")
+            .header("X-Goog-Upload-Command", "upload, finalize")
+            .post(videoFile.asRequestBody("video/mp4".toMediaType()))
+            .build()
+
+        var fileName: String
+        var fileUri: String
+        var state: String
+        httpClient.newCall(uploadReq).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val bodyText = resp.body?.string().orEmpty()
+            val root = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull() ?: return null
+            val fileObj = root["file"]?.jsonObject ?: root
+            fileName = fileObj["name"]?.jsonPrimitive?.content?.trim().orEmpty()
+            fileUri = fileObj["uri"]?.jsonPrimitive?.content?.trim().orEmpty()
+            state = fileObj["state"]?.jsonPrimitive?.content?.trim().orEmpty()
+        }
+        if (fileName.isBlank() || fileUri.isBlank()) return null
+
+        var pollCount = 0
+        while (state.equals("PROCESSING", ignoreCase = true) && pollCount < filesApiMaxPollAttempts) {
+            pollCount += 1
+            if (filesApiPollDelayMs > 0L) delay(filesApiPollDelayMs)
+            val statusUrl = "${baseUrl.trimEnd('/')}/${fileName.trimStart('/')}"
+            val pollReq = Request.Builder()
+                .url(statusUrl)
+                .header("x-goog-api-key", apiKey)
+                .get()
+                .build()
+            val pollResult = httpClient.newCall(pollReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val bodyText = resp.body?.string().orEmpty()
+                val root = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull() ?: return null
+                val fileObj = root["file"]?.jsonObject ?: root
+                val nextState = fileObj["state"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val nextUri = fileObj["uri"]?.jsonPrimitive?.content?.trim().orEmpty()
+                nextState to nextUri
+            }
+            state = pollResult.first
+            if (pollResult.second.isNotBlank()) fileUri = pollResult.second
+        }
+
+        if (state.equals("FAILED", ignoreCase = true) || state.equals("PROCESSING", ignoreCase = true)) {
+            deleteUploadedFileBestEffort(fileName, apiKey)
+            return null
+        }
+        return UploadedGeminiFile(name = fileName, uri = fileUri)
+    }
+
+    internal fun deleteUploadedFileBestEffort(fileName: String, apiKey: String) {
+        if (fileName.isBlank() || apiKey.isBlank()) return
+        runCatching {
+            val delUrl = "${baseUrl.trimEnd('/')}/${fileName.trimStart('/')}"
+            val req = Request.Builder()
+                .url(delUrl)
+                .header("x-goog-api-key", apiKey)
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { }
+        }
+    }
+
+    companion object {
+        internal fun uploadFilesStartUrl(baseUrl: String): String {
+            val trimmed = baseUrl.trimEnd('/')
+            return when {
+                trimmed.endsWith("/v1beta") -> "${trimmed.removeSuffix("/v1beta")}/upload/v1beta/files"
+                trimmed.endsWith("/v1") -> "${trimmed.removeSuffix("/v1")}/upload/v1/files"
+                else -> "$trimmed/upload/v1beta/files"
+            }
+        }
     }
 
     override suspend fun enrichCompletedRep(

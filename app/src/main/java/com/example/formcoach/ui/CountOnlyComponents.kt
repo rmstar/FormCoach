@@ -63,9 +63,12 @@ object CountOnlyLabels {
 
     fun howToFix(liftType: LiftType): String {
         val guide = FramingEvaluator.cameraSetupGuideFor(liftType)
-        val keepClear = if (liftType == LiftType.BENCH_PRESS) "your shoulder" else "your body"
+        if (liftType == LiftType.BENCH_PRESS) {
+            return "Place the camera at a 35°–55° angle from the foot end at ${guide.heightRecommendation.replaceFirstChar { it.lowercase() }}, " +
+                "${guide.distanceRecommendation}. Avoid filming straight-on from the foot end (knees block your torso) or pure side (plates hide your wrists and elbows)."
+        }
         return "Film from the side at ${guide.heightRecommendation.replaceFirstChar { it.lowercase() }}, " +
-            "${guide.distanceRecommendation}. Keep plates and rack posts out of the line between the camera and $keepClear."
+            "${guide.distanceRecommendation}. Keep plates and rack posts out of the line between the camera and your body."
     }
 }
 
@@ -75,6 +78,7 @@ fun CountOnlyRepsCard(
     repCount: Int,
     liftType: LiftType,
     aiRepCountNote: String? = null,
+    cameraFeedback: String? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -148,7 +152,7 @@ fun CountOnlyRepsCard(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = CountOnlyLabels.howToFix(liftType),
+                text = cameraFeedback?.takeIf { it.isNotBlank() } ?: CountOnlyLabels.howToFix(liftType),
                 color = Color.White,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,

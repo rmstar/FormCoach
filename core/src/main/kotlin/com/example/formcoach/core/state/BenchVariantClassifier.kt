@@ -64,7 +64,7 @@ object BenchVariantClassifier {
             if (sh.y < hip.y - 10.0) backDeg else 0.0
         }
         val medianTorsoDeg = medianOrNull(inclineBackAngles)
-        val isIncline = viewAngle == CameraViewAngle.SIDE &&
+        val isIncline = viewAngle != CameraViewAngle.FRONT_REAR &&
             medianTorsoDeg != null &&
             medianTorsoDeg in thresholds.bpInclineMinTorsoAngleDeg..55.0
 

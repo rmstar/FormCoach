@@ -774,4 +774,242 @@ class GeminiContractIntegrationTest {
         assertFalse(slowDecision.speakAloud)
         assertTrue(slowDecision.attachToRepCard)
     }
+
+    @Test
+    fun `GEM-18 Files API streams video resumably polls until ACTIVE sends fileData with explicit GEM-3 fps and deletes file`() = runBlocking {
+        val baseReq = buildSampleDebriefRequest(mode = DebriefMode.DEEP, samplingFps = 8)
+        // Write a 2 KB test clip and set threshold to 0.001 MB (~1 KB) so the Files API path triggers deterministically
+        baseReq.trimmedVideoFile.writeBytes(ByteArray(2_048) { idx -> (idx % 251).toByte() })
+        val req = baseReq.copy(filesApiMinFileMb = 0.001)
+        val validDto = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            liftType = req.liftType,
+            ruleEvaluation = req.ruleEvaluation,
+            segmentedReps = req.segmentedReps,
+            timeMapping = req.timeMapping
+        )
+        val validJsonStr = json.encodeToString(CoachReportDto.serializer(), validDto)
+        val ssePayload = buildString {
+            append("data: ")
+            append(
+                buildJsonObject {
+                    put("candidates", buildJsonArray {
+                        add(buildJsonObject {
+                            put("content", buildJsonObject {
+                                put("parts", buildJsonArray {
+                                    add(buildJsonObject { put("text", JsonPrimitive(validJsonStr)) })
+                                })
+                            })
+                        })
+                    })
+                    put("usageMetadata", buildJsonObject {
+                        put("promptTokenCount", JsonPrimitive(8200))
+                        put("candidatesTokenCount", JsonPrimitive(240))
+                    })
+                }.toString()
+            )
+            append("\n\n")
+        }
+
+        val callLog = mutableListOf<String>()
+        var pollAttempts = 0
+        var capturedGenerateBody = ""
+        var deletedUploadedFile = false
+
+        val filesApiHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                val url = r.url.toString()
+                assertFalse("SEC-1: API key must never appear in URL: $url", url.contains("files_api_secret_key"))
+                assertEquals("files_api_secret_key", r.header("x-goog-api-key"))
+                callLog += "${r.method} ${r.url.encodedPath}"
+
+                when {
+                    r.method == "POST" && url.contains("upload_id=session42") -> {
+                        assertEquals("upload, finalize", r.header("X-Goog-Upload-Command"))
+                        assertEquals("0", r.header("X-Goog-Upload-Offset"))
+                        val buf = okio.Buffer()
+                        r.body?.writeTo(buf)
+                        assertEquals(req.trimmedVideoFile.length(), buf.size)
+                        val uploadResp = """{"file":{"name":"files/clip42","uri":"https://example.invalid/v1beta/files/clip42","state":"PROCESSING"}}"""
+                        Response.Builder()
+                            .request(r)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(uploadResp.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    r.method == "POST" && r.url.encodedPath == "/upload/v1beta/files" -> {
+                        assertEquals("resumable", r.header("X-Goog-Upload-Protocol"))
+                        assertEquals("start", r.header("X-Goog-Upload-Command"))
+                        assertEquals("video/mp4", r.header("X-Goog-Upload-Header-Content-Type"))
+                        assertEquals(req.trimmedVideoFile.length().toString(), r.header("X-Goog-Upload-Header-Content-Length"))
+                        Response.Builder()
+                            .request(r)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("x-goog-upload-url", "https://example.invalid/upload/v1beta/files?upload_id=session42")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    r.method == "GET" && r.url.encodedPath == "/v1beta/files/clip42" -> {
+                        pollAttempts += 1
+                        val state = if (pollAttempts == 1) "PROCESSING" else "ACTIVE"
+                        val statusResp = """{"name":"files/clip42","uri":"https://example.invalid/v1beta/files/clip42","state":"$state"}"""
+                        Response.Builder()
+                            .request(r)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(statusResp.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    r.method == "POST" && r.url.encodedPath.contains(":streamGenerateContent") -> {
+                        val buf = okio.Buffer()
+                        r.body?.writeTo(buf)
+                        capturedGenerateBody = buf.readUtf8()
+                        Response.Builder()
+                            .request(r)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                            .build()
+                    }
+                    r.method == "DELETE" && r.url.encodedPath == "/v1beta/files/clip42" -> {
+                        deletedUploadedFile = true
+                        Response.Builder()
+                            .request(r)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected request: ${r.method} $url")
+                }
+            })
+            .build()
+
+        val client = RealGeminiClient(
+            apiKeyProvider = { "files_api_secret_key" },
+            clock = FakeClock(50_000L),
+            httpClient = filesApiHttp,
+            baseUrl = "https://example.invalid/v1beta",
+            filesApiPollDelayMs = 0L
+        )
+        val resp = client.generateDebrief(req)
+        assertTrue("Expected Gemini success via Files API, got usedGemini=false", resp.usedGemini)
+        assertEquals(2, pollAttempts)
+        assertTrue("Expected best-effort DELETE of uploaded file in finally", deletedUploadedFile)
+
+        // Verify generateContent payload uses fileData.fileUri + GEM-3 explicit videoMetadata.fps and NOT inlineData video/mp4
+        val genJson = json.parseToJsonElement(capturedGenerateBody).jsonObject
+        val parts = genJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        val videoFilePart = parts.firstOrNull {
+            it.jsonObject["fileData"]?.jsonObject?.get("mimeType")?.jsonPrimitive?.content == "video/mp4"
+        }?.jsonObject
+        assertNotNull("Expected fileData video/mp4 part in generateContent payload", videoFilePart)
+        assertEquals(
+            "https://example.invalid/v1beta/files/clip42",
+            videoFilePart!!["fileData"]!!.jsonObject["fileUri"]!!.jsonPrimitive.content
+        )
+        assertEquals(8, videoFilePart["videoMetadata"]!!.jsonObject["fps"]!!.jsonPrimitive.content.toInt())
+        assertEquals("MEDIA_RESOLUTION_LOW", videoFilePart["mediaResolution"]!!.jsonObject["level"]!!.jsonPrimitive.content)
+        val inlineVideoPart = parts.firstOrNull {
+            it.jsonObject["inlineData"]?.jsonObject?.get("mimeType")?.jsonPrimitive?.content == "video/mp4"
+        }
+        assertNull("Video must not also be base64-inlined when Files API succeeded", inlineVideoPart)
+    }
+
+    @Test
+    fun `GEM-18 falls back to inlineData when Files API upload fails and GEM-4 preserves timeout reason`() = runBlocking {
+        val baseReq = buildSampleDebriefRequest(mode = DebriefMode.DEEP, samplingFps = 8)
+        baseReq.trimmedVideoFile.writeBytes(ByteArray(2_048) { idx -> (idx % 251).toByte() })
+        val req = baseReq.copy(filesApiMinFileMb = 0.001)
+        val validDto = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            liftType = req.liftType,
+            ruleEvaluation = req.ruleEvaluation,
+            segmentedReps = req.segmentedReps,
+            timeMapping = req.timeMapping
+        )
+        val validJsonStr = json.encodeToString(CoachReportDto.serializer(), validDto)
+        val ssePayload = "data: " + buildJsonObject {
+            put("candidates", buildJsonArray {
+                add(buildJsonObject {
+                    put("content", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", JsonPrimitive(validJsonStr)) })
+                        })
+                    })
+                })
+            })
+        }.toString() + "\n\n"
+
+        // 1. Files API HTTP 500 -> transparently falls back to inlineData with explicit GEM-3 fps
+        var uploadAttempted = false
+        var fallbackBody = ""
+        val fallbackHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                if (r.url.encodedPath == "/upload/v1beta/files") {
+                    uploadAttempted = true
+                    Response.Builder()
+                        .request(r)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(500)
+                        .message("Internal Server Error")
+                        .body("upload unavailable".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                } else {
+                    val buf = okio.Buffer()
+                    r.body?.writeTo(buf)
+                    fallbackBody = buf.readUtf8()
+                    Response.Builder()
+                        .request(r)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+        val fallbackClient = RealGeminiClient(
+            apiKeyProvider = { "fallback_key" },
+            clock = FakeClock(60_000L),
+            httpClient = fallbackHttp,
+            baseUrl = "https://example.invalid/v1beta",
+            filesApiPollDelayMs = 0L
+        )
+        val fallbackResp = fallbackClient.generateDebrief(req)
+        assertTrue("Expected Files API upload attempt before inline fallback", uploadAttempted)
+        assertTrue(fallbackResp.usedGemini)
+        val fallbackParts = json.parseToJsonElement(fallbackBody).jsonObject["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        val inlineVideo = fallbackParts.first {
+            it.jsonObject["inlineData"]?.jsonObject?.get("mimeType")?.jsonPrimitive?.content == "video/mp4"
+        }.jsonObject
+        assertEquals(8, inlineVideo["videoMetadata"]!!.jsonObject["fps"]!!.jsonPrimitive.content.toInt())
+
+        // 2. SocketTimeoutException -> rules-only fallback preserves timeout reason in schemaFailedRawOutput
+        val timeoutHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { throw SocketTimeoutException("timeout") })
+            .build()
+        val timeoutClient = RealGeminiClient(
+            apiKeyProvider = { "timeout_key" },
+            clock = FakeClock(70_000L),
+            httpClient = timeoutHttp,
+            baseUrl = "https://example.invalid/v1beta",
+            filesApiPollDelayMs = 0L
+        )
+        val timeoutResp = timeoutClient.generateDebrief(req)
+        assertFalse(timeoutResp.usedGemini)
+        assertEquals("rules-only", timeoutResp.modelUsed)
+        assertNotNull(timeoutResp.schemaFailedRawOutput)
+        assertTrue(
+            "Expected timeout reason captured, got ${timeoutResp.schemaFailedRawOutput}",
+            timeoutResp.schemaFailedRawOutput!!.contains("SocketTimeoutException", ignoreCase = true)
+        )
+    }
 }

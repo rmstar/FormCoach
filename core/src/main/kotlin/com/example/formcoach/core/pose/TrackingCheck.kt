@@ -15,8 +15,11 @@ enum class TrackedPart(val spokenName: String, internal val left: LandmarkIndex,
 }
 
 enum class TrackingCheckVerdict {
-    /** Every part the lift needs was seen. */
+    /** Every part the lift needs was seen from a usable camera angle. */
     GOOD,
+
+    /** The lifter is visible, but the camera angle will break rep tracking during the set (e.g. straight-on bench). */
+    BAD_ANGLE,
 
     /** The lifter is in the picture but some parts the lift needs are hidden. */
     PARTS_HIDDEN,
@@ -49,6 +52,8 @@ data class TrackingCheckResult(
 object TrackingCheck {
 
     const val GOOD_MESSAGE = "Tracking looks good."
+    const val BENCH_STRAIGHT_ON_MESSAGE =
+        "Camera is straight on. Move it to a 45 degree angle toward your feet so knees and plates stay out of the way."
     const val NO_LIFTER_MESSAGE = "I can't see you. Step into the picture."
     const val NOT_ENOUGH_FRAMES_MESSAGE = "Hold still for a moment and ask again."
     private const val SOMETHING_IN_THE_WAY = "Something may be in the way."
@@ -93,16 +98,34 @@ object TrackingCheck {
             return TrackingCheckResult(TrackingCheckVerdict.NO_LIFTER, requiredParts(liftType), seen, NO_LIFTER_MESSAGE)
         }
         val hidden = seen.filterValues { it < minSeen }.entries.sortedBy { it.value }.map { it.key }
-        return if (hidden.isEmpty()) {
-            TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, GOOD_MESSAGE)
-        } else {
-            TrackingCheckResult(
+        if (hidden.isNotEmpty()) {
+            return TrackingCheckResult(
                 TrackingCheckVerdict.PARTS_HIDDEN,
                 hidden,
                 seen,
                 "I can't see your ${spokenList(hidden)}. $SOMETHING_IN_THE_WAY"
             )
         }
+        // Bench press straight-on head/foot view causes foreground knees to corrupt wrist tracking mid-rep;
+        // warn before the set so the pre-set check matches post-set guidance (TRK-2 / FRM-2).
+        if (liftType == LiftType.BENCH_PRESS) {
+            val trackedFrames = window.filter { it.numPosesDetected >= 1 }
+            val straightOnFraction = if (trackedFrames.isEmpty()) {
+                0.0
+            } else {
+                trackedFrames.count { FramingEvaluator.classifyViewAngle(it, thresholds) == CameraViewAngle.FRONT_REAR }
+                    .toDouble() / trackedFrames.size
+            }
+            if (straightOnFraction >= minSeen) {
+                return TrackingCheckResult(
+                    TrackingCheckVerdict.BAD_ANGLE,
+                    emptyList(),
+                    seen,
+                    BENCH_STRAIGHT_ON_MESSAGE
+                )
+            }
+        }
+        return TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, GOOD_MESSAGE)
     }
 
     /**

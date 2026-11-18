@@ -1235,7 +1235,7 @@ fun HomeScreen(
             val setupHint = when (lift) {
                 LiftType.DEADLIFT -> "Side view • Place phone at hip-to-knee height (2.5–4 m away)"
                 LiftType.BACK_SQUAT -> "Side or front view • Barbell, SSB & Box Squat auto-detected (2.5–4 m away)"
-                LiftType.BENCH_PRESS -> "Side or foot-end view • Flat, Paused, Close-Grip & Incline auto-detected"
+                LiftType.BENCH_PRESS -> "35°–55° foot-side angle • Flat, Paused, Close-Grip & Incline auto-detected"
                 LiftType.OVERHEAD_PRESS -> "Side or front view • Strict & Push Press auto-detected • Leave overhead room"
             }
             Card(
@@ -3167,6 +3167,13 @@ fun PostSetReviewScreen(
                     ?.takeIf { it.mode != "rules_only" }
                     ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson)?.repCountNote }
             }
+            val aiCameraFeedback = remember(reviewState.report?.cameraFeedback, reviewState.report?.mode) {
+                reviewState.report
+                    ?.takeIf { it.mode != "rules_only" }
+                    ?.cameraFeedback
+                    ?.let(FaultDisplayNames::sanitizeUserText)
+                    ?.takeIf { it.isNotBlank() }
+            }
             if (countedReps.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -3271,6 +3278,7 @@ fun PostSetReviewScreen(
                     repCount = countOnlyReps,
                     liftType = reviewLiftType,
                     aiRepCountNote = aiRepCountNote,
+                    cameraFeedback = aiCameraFeedback,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
                 // Filming cue: the moment the camera lost the lifter, searched inside the saved clip only
@@ -3706,10 +3714,32 @@ fun PostSetReviewScreen(
                     EffortAdviceCard(advice = adv, onOpenDetails = { showEffortSheet = true })
                 }
 
-                // Upgrade to AI video review in one tap when API key is present on an on-device set
+                // Upgrade to AI video review in one tap when API key is present on an on-device set,
+                // or show a clear retry notice when the prior AI review timed out or failed (GEM-4 / GEM-18).
                 if (hasApiKey && setEnt != null && setEnt.videoUri != null && reviewState.report?.mode == "rules_only") {
+                    val failedReasonRaw = reviewState.report.schemaFailedRawOutput
+                    val hasPriorFailure = !failedReasonRaw.isNullOrBlank()
+                    val wasTimeout = failedReasonRaw?.let { raw ->
+                        raw.contains("timeout", ignoreCase = true) ||
+                            raw.contains("timed out", ignoreCase = true) ||
+                            raw.contains("SocketTimeoutException", ignoreCase = true)
+                    } == true
+                    val cardBg = if (hasPriorFailure) Color(0xFF2B2214) else Color(0xFF1A283B)
+                    val cardBorder = if (hasPriorFailure) BorderStroke(1.dp, Color(0xFFFFCA28).copy(alpha = 0.55f)) else null
+                    val titleText = when {
+                        wasTimeout -> "AI Video Review Timed Out"
+                        hasPriorFailure -> "AI Video Review Couldn't Finish"
+                        else -> "AI Video Review Ready"
+                    }
+                    val subtitleText = when {
+                        wasTimeout -> "Video upload or analysis took too long. Tap Retry to run AI video review again."
+                        hasPriorFailure -> "Something interrupted AI video review for this set. Tap Retry to try again."
+                        else -> "Send your set video to Gemini for deeper visual form coaching."
+                    }
+                    val buttonText = if (hasPriorFailure) "Retry" else "Analyze Video"
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A283B)),
+                        colors = CardDefaults.cardColors(containerColor = cardBg),
+                        border = cardBorder,
                         modifier = Modifier.fillMaxWidth().testTag("card_run_carbon_review")
                     ) {
                         Row(
@@ -3719,13 +3749,13 @@ fun PostSetReviewScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "AI Video Review Ready",
-                                    color = Color.White,
+                                    text = titleText,
+                                    color = if (hasPriorFailure) Color(0xFFFFE082) else Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
                                 Text(
-                                    text = "Send your set video to Gemini for deeper visual form coaching.",
+                                    text = subtitleText,
                                     color = Color(0xFFCBD5E1),
                                     fontSize = 12.sp
                                 )
@@ -3735,7 +3765,7 @@ fun PostSetReviewScreen(
                                 enabled = !reviewState.isAnalyzing,
                                 modifier = Modifier.testTag("btn_run_carbon_review")
                             ) {
-                                Text("Analyze Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                Text(buttonText, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -5126,6 +5156,7 @@ fun HistoryScreen(
     var minLoadText by rememberSaveable { mutableStateOf("") }
     var maxLoadText by rememberSaveable { mutableStateOf("") }
     var filterUnitsName by rememberSaveable(defaultUnits) { mutableStateOf(defaultUnits.name) }
+    var pendingDeleteSet by remember { mutableStateOf<SetEntity?>(null) }
 
     val selectedDateRange = runCatching { TrendDateRange.valueOf(selectedDateRangeName) }
         .getOrDefault(TrendDateRange.ALL_TIME)
@@ -5475,7 +5506,7 @@ fun HistoryScreen(
                                     Text("▶ Watch Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
                                 TextButton(
-                                    onClick = { onDeleteSet(set.id) },
+                                    onClick = { pendingDeleteSet = set },
                                     modifier = Modifier.testTag("btn_history_delete_${set.id}")
                                 ) {
                                     Text("Delete", color = Color(0xFFFF5252), fontSize = 12.sp)
@@ -5486,6 +5517,40 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteSet?.let { target ->
+        val targetLiftLabel = runCatching { LiftVariant.valueOf(target.variant).fullName }
+            .getOrElse { runCatching { LiftType.valueOf(target.lift).displayName }.getOrDefault(target.lift) }
+        val targetTime = formatWorkoutTimestamp(target.createdAt)
+        val detailsLine = if (targetTime.isNotBlank()) "$targetLiftLabel ($targetTime)" else targetLiftLabel
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSet = null },
+            modifier = Modifier.testTag("dialog_confirm_delete_set"),
+            title = { Text("Delete this set?") },
+            text = {
+                Text("This permanently removes $detailsLine along with its video and analysis from this device.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteSet = null
+                        onDeleteSet(target.id)
+                    },
+                    modifier = Modifier.testTag("btn_confirm_delete_set")
+                ) {
+                    Text("Delete", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteSet = null },
+                    modifier = Modifier.testTag("btn_cancel_delete_set")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

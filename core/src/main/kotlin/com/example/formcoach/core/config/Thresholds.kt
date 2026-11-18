@@ -242,8 +242,15 @@ data class ReviewOverlayThresholds(
     val frmTrackingCheckMinFrames: Double = 10.0,
     /** TRK-4: after the first rep, a warning is spoken when a needed part was lost in at least this share of the rep. */
     val frmFirstRepMaxLostFraction: Double = 0.25,
+    /**
+     * FRM-2 / TRK-2: shoulder-to-shoulder horizontal spread divided by torso length above which a camera angle
+     * is clearly straight-on (front/rear or head/foot end of a bench), even when feet/ankles are staggered.
+     */
+    val frmBenchStraightOnMinShoulderTorsoRatio: Double = 0.85,
     /** REP-AI-1: ignore AI-reported rep counts above this plausible single-set cap so a bad number never corrupts a set. */
-    val gemAiRepCountMaxPlausibleReps: Double = 50.0
+    val gemAiRepCountMaxPlausibleReps: Double = 50.0,
+    /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
+    val gemFilesApiMinFileMb: Double = 4.0
 )
 
 @Serializable
@@ -333,7 +340,12 @@ data class SegmentationRefinementThresholds(
      */
     val segTrailingPullMaxSpeedFraction: Double = 1.3,
     /** SEG-2/SEG-4: how much of the hold at the top is kept as part of such a last pull (the walk-off is not). */
-    val segTrailingPullHoldSec: Double = 0.5
+    val segTrailingPullHoldSec: Double = 0.5,
+    /**
+     * POSE-13 / SEG-2 (CUE-7): maximum plausible vertical bench-press bar travel (cm). Higher median rep ROM
+     * indicates straight-on/foreshortened knee-flip wrist corruption and converts the set to count-only.
+     */
+    val segBenchMaxPlausibleRomCm: Double = 95.0
 )
 
 @Serializable
@@ -654,7 +666,9 @@ data class ThresholdConfig(
         "frmTrackingCheckMinSeenFraction" to frmTrackingCheckMinSeenFraction,
         "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
         "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
+        "frmBenchStraightOnMinShoulderTorsoRatio" to frmBenchStraightOnMinShoulderTorsoRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
+        "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
@@ -680,6 +694,7 @@ data class ThresholdConfig(
         "segLockoutUprightBackAngleDeg" to segLockoutUprightBackAngleDeg,
         "segTrailingPullMaxSpeedFraction" to segTrailingPullMaxSpeedFraction,
         "segTrailingPullHoldSec" to segTrailingPullHoldSec,
+        "segBenchMaxPlausibleRomCm" to segBenchMaxPlausibleRomCm,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -722,7 +737,9 @@ data class ThresholdConfig(
     val frmTrackingCheckMinSeenFraction: Double get() = reviewOverlay.frmTrackingCheckMinSeenFraction
     val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
     val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
+    val frmBenchStraightOnMinShoulderTorsoRatio: Double get() = reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
+    val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
@@ -749,6 +766,7 @@ data class ThresholdConfig(
     val segLockoutUprightBackAngleDeg: Double get() = segRefinement.segLockoutUprightBackAngleDeg
     val segTrailingPullMaxSpeedFraction: Double get() = segRefinement.segTrailingPullMaxSpeedFraction
     val segTrailingPullHoldSec: Double get() = segRefinement.segTrailingPullHoldSec
+    val segBenchMaxPlausibleRomCm: Double get() = segRefinement.segBenchMaxPlausibleRomCm
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -908,7 +926,9 @@ data class ThresholdConfig(
                     frmTrackingCheckMinSeenFraction = map["frmTrackingCheckMinSeenFraction"] ?: d.reviewOverlay.frmTrackingCheckMinSeenFraction,
                     frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
                     frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
+                    frmBenchStraightOnMinShoulderTorsoRatio = map["frmBenchStraightOnMinShoulderTorsoRatio"] ?: d.reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio,
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
+                    gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,
@@ -936,6 +956,7 @@ data class ThresholdConfig(
                     segLockoutUprightBackAngleDeg = map["segLockoutUprightBackAngleDeg"] ?: d.segRefinement.segLockoutUprightBackAngleDeg,
                     segTrailingPullMaxSpeedFraction = map["segTrailingPullMaxSpeedFraction"] ?: d.segRefinement.segTrailingPullMaxSpeedFraction,
                     segTrailingPullHoldSec = map["segTrailingPullHoldSec"] ?: d.segRefinement.segTrailingPullHoldSec,
+                    segBenchMaxPlausibleRomCm = map["segBenchMaxPlausibleRomCm"] ?: d.segRefinement.segBenchMaxPlausibleRomCm,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,
@@ -996,6 +1017,7 @@ data class ThresholdConfig(
                     key.endsWith("Ms") -> "ms"
                     key.endsWith("MpS") -> "m/s"
                     key.endsWith("Gb") -> "GB"
+                    key.endsWith("Mb") -> "MB"
                     key.endsWith("CmPerS") -> "cm/s"
                     key.endsWith("CmPerS2") -> "cm/s²"
                     else -> "ratio"

@@ -310,6 +310,8 @@ fun FramingChecklistCard(
     }
     val statusHeadline = when {
         framingStatus == null -> "Frame your ${liftType.displayName.lowercase()}"
+        state == FramingOverallState.GREEN && liftType == LiftType.BENCH_PRESS && framingStatus.viewAngle == CameraViewAngle.OBLIQUE ->
+            "✓ Ideal oblique bench view framed"
         state == FramingOverallState.GREEN -> "✓ Ideal side view framed"
         squatObliqueOk -> "✓ Oblique squat view framed"
         state == FramingOverallState.AMBER -> "Almost framed"

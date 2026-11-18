@@ -1767,7 +1767,7 @@ class FormCoachController(
          * that ends standing keeps its last rep (no AI calls).
          */
         /** v6: re-run form checks once so "leaning back at the top" is dropped where the lockout could not be seen (no AI calls). */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 6
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 7
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

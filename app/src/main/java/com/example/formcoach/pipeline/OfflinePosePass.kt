@@ -253,7 +253,8 @@ class OfflinePosePass(
             request.rawVideoFile.parentFile ?: context.filesDir,
             "${request.rawVideoFile.nameWithoutExtension}_landmarks.json"
         )
-        val recordedFrames = rawFrames.mapIndexed { idx, rawF ->
+        val sanitizedRawFrames = SetLocalizer.sanitizeMonotonicRecordingFrames(rawFrames)
+        val recordedFrames = sanitizedRawFrames.mapIndexed { idx, rawF ->
             val smoothF = localized.smoothedFrames.getOrElse(idx) { rawF }
             val framing = FramingEvaluator.evaluate(
                 frame = smoothF,
@@ -548,7 +549,8 @@ class OfflinePosePass(
                 previousDebriefContexts = previousContexts,
                 customPromptAddendum = request.liveFramingDegradedNote,
                 countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
-                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
+                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
+                filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb
             )
             val resp = geminiClient.generateDebrief(debriefReq, onStreamingSummary)
             usedGemini = resp.usedGemini
@@ -1041,7 +1043,8 @@ class OfflinePosePass(
             previousDebriefContexts = prevContexts,
             customPromptAddendum = customPromptAddendum,
             countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
-                countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
+            countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
+            filesApiMinFileMb = thresholds.gemFilesApiMinFileMb
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)

@@ -81,14 +81,14 @@ object FramingEvaluator {
         )
         LiftType.BENCH_PRESS -> LiftCameraSetupGuide(
             liftType = LiftType.BENCH_PRESS,
-            optimalAngleBadge = "60°–90° Bench-Side (Clear of Uprights)",
-            quickBannerTip = "Best: 60°–90° side view clear of rack uprights • Bench-pad height • 2–3.5 m",
-            recommendedAngleDegRange = 55f to 85f,
+            optimalAngleBadge = "35°–55° Foot-Side Oblique",
+            quickBannerTip = "Best: 35°–55° angle from the foot end • Bench-pad height • 2–3.5 m (keeps plates clear of wrists)",
+            recommendedAngleDegRange = 35f to 55f,
             heightRecommendation = "Bench-pad height (55–75 cm)",
             distanceRecommendation = "2.0–3.5 m away (shoulder, hips on pad & full lockout visible)",
-            poseAccuracyReason = "Angling slightly toward the foot end of the bench keeps rack uprights and 45 lb plates from blocking your shoulder, elbow, and chest-touch point.",
-            avoidTip = "Avoid putting the rack post directly between the camera and your shoulder.",
-            alternateViewNote = "Head/foot-end view is also supported to check uneven press & bar tilt."
+            poseAccuracyReason = "A 35°–55° angle from the foot end keeps 45–55 lb bumper plates from hiding your wrists, forearms, and elbows, while keeping your knees out of your chest view.",
+            avoidTip = "Avoid filming straight-on from the foot end (knees block your torso) or pure 90° side where plates hide your wrists and forearms.",
+            alternateViewNote = null
         )
         LiftType.OVERHEAD_PRESS -> LiftCameraSetupGuide(
             liftType = LiftType.OVERHEAD_PRESS,
@@ -137,15 +137,23 @@ object FramingEvaluator {
             (shoulderXDiffPx / torsoLenPx) <= maxOf(thresholds.frmSideViewMaxShoulderXDiffRatio, 0.30)
         if (isSide) return CameraViewAngle.SIDE
 
-        val bilateralLowerVisible = listOf(ls, rs, lh, rh, lk, rk, la, ra)
+        val bilateralUpperVisible = listOf(ls, rs, lh, rh)
+            .all { it.visibility >= thresholds.frmMinVisibility }
+        val hipXDiffRatio = abs(lh.x - rh.x) * frame.frameWidthPx / torsoLenPx
+        val bilateralLowerVisible = bilateralUpperVisible && listOf(lk, rk, la, ra)
             .all { it.visibility >= thresholds.frmMinVisibility }
         val ankleXDiffRatio = abs(la.x - ra.x) * frame.frameWidthPx / torsoLenPx
         val ankleYDiffRatio = abs(la.y - ra.y) * frame.frameHeightPx / torsoLenPx
-        val isFrontOrRear = bilateralLowerVisible &&
+        val isStandingFrontOrRear = bilateralLowerVisible &&
             (shoulderXDiffPx / torsoLenPx) >= thresholds.frmFrontViewMinShoulderTorsoRatio &&
             ankleXDiffRatio >= 0.30 &&
             ankleYDiffRatio <= 0.15
-        return if (isFrontOrRear) CameraViewAngle.FRONT_REAR else CameraViewAngle.OBLIQUE
+        // Bench press / seated straight-on views foreshorten the torso so ankles may appear staggered vertically
+        // while shoulders & hips span nearly the full torso length horizontally (e.g., straight-on foot-end bench).
+        val isBenchStraightOn = bilateralUpperVisible &&
+            (shoulderXDiffPx / torsoLenPx) >= thresholds.frmBenchStraightOnMinShoulderTorsoRatio &&
+            hipXDiffRatio >= 0.50
+        return if (isStandingFrontOrRear || isBenchStraightOn) CameraViewAngle.FRONT_REAR else CameraViewAngle.OBLIQUE
     }
 
     fun evaluate(
@@ -203,7 +211,13 @@ object FramingEvaluator {
         val shoulderXDiffPx = abs(ls.x - rs.x) * frame.frameWidthPx
 
         val viewAngle = classifyViewAngle(frame, thresholds)
-        val sideViewDetected = viewAngle == CameraViewAngle.SIDE
+        // Bench press tracks best from a 35°–55° foot-side oblique (plates stay clear of wrists/elbows) or side view,
+        // whereas straight-on head/foot views cause foreground knees to corrupt wrist tracking.
+        val sideViewDetected = if (liftType == LiftType.BENCH_PRESS) {
+            viewAngle == CameraViewAngle.SIDE || viewAngle == CameraViewAngle.OBLIQUE
+        } else {
+            viewAngle == CameraViewAngle.SIDE
+        }
 
         // FRM-3: Lifter's standing pixel height between 45% and 85% of frame height (or horizontal body span for bench)
         val heightRatio = if (liftType == LiftType.BENCH_PRESS) {
@@ -246,7 +260,7 @@ object FramingEvaluator {
             !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.OBLIQUE ->
                 "Oblique angle — good plate visibility (tracks reps, speed & AI video; 90° side adds sagittal angles)."
             !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
-                "Head/foot view — tracking bar tilt & lockout symmetry (rotate to bench-side view for bar path & touch point)."
+                "Camera is straight on — move to a 35°–55° angle toward the foot end so knees and plates stay clear of your arms."
             !sideViewDetected && liftType == LiftType.OVERHEAD_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
                 "Front/rear view — tracking bar tilt & lockout symmetry (use 70°–90° side view for bar path & layback)."
             !sideViewDetected -> "Rotate toward a 70°–90° side view for best joint-angle accuracy."
