@@ -206,10 +206,12 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithText("Delete Video from Phone").performScrollTo().assertIsDisplayed()
 
-        // Verify timestamp header & Set Video + Rep Snippets correlator card on Summary tab
+        // Verify timestamp header, "Correction cue:" label, and removal of redundant Set Video card from Coach tab
         composeRule.onNodeWithTag("review_timestamp_header").assertIsDisplayed()
-        composeRule.onNodeWithTag("card_set_video_clips").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_watch_rep_clip_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("card_set_video_clips").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_watch_rep_clip_1").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("Correction cue:", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
 
         // Verify inline Start-of-Rep vs Fault-Moment visual comparison card & horizontal feedback buttons
         composeRule.onNodeWithTag("issue_visual_comparison_dl-7").performScrollTo().assertIsDisplayed()
@@ -221,17 +223,21 @@ class FormCoachUiFlowRobolectricTest {
             downBounds.width > downBounds.height * 1.8f
         )
 
-        // Tap Watch Slow-Mo Clip -> jumps to the Video tab's annotated Issues view (no floating text cards on the video)
+        // Tap Watch Slow-Mo Clip -> jumps to the Video tab's annotated Issues view (Hero video first, clean cards below)
         composeRule.onNodeWithTag("btn_play_snippet_1").performScrollTo().performClick()
         composeRule.onNodeWithTag("snippet_video_player").assertIsDisplayed()
-        composeRule.onNodeWithTag("row_video_issues").assertIsDisplayed()
-        composeRule.onNodeWithTag("video_issue_caption").assertExists()
+        composeRule.onNodeWithTag("playback_time_header").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("playback_overlay_controls").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("row_video_issues").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("video_issue_caption").performScrollTo().assertExists()
         composeRule.onNodeWithTag("hud_rep_counter").assertDoesNotExist()
         composeRule.onNodeWithTag("ovl7_title_badge").assertDoesNotExist()
         composeRule.onNodeWithTag("debug_overlay_card").assertDoesNotExist()
         composeRule.onNodeWithText("Form Guide").assertDoesNotExist()
-        composeRule.onNodeWithTag("chip_toggle_skeleton").assertIsDisplayed()
-        composeRule.onNodeWithTag("chip_video_rep_1").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("card_video_overlays").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_skeleton").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("card_video_rep_clips").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_video_rep_1").performScrollTo().assertIsDisplayed().performClick()
         // Replaying a plain rep clip (`Rep 1`) clears the issue view for unobstructed video
         composeRule.onNodeWithTag("rep_annotation_canvas").assertDoesNotExist()
         composeRule.onNodeWithTag("video_issue_caption").assertDoesNotExist()
@@ -531,8 +537,8 @@ class FormCoachUiFlowRobolectricTest {
 
         // 5. Video tab -> verify OVL-2 fault markers bar & toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
-        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
 
         // 6. Navigate Back -> Lifter Profile -> verify saved Personal Baseline card & Clear button
@@ -608,8 +614,8 @@ class FormCoachUiFlowRobolectricTest {
 
         // 4. Video tab -> toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
-        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -675,8 +681,8 @@ class FormCoachUiFlowRobolectricTest {
 
         // 4. Video tab -> toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
-        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -814,7 +820,9 @@ class FormCoachUiFlowRobolectricTest {
             vbtChartSemantics.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
                 .any { it.contains("Velocity range chart") }
         )
-        composeRule.onNodeWithTag("trends_fault_stacked_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_focus_next_set_card").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("trends_bar_drift_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_squat_depth_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()

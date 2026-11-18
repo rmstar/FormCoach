@@ -170,8 +170,8 @@ class LivePipelineAndThermalTest {
         val spokenTexts = fakeCuePlayer.playedCues.map { it.text }
         assertTrue("FRM-8: Expected 'Ready.' cue in $spokenTexts", spokenTexts.contains(CueLibrary.FRAMING_READY_CUE))
         assertTrue(
-            "DL-2: Expected live setup cue in $spokenTexts",
-            spokenTexts.contains("Too far over the bar — hips down.")
+            "DL-2: Expected imperative action live setup cue in $spokenTexts",
+            spokenTexts.contains("Drop hips — shoulders over bar.")
         )
         assertTrue("SEG-6: Expected spoken rep count '1' in $spokenTexts", spokenTexts.contains("1"))
         val expectedDl7Cue = CueLibrary.entryFor("DL-7")!!.betweenRepCue!!

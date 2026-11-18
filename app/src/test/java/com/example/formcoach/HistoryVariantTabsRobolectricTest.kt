@@ -8,9 +8,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
+import com.example.formcoach.core.trends.SetCoachingReportInput
 import com.example.formcoach.core.trends.TrendRepInput
 import com.example.formcoach.core.trends.TrendSetInput
 import com.example.formcoach.data.db.SetEntity
@@ -130,5 +132,104 @@ class HistoryVariantTabsRobolectricTest {
         // A lift with one variation shows no variation chips
         composeRule.onNodeWithTag("chip_history_lift_deadlift").performClick()
         assertTrue(composeRule.onAllNodesWithTag("row_history_variant_chips").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `Trends displays per-variant What You Did Well and Focus For Next Set with action Correction cues`() {
+        val sets = listOf(
+            set(1L, LiftVariant.CONVENTIONAL, baseMs + 1_000L),
+            set(2L, LiftVariant.CONVENTIONAL, baseMs + 2_000L),
+            set(3L, LiftVariant.STRAIGHT_LEG, baseMs + 3_000L)
+        )
+        val dl8Faults = listOf("DL-8" to 2)
+        val dl7Faults = listOf("DL-7" to 3)
+        val trends = listOf(
+            TrendSetInput(
+                setId = 1L,
+                sessionId = 1L,
+                createdAtMs = baseMs + 1_000L,
+                liftType = LiftType.DEADLIFT,
+                variant = LiftVariant.CONVENTIONAL,
+                load = 140.0,
+                units = LoadUnits.KG,
+                reps = listOf(
+                    TrendRepInput(1, true, true, 0.55, 0.78, 52.0, 2.0, faultIdsWithSeverities = dl8Faults),
+                    TrendRepInput(2, true, false, 0.52, 0.74, 52.0, 2.5, faultIdsWithSeverities = dl8Faults)
+                )
+            ),
+            TrendSetInput(
+                setId = 2L,
+                sessionId = 1L,
+                createdAtMs = baseMs + 2_000L,
+                liftType = LiftType.DEADLIFT,
+                variant = LiftVariant.CONVENTIONAL,
+                load = 140.0,
+                units = LoadUnits.KG,
+                reps = listOf(
+                    TrendRepInput(1, true, true, 0.54, 0.76, 52.0, 2.1, faultIdsWithSeverities = dl8Faults),
+                    TrendRepInput(2, true, false, 0.50, 0.71, 52.0, 2.4, faultIdsWithSeverities = dl8Faults)
+                )
+            ),
+            TrendSetInput(
+                setId = 3L,
+                sessionId = 1L,
+                createdAtMs = baseMs + 3_000L,
+                liftType = LiftType.DEADLIFT,
+                variant = LiftVariant.STRAIGHT_LEG,
+                load = 100.0,
+                units = LoadUnits.KG,
+                reps = listOf(
+                    TrendRepInput(1, true, true, 0.61, 0.82, 48.0, 1.5, faultIdsWithSeverities = dl7Faults),
+                    TrendRepInput(2, true, false, 0.59, 0.80, 48.0, 1.6, faultIdsWithSeverities = dl7Faults)
+                )
+            )
+        )
+        val reports = mapOf(
+            1L to SetCoachingReportInput(
+                setId = 1L,
+                createdAtMs = baseMs + 1_000L,
+                mode = "deep",
+                positives = listOf("Strong hip hinge and crisp lockout on every rep")
+            ),
+            2L to SetCoachingReportInput(
+                setId = 2L,
+                createdAtMs = baseMs + 2_000L,
+                mode = "deep",
+                positives = listOf("Strong hip hinge and crisp lockout across the set")
+            ),
+            3L to SetCoachingReportInput(
+                setId = 3L,
+                createdAtMs = baseMs + 3_000L,
+                mode = "deep",
+                positives = listOf("Controlled eccentric tempo on every RDL rep")
+            )
+        )
+        composeRule.setContent {
+            HistoryScreen(
+                sets = sets,
+                trendSetInputs = trends,
+                repCountsBySetId = mapOf(1L to 2, 2L to 2, 3L to 2),
+                coachingReportsBySetId = reports,
+                onSelectSet = {}
+            )
+        }
+
+        // Open Trends -> All Lifts overview card uses "Correction cue:" (action phrasing, never "Top fix: Bar drifted...")
+        composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+        composeRule.onNodeWithTag("trends_variant_card_conventional").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Correction cue:", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
+
+        // Drill into Conventional Deadlift -> sees aggregated What You Did Well + Focus For Next Set for Conventional ONLY
+        composeRule.onNodeWithTag("trends_variant_card_conventional").performClick()
+        composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("What You Did Well").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Strong hip hinge and crisp lockout", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_focus_next_set_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Focus For Next Set").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_focus_item_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Keep the bar close to your legs", substring = true).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Controlled eccentric tempo", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
     }
 }

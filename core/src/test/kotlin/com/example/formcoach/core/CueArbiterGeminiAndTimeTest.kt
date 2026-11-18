@@ -95,7 +95,7 @@ class CueArbiterGeminiAndTimeTest {
             landmarksValid = true
         )
         assertTrue(setup1.shouldSpeak)
-        assertEquals("Too far over the bar — hips down.", setup1.textToSpeak)
+        assertEquals("Drop hips — shoulders over bar.", setup1.textToSpeak)
 
         // Cooldown: within 3 s -> silent (CUE-3)
         val setupCooldown = arbiter.onSetupEvaluated(
@@ -150,7 +150,7 @@ class CueArbiterGeminiAndTimeTest {
             landmarksValid = true
         )
         assertTrue(rep1.shouldSpeak)
-        assertEquals("Hips shot up early — push the floor away.", rep1.textToSpeak)
+        assertEquals("Push the floor away — chest and hips together.", rep1.textToSpeak)
 
         // Occurrence 2 on consecutive rep -> suppressed (not spoken on consecutive reps, CUE-5)
         val rep2 = arbiter.onRepCompleted(

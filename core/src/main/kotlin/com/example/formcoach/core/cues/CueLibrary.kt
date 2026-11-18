@@ -34,7 +34,7 @@ object CueLibrary {
             liftType = LiftType.DEADLIFT,
             priorityRank = 1,
             liveCue = null,
-            betweenRepCue = "Hips shot up early — push the floor away.",
+            betweenRepCue = "Push the floor away — chest and hips together.",
             tip = "Think leg press off the floor: chest and hips rise together until the bar passes your knees.",
             drill = "Paused deadlifts 2–3 cm off the floor; 3-second tempo pulls"
         ),
@@ -51,7 +51,7 @@ object CueLibrary {
             faultId = "DL-2",
             liftType = LiftType.DEADLIFT,
             priorityRank = 3,
-            liveCue = "Too far over the bar — hips down.",
+            liveCue = "Drop hips — shoulders over bar.",
             betweenRepCue = null,
             tip = "Drop your hips a touch so your shoulders sit just in front of the bar.",
             drill = null
@@ -162,7 +162,7 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 3,
             liveCue = null,
-            betweenRepCue = "A bit high — sit deeper.",
+            betweenRepCue = "Sit deeper — hips below knees.",
             tip = "Hip crease below the top of the knee; try a slightly wider stance or toes out a touch.",
             drill = "Box or pin squats at depth"
         ),
@@ -171,7 +171,7 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 4,
             liveCue = null,
-            betweenRepCue = "Keep weight centered — bar drifted forward.",
+            betweenRepCue = "Keep your weight centered over mid-foot.",
             tip = "Keep the weight through your whole foot; don't let the bar drift over your toes.",
             drill = "Tempo squats"
         ),
@@ -216,7 +216,7 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 9,
             liveCue = null,
-            betweenRepCue = "Drive up evenly — hips shifted sideways.",
+            betweenRepCue = "Drive evenly through both feet.",
             tip = "Keep equal pressure through both feet coming out of the bottom so your hips stay centered.",
             drill = "Paused squats focusing on centered drive"
         ),

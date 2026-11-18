@@ -7,12 +7,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,17 +23,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -38,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -449,8 +462,9 @@ fun SkeletonOverlay(
 }
 
 /**
- * OVL-2: Playback controls for post-set review with scrub bar, fault markers, angle readouts at
- * the scrub position, 0.25x / 0.5x / 1x speed selector, and frame-step (-1 / +1).
+ * OVL-2: Clean, integrated playback control card for the Video tab with formatted time readout,
+ * expandable joint-angle strip, tappable issue markers on the scrub bar, balanced 2-row transport
+ * controls that never clip on narrow screens, segmented 0.25× / 0.5× / 1× speed control, and Loop.
  */
 @Composable
 fun PlaybackOverlayControls(
@@ -470,147 +484,305 @@ fun PlaybackOverlayControls(
     onSelectSpeed: (Float) -> Unit,
     modifier: Modifier = Modifier,
     faultMarkerLabels: List<String> = emptyList(),
-    onMarkerTap: ((Int) -> Unit)? = null
+    onMarkerTap: ((Int) -> Unit)? = null,
+    currentClipLabel: String? = null,
+    clipElapsedMs: Long? = null,
+    clipDurationMs: Long? = null
 ) {
     val markerTextMeasurer = rememberTextMeasurer()
+    var showAngles by rememberSaveable { mutableStateOf(false) }
+
     Surface(
-        color = Color(0xEE141920),
-        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF161E29),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(0xFF233042)),
         modifier = modifier.fillMaxWidth().testTag("playback_overlay_controls")
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (currentFrame != null) {
-                val backDeg = Geometry.backAngle(currentFrame, nearSide, thresholds)?.degrees
-                val hipDeg = Geometry.hipAngle(currentFrame, nearSide, thresholds)?.degrees
-                val kneeDeg = Geometry.kneeAngle(currentFrame, nearSide, thresholds)?.degrees
-                val sec = currentFrame.timestampMs / 1000.0
-                Text(
-                    text = String.format(Locale.US, "%.1fs", sec) +
-                        " • Back ${backDeg?.let { String.format(Locale.US, "%.0f°", it) } ?: "—"}" +
-                        " • Hip ${hipDeg?.let { String.format(Locale.US, "%.0f°", it) } ?: "—"}" +
-                        " • Knee ${kneeDeg?.let { String.format(Locale.US, "%.0f°", it) } ?: "—"}",
-                    color = Color(0xFFE0E0E0),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.testTag("playback_angle_readouts")
-                )
-            }
-
-            if (faultFrameIndices.isNotEmpty()) {
-                val markerSummary = faultFrameIndices.map { (_, id) ->
-                    FaultDisplayNames.shortLabelForFaultId(id)
-                }.distinct().take(3).joinToString(" • ")
-                Text(
-                    text = "Focus: $markerSummary",
-                    color = Color(0xFFFFB300),
-                    fontSize = 12.sp
-                )
-            }
-
-            if (totalFrames > 1) {
-                if (faultFrameIndices.isNotEmpty()) {
-                    // Labeled, tappable issue markers at each fault's exact moment ("R3" above the dot)
-                    val denom = (totalFrames - 1).coerceAtLeast(1).toFloat()
-                    val markerDescription = faultFrameIndices.mapIndexed { i, (_, id) ->
-                        "${faultMarkerLabels.getOrNull(i) ?: ""} ${FaultDisplayNames.shortLabelForFaultId(id)}".trim()
-                    }.joinToString(", ")
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(26.dp)
-                            .semantics { contentDescription = "Issue markers: $markerDescription" }
-                            .pointerInput(faultFrameIndices, totalFrames, onMarkerTap) {
-                                detectTapGestures { tap ->
-                                    val handler = onMarkerTap ?: return@detectTapGestures
-                                    val nearest = faultFrameIndices.indices.minByOrNull { i ->
-                                        abs((faultFrameIndices[i].first.coerceIn(0, totalFrames - 1) / denom) * size.width - tap.x)
-                                    } ?: return@detectTapGestures
-                                    val nx = (faultFrameIndices[nearest].first.coerceIn(0, totalFrames - 1) / denom) * size.width
-                                    if (abs(nx - tap.x) <= 28.dp.toPx()) handler(nearest)
-                                }
-                            }
-                            .testTag("playback_fault_markers_bar")
-                    ) {
-                        val lineY = size.height - 6.dp.toPx()
-                        drawLine(
-                            color = Color(0x33FFFFFF),
-                            start = Offset(0f, lineY),
-                            end = Offset(size.width, lineY),
-                            strokeWidth = 3f
-                        )
-                        faultFrameIndices.forEachIndexed { i, (fIdx, _) ->
-                            val x = ((fIdx.coerceIn(0, totalFrames - 1) / denom) * size.width)
-                            drawCircle(color = Color(0xFFFF5252), radius = 5.5f, center = Offset(x, lineY))
-                            val label = faultMarkerLabels.getOrNull(i)
-                            if (!label.isNullOrBlank()) {
-                                val layout = markerTextMeasurer.measure(
-                                    AnnotatedString(label),
-                                    style = TextStyle(color = Color(0xFFFFCDD2), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                )
-                                drawText(
-                                    textLayoutResult = layout,
-                                    topLeft = Offset(
-                                        (x - layout.size.width / 2f).coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f)),
-                                        0f
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-                Slider(
-                    value = currentFrameIndex.toFloat(),
-                    onValueChange = { onScrubToFrame(it.toInt().coerceIn(0, totalFrames - 1)) },
-                    valueRange = 0f..(totalFrames - 1).coerceAtLeast(1).toFloat(),
-                    modifier = Modifier.fillMaxWidth().testTag("playback_scrub_slider")
-                )
-            }
-
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Top bar: current clip + clean timer on left, expandable Angles toggle on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = onTogglePlay,
-                        modifier = Modifier.testTag("btn_play_pause")
-                    ) {
-                        Text(if (isPlaying) "Pause" else "Play", maxLines = 1, softWrap = false)
+                val timeLabel = buildString {
+                    if (!currentClipLabel.isNullOrBlank()) {
+                        append(currentClipLabel)
+                        append("  •  ")
                     }
-                    FilterChip(
-                        selected = loopEnabled,
-                        onClick = onToggleLoop,
-                        label = { Text("Loop", maxLines = 1, softWrap = false) },
-                        modifier = Modifier.testTag("chip_loop")
-                    )
-                    Button(
-                        onClick = { onStepFrame(-1) },
-                        modifier = Modifier.testTag("btn_frame_prev")
-                    ) {
-                        Text("‹", fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = { onStepFrame(1) },
-                        modifier = Modifier.testTag("btn_frame_next")
-                    ) {
-                        Text("›", fontWeight = FontWeight.Bold)
+                    if (clipElapsedMs != null && clipDurationMs != null && clipDurationMs > 0L) {
+                        append("${formatPlaybackClock(clipElapsedMs)} / ${formatPlaybackClock(clipDurationMs)}")
+                    } else if (currentFrame != null) {
+                        append(String.format(Locale.US, "%.1fs", currentFrame.timestampMs / 1000.0))
+                    } else {
+                        append("0:00")
                     }
                 }
+                Text(
+                    text = timeLabel,
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("playback_time_header")
+                )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (spd in listOf(0.25f, 0.5f, 1.0f)) {
-                        FilterChip(
-                            selected = playbackSpeed == spd,
-                            onClick = { onSelectSpeed(spd) },
-                            label = { Text("${spd}×", maxLines = 1, softWrap = false) },
-                            modifier = Modifier.testTag("chip_speed_$spd")
+                if (currentFrame != null) {
+                    Surface(
+                        color = if (showAngles) Color(0xFF1E3A5F) else Color(0xFF0F172A),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showAngles = !showAngles }
+                            .testTag("chip_toggle_angles")
+                    ) {
+                        Text(
+                            text = if (showAngles) "Angles ▴" else "Angles ▾",
+                            color = if (showAngles) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
             }
+
+            if (showAngles && currentFrame != null) {
+                val backDeg = Geometry.backAngle(currentFrame, nearSide, thresholds)?.degrees
+                val hipDeg = Geometry.hipAngle(currentFrame, nearSide, thresholds)?.degrees
+                val kneeDeg = Geometry.kneeAngle(currentFrame, nearSide, thresholds)?.degrees
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("playback_angle_readouts"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AngleReadoutPill("Back", backDeg, Modifier.weight(1f))
+                    AngleReadoutPill("Hip", hipDeg, Modifier.weight(1f))
+                    AngleReadoutPill("Knee", kneeDeg, Modifier.weight(1f))
+                }
+            }
+
+            if (totalFrames > 1) {
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    if (faultFrameIndices.isNotEmpty()) {
+                        val denom = (totalFrames - 1).coerceAtLeast(1).toFloat()
+                        val markerDescription = faultFrameIndices.mapIndexed { i, (_, id) ->
+                            "${faultMarkerLabels.getOrNull(i) ?: ""} ${FaultDisplayNames.shortLabelForFaultId(id)}".trim()
+                        }.joinToString(", ")
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(22.dp)
+                                .semantics { contentDescription = "Issue markers: $markerDescription" }
+                                .pointerInput(faultFrameIndices, totalFrames, onMarkerTap) {
+                                    detectTapGestures { tap ->
+                                        val handler = onMarkerTap ?: return@detectTapGestures
+                                        val nearest = faultFrameIndices.indices.minByOrNull { i ->
+                                            abs((faultFrameIndices[i].first.coerceIn(0, totalFrames - 1) / denom) * size.width - tap.x)
+                                        } ?: return@detectTapGestures
+                                        val nx = (faultFrameIndices[nearest].first.coerceIn(0, totalFrames - 1) / denom) * size.width
+                                        if (abs(nx - tap.x) <= 28.dp.toPx()) handler(nearest)
+                                    }
+                                }
+                                .testTag("playback_fault_markers_bar")
+                        ) {
+                            val lineY = size.height - 5.dp.toPx()
+                            drawLine(
+                                color = Color(0x28FFFFFF),
+                                start = Offset(0f, lineY),
+                                end = Offset(size.width, lineY),
+                                strokeWidth = 2.5f
+                            )
+                            faultFrameIndices.forEachIndexed { i, (fIdx, _) ->
+                                val x = ((fIdx.coerceIn(0, totalFrames - 1) / denom) * size.width)
+                                drawCircle(color = Color(0xFFFF5252), radius = 5f, center = Offset(x, lineY))
+                                val label = faultMarkerLabels.getOrNull(i)
+                                if (!label.isNullOrBlank()) {
+                                    val layout = markerTextMeasurer.measure(
+                                        AnnotatedString(label),
+                                        style = TextStyle(color = Color(0xFFFFCDD2), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    )
+                                    drawText(
+                                        textLayoutResult = layout,
+                                        topLeft = Offset(
+                                            (x - layout.size.width / 2f).coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f)),
+                                            0f
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Slider(
+                        value = currentFrameIndex.toFloat(),
+                        onValueChange = { onScrubToFrame(it.toInt().coerceIn(0, totalFrames - 1)) },
+                        valueRange = 0f..(totalFrames - 1).coerceAtLeast(1).toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color(0xFF38BDF8),
+                            inactiveTrackColor = Color(0xFF2A3647)
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(32.dp).testTag("playback_scrub_slider")
+                    )
+                }
+            }
+
+            // Row 1: Primary transport centered — spacious, never clips on narrow phones
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { onStepFrame(-1) },
+                    contentPadding = PaddingValues(0.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier
+                        .width(46.dp)
+                        .height(38.dp)
+                        .testTag("btn_frame_prev")
+                        .semantics { contentDescription = "Previous frame" }
+                ) {
+                    Text("‹", color = Color(0xFFE2E8F0), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Button(
+                    onClick = onTogglePlay,
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF0EA5E9),
+                        contentColor = Color(0xFF04131E)
+                    ),
+                    modifier = Modifier
+                        .height(40.dp)
+                        .widthIn(min = 118.dp)
+                        .testTag("btn_play_pause")
+                ) {
+                    Text(
+                        text = if (isPlaying) "❚❚  Pause" else "▶  Play",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = { onStepFrame(1) },
+                    contentPadding = PaddingValues(0.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier
+                        .width(46.dp)
+                        .height(38.dp)
+                        .testTag("btn_frame_next")
+                        .semantics { contentDescription = "Next frame" }
+                ) {
+                    Text("›", color = Color(0xFFE2E8F0), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // Row 2: Segmented speed pills on left + Loop toggle pill on right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (spd in listOf(0.25f, 0.5f, 1.0f)) {
+                            val isSelected = playbackSpeed == spd
+                            val label = if (spd == 1.0f) "1×" else "${spd}×"
+                            Surface(
+                                color = if (isSelected) Color(0xFF1E3A5F) else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSelectSpeed(spd) }
+                                    .testTag("chip_speed_$spd")
+                                    .semantics { selected = isSelected }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSelected) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    color = if (loopEnabled) Color(0xFF064E3B) else Color(0xFF0F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    border = if (loopEnabled) BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.5f)) else null,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onToggleLoop() }
+                        .testTag("chip_loop")
+                        .semantics { selected = loopEnabled }
+                ) {
+                    Text(
+                        text = if (loopEnabled) "⟳ Loop On" else "⟳ Loop",
+                        color = if (loopEnabled) Color(0xFF69F0AE) else Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun AngleReadoutPill(
+    label: String,
+    degrees: Double?,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xFF0F172A),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = label, color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = degrees?.let { String.format(Locale.US, "%.0f°", it) } ?: "—",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+private fun formatPlaybackClock(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
 }
 
 /**

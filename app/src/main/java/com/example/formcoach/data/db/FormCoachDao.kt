@@ -139,7 +139,7 @@ interface FormCoachDao {
     @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC, id DESC LIMIT 1")
     fun observeLatestReportForSet(setId: Long): Flow<CoachReportEntity?>
 
-    @Query("SELECT * FROM coach_reports ORDER BY created_at DESC")
+    @Query("SELECT * FROM coach_reports ORDER BY created_at DESC, id DESC")
     fun observeAllCoachReports(): Flow<List<CoachReportEntity>>
 
     @Query(

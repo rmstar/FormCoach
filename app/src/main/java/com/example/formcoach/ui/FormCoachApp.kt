@@ -5,6 +5,7 @@ import com.example.formcoach.core.overlay.RepAnnotationBuilder
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.example.formcoach.core.trends.RpeScale
+import com.example.formcoach.core.trends.SetCoachingReportInput
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -13,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,6 +51,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -352,6 +355,24 @@ fun FormCoachApp(
             }
         }
         map
+    }
+    val coachingReportsBySetId = remember(latestReportBySetId) {
+        val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+        latestReportBySetId.mapValues { (setId, rep) ->
+            val positives = runCatching {
+                lenientJson.decodeFromString(ListSerializer(String.serializer()), rep.positivesJson)
+            }.getOrDefault(emptyList())
+            val issues = runCatching {
+                lenientJson.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), rep.issuesJson)
+            }.getOrDefault(emptyList())
+            SetCoachingReportInput(
+                setId = setId,
+                createdAtMs = rep.createdAt,
+                mode = rep.mode,
+                positives = positives,
+                issues = issues
+            )
+        }
     }
     val trendSetInputs = remember(visibleHistorySets, allReps, allFaults, latestReportBySetId) {
         val repsBySet = allReps.groupBy { it.setId }
@@ -690,6 +711,7 @@ fun FormCoachApp(
                         HistoryScreen(
                             sets = visibleHistorySets,
                             trendSetInputs = trendSetInputs,
+                            coachingReportsBySetId = coachingReportsBySetId,
                             thresholds = thresholds,
                             repCountsBySetId = repCountsBySetId,
                             setSummariesBySetId = setSummariesBySetId,
@@ -3719,107 +3741,6 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                // Direct Set Video & Rep Snippet Correlator right on Summary tab (works even on 0-issue sets!)
-                if (setEnt != null && (setEnt.videoUri != null || playbackFrames.isNotEmpty())) {
-                    val setVideoFile = setEnt.videoUri?.let(::File)
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C)),
-                        modifier = Modifier.fillMaxWidth().testTag("card_set_video_clips")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                VideoFrameThumbnail(
-                                    videoFile = setVideoFile,
-                                    sampleAtMs = 1000L,
-                                    modifier = Modifier
-                                        .size(width = 76.dp, height = 56.dp)
-                                        .clickable {
-                                            activeSnippetStartRawMs = null
-                                            activeSnippetEndRawMs = null
-                                            selectedRepClipNumber = null
-                                            playingIssueSnippetMode = false
-                                            videoSelectionNonce += 1
-                                            currentFrameIdx = 0
-                                            playbackSpeed = 1.0f
-                                            isPlaying = !isRobolectricTest
-                                            selectedTab = 2
-                                        }
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Set Video & Rep Snippets",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp
-                                    )
-                                    Text(
-                                        text = "Watch the full set or tap any rep to replay it",
-                                        color = Color(0xFF94A3B8),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        activeSnippetStartRawMs = null
-                                        activeSnippetEndRawMs = null
-                                        selectedRepClipNumber = null
-                                        playingIssueSnippetMode = false
-                                        videoSelectionNonce += 1
-                                        currentFrameIdx = 0
-                                        playbackSpeed = 1.0f
-                                        isPlaying = !isRobolectricTest
-                                        selectedTab = 2
-                                    },
-                                    modifier = Modifier.testTag("btn_watch_full_set_video")
-                                ) {
-                                    Text("▶ Full Set", fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                }
-                            }
-                            if (countedReps.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    for (rep in countedReps) {
-                                        val pts = runCatching {
-                                            json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
-                                        }.getOrNull()
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = {
-                                                if (pts != null) {
-                                                    activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
-                                                    activeSnippetEndRawMs = pts.repEndMs + 300L
-                                                } else {
-                                                    activeSnippetStartRawMs = null
-                                                    activeSnippetEndRawMs = null
-                                                }
-                                                selectedRepClipNumber = rep.repIndex
-                                                playingIssueSnippetMode = false
-                                                videoSelectionNonce += 1
-                                                currentFrameIdx = 0
-                                                playbackSpeed = 1.0f
-                                                loopEnabled = true
-                                                isPlaying = !isRobolectricTest
-                                                selectedTab = 2
-                                            },
-                                            label = { Text("▶ Rep ${rep.repIndex}", fontSize = 12.sp) },
-                                            modifier = Modifier.testTag("btn_watch_rep_clip_${rep.repIndex}")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (issues.isNotEmpty()) {
                     Column(
                         modifier = Modifier.padding(top = 4.dp),
@@ -4079,7 +4000,7 @@ fun PostSetReviewScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Fix it:", color = Color(0xFF69F0AE), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Correction cue:", color = Color(0xFF69F0AE), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     Text(
                                         text = cleanCue,
                                         color = Color.White,
@@ -4858,58 +4779,22 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                // Direct Rep Selector Chips right above the Video Player (`Full Set | Rep 1 | Rep 2 ...`)
-                if (countedReps.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = activeSnippetStartRawMs == null,
-                            onClick = {
-                                activeSnippetStartRawMs = null
-                                activeSnippetEndRawMs = null
-                                selectedRepClipNumber = null
-                                playingIssueSnippetMode = false
-                                clearSelectedIssue()
-                                videoSelectionNonce += 1
-                                currentFrameIdx = 0
-                                isPlaying = !isRobolectricTest
-                            },
-                            label = { Text("Full Set", fontSize = 12.sp) },
-                            modifier = Modifier.testTag("chip_video_rep_all")
-                        )
-                        for (rep in countedReps) {
-                            val pts = runCatching {
-                                json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
-                            }.getOrNull()
-                            FilterChip(
-                                selected = selectedRepClipNumber == rep.repIndex && !playingIssueSnippetMode && selectedIssueKey == null,
-                                onClick = {
-                                    if (pts != null) {
-                                        activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
-                                        activeSnippetEndRawMs = pts.repEndMs + 300L
-                                    } else {
-                                        activeSnippetStartRawMs = null
-                                        activeSnippetEndRawMs = null
-                                    }
-                                    selectedRepClipNumber = rep.repIndex
-                                    playingIssueSnippetMode = false
-                                    clearSelectedIssue()
-                                    videoSelectionNonce += 1
-                                    currentFrameIdx = 0
-                                    loopEnabled = true
-                                    isPlaying = !isRobolectricTest
-                                },
-                                label = { Text("Rep ${rep.repIndex}", fontSize = 12.sp) },
-                                modifier = Modifier.testTag("chip_video_rep_${rep.repIndex}")
-                            )
-                        }
-                    }
+                val issueRepIndices = remember(videoIssueTargets) {
+                    videoIssueTargets.flatMap { t -> t.reps.map { it.repIndex } }.toSet()
                 }
+                val currentClipLabel = when {
+                    selectedIssueMoment != null -> "Rep ${selectedIssueMoment.repIndex} • Form Check"
+                    selectedRepClipNumber != null -> "Rep $selectedRepClipNumber"
+                    else -> "Full Set"
+                }
+                val clipStartTsMs = displayedPlaybackFrames.firstOrNull()?.timestampMs
+                val clipEndTsMs = displayedPlaybackFrames.lastOrNull()?.timestampMs
+                val clipElapsedMs = if (curFrame != null && clipStartTsMs != null) {
+                    (curFrame.timestampMs - clipStartTsMs).coerceAtLeast(0L)
+                } else null
+                val clipDurationMs = if (clipStartTsMs != null && clipEndTsMs != null) {
+                    (clipEndTsMs - clipStartTsMs).coerceAtLeast(0L)
+                } else null
 
                 SnippetVideoPlayer(
                     videoFile = activeSnippetFile,
@@ -4948,7 +4833,7 @@ fun PostSetReviewScreen(
                         issueAutoPaused = false
                         isPlaying = !isPlaying
                     },
-                    videoHeight = 360.dp,
+                    videoHeight = 320.dp,
                     onPlaybackPositionRawMs = { rawMs ->
                         if (displayedPlaybackFrames.isNotEmpty()) {
                             val bestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
@@ -4959,48 +4844,162 @@ fun PostSetReviewScreen(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                PlaybackOverlayControls(
-                    currentFrameIndex = currentFrameIdx,
-                    totalFrames = displayedPlaybackFrames.size.coerceAtLeast(1),
-                    currentFrame = curFrame,
-                    nearSide = nearSideForReview,
-                    playbackSpeed = playbackSpeed,
-                    faultFrameIndices = faultFrameIndices,
-                    faultMarkerLabels = issueMarkers.map { "R${it.third}" },
-                    onMarkerTap = { i -> issueMarkers.getOrNull(i)?.let { (_, key, repNum) -> jumpToIssue(key, repNum) } },
-                    thresholds = thresholds,
-                    isPlaying = isPlaying,
-                    loopEnabled = loopEnabled,
-                    onTogglePlay = {
-                        issueAutoPaused = false
-                        isPlaying = !isPlaying
+                    playerControlsSlot = {
+                        PlaybackOverlayControls(
+                            currentFrameIndex = currentFrameIdx,
+                            totalFrames = displayedPlaybackFrames.size.coerceAtLeast(1),
+                            currentFrame = curFrame,
+                            nearSide = nearSideForReview,
+                            playbackSpeed = playbackSpeed,
+                            faultFrameIndices = faultFrameIndices,
+                            faultMarkerLabels = issueMarkers.map { "R${it.third}" },
+                            onMarkerTap = { i -> issueMarkers.getOrNull(i)?.let { (_, key, repNum) -> jumpToIssue(key, repNum) } },
+                            thresholds = thresholds,
+                            isPlaying = isPlaying,
+                            loopEnabled = loopEnabled,
+                            onTogglePlay = {
+                                issueAutoPaused = false
+                                isPlaying = !isPlaying
+                            },
+                            onToggleLoop = { loopEnabled = !loopEnabled },
+                            onScrubToFrame = { targetIdx ->
+                                isPlaying = false
+                                currentFrameIdx = targetIdx
+                                val targetFrame = displayedPlaybackFrames.getOrNull(targetIdx)
+                                if (targetFrame != null) {
+                                    externalSeekOffsetMs = (targetFrame.timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
+                                    externalSeekNonce += 1
+                                }
+                            },
+                            onStepFrame = { delta ->
+                                isPlaying = false
+                                if (displayedPlaybackFrames.isNotEmpty()) {
+                                    val nextIdx = (currentFrameIdx + delta).coerceIn(0, displayedPlaybackFrames.lastIndex)
+                                    currentFrameIdx = nextIdx
+                                    val targetFrame = displayedPlaybackFrames.getOrNull(nextIdx)
+                                    if (targetFrame != null) {
+                                        externalSeekOffsetMs = (targetFrame.timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
+                                        externalSeekNonce += 1
+                                    }
+                                }
+                            },
+                            onSelectSpeed = { playbackSpeed = it },
+                            currentClipLabel = currentClipLabel,
+                            clipElapsedMs = clipElapsedMs,
+                            clipDurationMs = clipDurationMs
+                        )
                     },
-                    onToggleLoop = { loopEnabled = !loopEnabled },
-                    onScrubToFrame = { targetIdx ->
-                        isPlaying = false
-                        currentFrameIdx = targetIdx
-                        val targetFrame = displayedPlaybackFrames.getOrNull(targetIdx)
-                        if (targetFrame != null) {
-                            externalSeekOffsetMs = (targetFrame.timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
-                            externalSeekNonce += 1
-                        }
-                    },
-                    onStepFrame = { delta ->
-                        isPlaying = false
-                        if (displayedPlaybackFrames.isNotEmpty()) {
-                            val nextIdx = (currentFrameIdx + delta).coerceIn(0, displayedPlaybackFrames.lastIndex)
-                            currentFrameIdx = nextIdx
-                            val targetFrame = displayedPlaybackFrames.getOrNull(nextIdx)
-                            if (targetFrame != null) {
-                                externalSeekOffsetMs = (targetFrame.timestampMs - snippetOffsetRawMs).coerceAtLeast(0L)
-                                externalSeekNonce += 1
+                    repClipsSlot = {
+                        if (countedReps.isNotEmpty()) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF161E29)),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, Color(0xFF233042)),
+                                modifier = Modifier.fillMaxWidth().testTag("card_video_rep_clips")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Clips & Reps",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${countedReps.size} ${if (countedReps.size == 1) "rep" else "reps"} • tap to loop",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        FilterChip(
+                                            selected = activeSnippetStartRawMs == null,
+                                            onClick = {
+                                                activeSnippetStartRawMs = null
+                                                activeSnippetEndRawMs = null
+                                                selectedRepClipNumber = null
+                                                playingIssueSnippetMode = false
+                                                clearSelectedIssue()
+                                                videoSelectionNonce += 1
+                                                currentFrameIdx = 0
+                                                isPlaying = !isRobolectricTest
+                                            },
+                                            label = { Text("Full Set", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = Color(0xFF1E3A5F),
+                                                selectedLabelColor = Color.White,
+                                                containerColor = Color(0xFF0F172A),
+                                                labelColor = Color(0xFFCBD5E1)
+                                            ),
+                                            modifier = Modifier.testTag("chip_video_rep_all")
+                                        )
+                                        for (rep in countedReps) {
+                                            val pts = runCatching {
+                                                json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
+                                            }.getOrNull()
+                                            val hasIssueOnRep = rep.repIndex in issueRepIndices
+                                            FilterChip(
+                                                selected = selectedRepClipNumber == rep.repIndex && !playingIssueSnippetMode && selectedIssueKey == null,
+                                                onClick = {
+                                                    if (pts != null) {
+                                                        activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
+                                                        activeSnippetEndRawMs = pts.repEndMs + 300L
+                                                    } else {
+                                                        activeSnippetStartRawMs = null
+                                                        activeSnippetEndRawMs = null
+                                                    }
+                                                    selectedRepClipNumber = rep.repIndex
+                                                    playingIssueSnippetMode = false
+                                                    clearSelectedIssue()
+                                                    videoSelectionNonce += 1
+                                                    currentFrameIdx = 0
+                                                    loopEnabled = true
+                                                    isPlaying = !isRobolectricTest
+                                                },
+                                                label = {
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text("Rep ${rep.repIndex}", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                                        if (hasIssueOnRep) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(Color(0xFFFFCA28))
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = Color(0xFF1E3A5F),
+                                                    selectedLabelColor = Color.White,
+                                                    containerColor = Color(0xFF0F172A),
+                                                    labelColor = Color(0xFFCBD5E1)
+                                                ),
+                                                modifier = Modifier.testTag("chip_video_rep_${rep.repIndex}")
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     },
-                    onSelectSpeed = { playbackSpeed = it }
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 
@@ -5111,6 +5110,7 @@ fun PostSetReviewScreen(
 fun HistoryScreen(
     sets: List<SetEntity>,
     trendSetInputs: List<TrendSetInput> = emptyList(),
+    coachingReportsBySetId: Map<Long, SetCoachingReportInput> = emptyMap(),
     thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     repCountsBySetId: Map<Long, Int> = emptyMap(),
     setSummariesBySetId: Map<Long, com.example.formcoach.core.trends.SetVbtAndTechniqueSummary> = emptyMap(),
@@ -5301,6 +5301,7 @@ fun HistoryScreen(
                 } else {
                     LongitudinalTrendsHybridSection(
                         report = trendReport,
+                        coachingReportsBySetId = coachingReportsBySetId,
                         totalMatchingSetsCount = filteredSets.size,
                         displayUnits = defaultUnits,
                         onOpenSetReview = onSelectSet

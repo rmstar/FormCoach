@@ -76,7 +76,7 @@ class VideoAnnotationAndFaultMomentTest {
         assertTrue(ann.hasDrawing)
         assertTrue(ann.atFaultMoment)
         assertNull(ann.hiddenReason)
-        assertEquals("Hips shot up early — push the floor away.", ann.cue)
+        assertEquals("Push the floor away — chest and hips together.", ann.cue)
         val metrics = ann.metricsText!!
         val hipCm = Regex("Hips ([+-]\\d+) cm").find(metrics)!!.groupValues[1].toInt()
         val shCm = Regex("Shoulders ([+-]\\d+) cm").find(metrics)!!.groupValues[1].toInt()
@@ -311,7 +311,7 @@ class VideoAnnotationAndFaultMomentTest {
         assertEquals(RepAnnotationBuilder.ANGLED_VIEW_REASON, angled.hiddenReason)
         assertFalse(angled.hasDrawing)
         assertNull(angled.metricsText)
-        assertEquals("Hips shot up early — push the floor away.", angled.cue) // the cue is still shown
+        assertEquals("Push the floor away — chest and hips together.", angled.cue) // the cue is still shown
         assertEquals(RepAnnotationBuilder.FRONT_VIEW_REASON, build("SQ-6", com.example.formcoach.core.pose.CameraViewAngle.FRONT_REAR).hiddenReason)
         // Lockout joint angles (3D-first) are not side-only, so an angled view still draws them
         assertNull(build("SQ-6", com.example.formcoach.core.pose.CameraViewAngle.OBLIQUE).hiddenReason?.takeIf { it == RepAnnotationBuilder.ANGLED_VIEW_REASON })

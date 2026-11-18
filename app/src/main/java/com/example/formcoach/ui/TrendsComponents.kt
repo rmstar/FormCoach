@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,9 +65,11 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.trends.LongitudinalTrendReport
-import com.example.formcoach.core.trends.RecurringFaultFrequency
+import com.example.formcoach.core.trends.SetCoachingReportInput
 import com.example.formcoach.core.trends.SetVbtAndTechniqueSummary
 import com.example.formcoach.core.trends.TrendDateRange
+import com.example.formcoach.core.trends.TrendsCoachingSummary
+import com.example.formcoach.core.trends.TrendsCoachingSummaryCalculator
 import com.example.formcoach.core.trends.StrengthEstimator
 import com.example.formcoach.core.trends.VbtFatigueZone
 import com.example.formcoach.core.trends.VbtPlainLanguage
@@ -252,6 +256,7 @@ fun HistoryFilterAndModeHeader(
 @Composable
 fun LongitudinalTrendsHybridSection(
     report: LongitudinalTrendReport,
+    coachingReportsBySetId: Map<Long, SetCoachingReportInput> = emptyMap(),
     totalMatchingSetsCount: Int = report.chronologicalSets.size,
     displayUnits: LoadUnits = LoadUnits.LB,
     onOpenSetReview: (Long) -> Unit
@@ -297,12 +302,15 @@ fun LongitudinalTrendsHybridSection(
     val totalCountedReps = remember(setsChrono) { setsChrono.sumOf { it.countedRepCount } }
     val totalCleanReps = remember(setsChrono) { setsChrono.sumOf { it.cleanRepCount } }
     val skippedZeroRepCount = (totalMatchingSetsCount - setsChrono.size).coerceAtLeast(0)
+    val coachingSummary = remember(report, coachingReportsBySetId) {
+        TrendsCoachingSummaryCalculator.buildSummary(report, coachingReportsBySetId)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth().testTag("trends_hybrid_root"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // LAYER 0: Clear Scope Header + Plain-English Actionable Next-Set Takeaway
+        // LAYER 0: Clear Scope Header + Speed Takeaway
         TrendsScopeAndActionCard(
             scopeLiftTitle = scopeLiftTitle,
             singleLift = singleLift,
@@ -321,10 +329,10 @@ fun LongitudinalTrendsHybridSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val topFixShort = report.topRecurringFaults.firstOrNull()?.displayTitle
+            val topFixCueShort = coachingSummary.focusForNextSet.firstOrNull()?.correctionCue
             val cleanContext = when {
                 totalCleanReps == totalCountedReps -> "All $totalCountedReps reps cue-free"
-                topFixShort != null -> "$totalCleanReps/$totalCountedReps cue-free • Fix: $topFixShort"
+                topFixCueShort != null -> "$totalCleanReps/$totalCountedReps cue-free"
                 else -> "$totalCleanReps of $totalCountedReps reps cue-free"
             }
             TrendKpiCard(
@@ -396,6 +404,12 @@ fun LongitudinalTrendsHybridSection(
             }
         }
 
+        // LAYER 1A: Aggregated Coaching Summary ("What You Did Well" + "Focus For Next Set")
+        TrendsCoachingSummaryCards(
+            summary = coachingSummary,
+            scopeLiftTitle = scopeLiftTitle
+        )
+
         // LAYER 1B: "Am I getting stronger?" — estimated max, speed at the same weight, personal speed-at-each-RPE
         if (singleVariant != null) {
             StrengthAndEffortTrendCard(
@@ -414,15 +428,7 @@ fun LongitudinalTrendsHybridSection(
             onOpenSelectedSet = { onOpenSetReview(inspectedSet.setId) }
         )
 
-        // LAYER 2B: Actionable "What to Work On Most" Card (no useless stacked bar graph!)
-        WhatToWorkOnMostCard(
-            totalCleanReps = totalCleanReps,
-            totalCountedReps = totalCountedReps,
-            analyzedSetCount = setsChrono.size,
-            topRecurringFaults = report.topRecurringFaults
-        )
-
-        // LAYER 2C: Unit-Labeled Forward / Backward Bar Sway (cm) Card
+        // LAYER 2B: Unit-Labeled Forward / Backward Bar Sway (cm) Card
         BarPathDeviationChartCard(
             sets = setsChrono,
             selectedIndex = selectedIdx,
@@ -456,17 +462,6 @@ private fun TrendsScopeAndActionCard(
     latestSet: SetVbtAndTechniqueSummary,
     report: LongitudinalTrendReport
 ) {
-    val topFault = report.topRecurringFaults.firstOrNull()
-    val focusHeadline: String
-    val focusCue: String
-    if (topFault != null) {
-        focusHeadline = "Top focus: ${topFault.displayTitle} (${topFault.affectedRepCount} of $totalCountedReps reps)"
-        focusCue = "Next-set cue: \"${FaultDisplayNames.directionalCueFor(topFault.faultId, null, topFault.displayTitle)}\""
-    } else {
-        focusHeadline = "Strong technique consistency across all $totalCountedReps reps"
-        focusCue = "Next-set cue: Keep the same controlled setup, steady brace, and tall lockout."
-    }
-
     val speedTakeaway = if (analyzedSetCount == 1) {
         String.format(
             Locale.US,
@@ -524,32 +519,12 @@ private fun TrendsScopeAndActionCard(
                     modifier = Modifier.testTag("trends_mixed_variant_warning")
                 )
             }
-
-            Surface(
-                color = Color(0xFF0F172A),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().testTag("trends_actionable_focus_card")
-            ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = focusHeadline,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = focusCue,
-                        color = Color(0xFF69F0AE),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = speedTakeaway,
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 11.sp
-                    )
-                }
-            }
+            Text(
+                text = speedTakeaway,
+                color = Color(0xFFCBD5E1),
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
         }
     }
 }
@@ -894,65 +869,161 @@ private fun OvrMetricPod(
 }
 
 /**
- * Focused, jargon-free "What to Work On Most" card (stacked bar chart removed per user feedback).
+ * TRENDS-SUMMARY & CUE-8:
+ * High-level coaching summary aggregated across all sets of the selected exercise variant,
+ * matching the Coach tab's "What You Did Well" (green) and "Focus For Next Set" (blue + green
+ * Correction cue pill) visual language.
  */
 @Composable
-private fun WhatToWorkOnMostCard(
-    totalCleanReps: Int,
-    totalCountedReps: Int,
-    analyzedSetCount: Int,
-    topRecurringFaults: List<RecurringFaultFrequency>
+private fun TrendsCoachingSummaryCards(
+    summary: TrendsCoachingSummary,
+    scopeLiftTitle: String
 ) {
+    if (summary.setCount <= 0) return
+    val setWord = if (summary.setCount == 1) "set" else "sets"
+    val scopeSub = buildString {
+        append("Across ${summary.setCount} $scopeLiftTitle $setWord")
+        if (summary.aiReviewedSetCount > 0) {
+            append(" • ${summary.aiReviewedSetCount} AI ${if (summary.aiReviewedSetCount == 1) "review" else "reviews"}")
+        }
+    }
+
+    if (summary.whatYouDidWell.isNotEmpty()) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF102A22)),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("trends_what_went_well_card")
+                .semantics { contentDescription = "What you did well across ${summary.setCount} $setWord" }
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "What You Did Well",
+                        color = Color(0xFF00E676),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = scopeSub,
+                        color = Color(0xFF86EFAC).copy(alpha = 0.78f),
+                        fontSize = 11.sp
+                    )
+                }
+                for (pos in summary.whatYouDidWell) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "✓",
+                            color = Color(0xFF00E676),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = pos,
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF14202E)),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("trends_fault_stacked_chart")
-            .semantics {
-                contentDescription = "What to work on most across $analyzedSetCount sets"
-            }
+            .testTag("trends_focus_next_set_card")
+            .semantics { contentDescription = "Focus for next set across ${summary.setCount} $setWord" }
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "What to Work On Most",
-                    color = Color.White,
+                    text = "Focus For Next Set",
+                    color = Color(0xFF38BDF8),
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
                     modifier = Modifier.semantics { heading() }
                 )
                 Text(
-                    text = "$totalCleanReps of $totalCountedReps completed ${if (totalCountedReps == 1) "rep" else "reps"} across $analyzedSetCount ${if (analyzedSetCount == 1) "set" else "sets"} had zero form cues triggered.",
+                    text = scopeSub,
                     color = Color(0xFF94A3B8),
-                    fontSize = 12.sp
+                    fontSize = 11.sp
                 )
             }
 
-            if (topRecurringFaults.isEmpty()) {
-                Surface(
-                    color = Color(0xFF102A22),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "✓ Every rep in this view was clean — no recurring form issues detected.",
-                        color = Color(0xFF69F0AE),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            } else {
-                for ((idx, item) in topRecurringFaults.take(3).withIndex()) {
+            if (summary.focusForNextSet.isEmpty()) {
+                Text(
+                    text = "✓ Strong technique consistency — no recurring form issues detected.",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                summary.cleanSetFallbackCue?.let { cue ->
                     Surface(
-                        color = Color(0xFF141C25),
+                        color = Color(0xFF064E3B),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                text = "Correction cue:",
+                                color = Color(0xFF69F0AE),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = cue,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+                summary.focusForNextSet.forEachIndexed { idx, item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("trends_focus_item_${idx + 1}"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .background(Color(0xFF1E3A5F), CircleShape)
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                color = Color(0xFF7DD3FC),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp
+                            )
+                        }
                         Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -960,29 +1031,43 @@ private fun WhatToWorkOnMostCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${idx + 1}. ${item.displayTitle}",
+                                    text = item.title,
                                     color = Color.White,
-                                    fontSize = 13.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                )
-                                Text(
-                                    text = "${item.affectedRepCount} ${if (item.affectedRepCount == 1) "rep" else "reps"} • ${item.affectedSetCount} ${if (item.affectedSetCount == 1) "set" else "sets"}",
-                                    color = Color(0xFFFFCA28),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp)
                                 )
                             }
                             Text(
-                                text = "How to fix: \"${FaultDisplayNames.directionalCueFor(item.faultId, null, item.displayTitle)}\"",
-                                color = Color(0xFF69F0AE),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                text = item.context,
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
                             )
+                            Surface(
+                                color = Color(0xFF064E3B),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = "Correction cue:",
+                                        color = Color(0xFF69F0AE),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = item.correctionCue,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 18.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1602,13 +1687,23 @@ fun TrendsVariantOverview(
                             color = Color(0xFF38BDF8),
                             fontSize = 12.sp
                         )
-                        val topFix = r.topRecurringFaults.firstOrNull()?.displayTitle
+                        val topFault = r.topRecurringFaults.firstOrNull()
+                        val topCue = topFault?.let { FaultDisplayNames.directionalCueFor(it.faultId, null, null) }
                         Text(
-                            text = String.format(Locale.US, "%.0f%% cue-free reps", r.overallCleanRepRatePct) +
-                                (topFix?.let { " • Top fix: $it" } ?: ""),
+                            text = String.format(Locale.US, "%.0f%% cue-free reps", r.overallCleanRepRatePct),
                             color = Color(0xFFCBD5E1),
                             fontSize = 11.sp
                         )
+                        if (topCue != null) {
+                            Text(
+                                text = "Correction cue: $topCue",
+                                color = Color(0xFF69F0AE),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Text("›", color = Color(0xFF64748B), fontSize = 22.sp, modifier = Modifier.padding(start = 8.dp))
                 }

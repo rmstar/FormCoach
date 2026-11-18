@@ -320,7 +320,7 @@ object RulesOnlyReportBuilder {
                 "Completed $repCount strong ${liftType.displayName.lowercase()} $repWord with clean alignment, steady tempo, and solid lockout."
             else -> {
                 val primaryCue = issues.first().correctionCue
-                "Completed $repCount ${liftType.displayName.lowercase()} $repWord with solid effort. Next set cue: $primaryCue"
+                "Completed $repCount ${liftType.displayName.lowercase()} $repWord with solid effort. Correction cue: $primaryCue"
             }
         }.take(240)
 

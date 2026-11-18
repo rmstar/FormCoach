@@ -186,6 +186,75 @@ object FaultDisplayNames {
         return TITLES[normId] ?: toSentenceCase(sanitizeUserText(faultId)).ifBlank { "Form check" }
     }
 
+    private val SYMPTOM_ONLY_CUE_PREFIXES: List<String> = listOf(
+        "bar drifted",
+        "bar started",
+        "bar touched",
+        "bar looped",
+        "bar finished",
+        "bar speed",
+        "hips shot up",
+        "hips rose",
+        "hips started",
+        "hips lifted",
+        "hips shifted",
+        "hips tucked",
+        "shoulders started",
+        "elbows bent",
+        "elbows dropped",
+        "elbows stopped",
+        "knees bent",
+        "knees caved",
+        "heels lifted",
+        "squat stopped",
+        "squat speed",
+        "lowered too quickly",
+        "lower back rounded",
+        "upper back folded",
+        "stopped slightly short",
+        "stopped short",
+        "leaned back",
+        "bounced the bar",
+        "wrists bent",
+        "forearms angled",
+        "pressed straight up",
+        "uneven press",
+        "feet shifted",
+        "bench speed",
+        "pressing speed",
+        "used leg drive",
+        "forward-and-back",
+        "too far over the bar",
+        "a bit high",
+        "bar over midfoot"
+    )
+
+    private val LEGACY_SYMPTOM_CUES: Set<String> = setOf(
+        "hips shot up early — push the floor away.",
+        "too far over the bar — hips down.",
+        "a bit high — sit deeper.",
+        "keep weight centered — bar drifted forward.",
+        "drive up evenly — hips shifted sideways.",
+        "bar over midfoot."
+    )
+
+    /**
+     * CUE-8: Returns true when a cue string describes what went wrong instead of telling the lifter
+     * what to do (e.g., "Bar drifted away from legs" instead of "Keep the bar close to your legs").
+     */
+    fun isSymptomOnlyCue(rawCue: String?, faultId: String? = null): Boolean {
+        val cleaned = rawCue?.trim()?.trimEnd('.')?.lowercase() ?: return true
+        if (cleaned.isBlank()) return true
+        val rawLower = rawCue.trim().lowercase()
+        if (rawLower in LEGACY_SYMPTOM_CUES) return true
+        if (faultId != null) {
+            val catalogTitle = TITLES[faultId.trim().uppercase()]?.trim()?.trimEnd('.')?.lowercase()
+            if (catalogTitle != null && cleaned == catalogTitle) return true
+        }
+        if (TITLES.values.any { it.trim().trimEnd('.').lowercase() == cleaned }) return true
+        return SYMPTOM_ONLY_CUE_PREFIXES.any { cleaned.startsWith(it) }
+    }
+
     fun directionalCueFor(faultId: String, measuredValue: Double?, fallbackCue: String?): String {
         val normId = faultId.trim().uppercase()
         if (normId == "DL-1") {
@@ -196,7 +265,7 @@ object FaultDisplayNames {
             }
         }
         if (normId == "SQ-3") {
-            return "Keep your weight centered — don't drift toward your toes."
+            return "Keep your weight centered over your whole foot."
         }
         if (normId == "SQ-11") {
             return when {
@@ -221,38 +290,47 @@ object FaultDisplayNames {
                     "Press evenly with both arms to keep the bar level."
             }
         }
-            val cleanCue = fallbackCue?.let(::sanitizeUserText)?.takeIf {
-                it.isNotBlank() &&
-                    !it.equals("Bar over midfoot.", ignoreCase = true) &&
-                    !it.equals("Too far over the bar — hips down.", ignoreCase = true)
-            }
-            return cleanCue ?: when (normId) {
+        val cleanCue = fallbackCue?.let(::sanitizeUserText)?.takeIf { candidate ->
+            candidate.isNotBlank() && !isSymptomOnlyCue(candidate, normId)
+        }
+        return cleanCue ?: when (normId) {
             "DL-2" -> "Drop your hips slightly so shoulders stack over the bar."
             "DL-3" -> "Bring your shoulder blades forward directly over the bar."
             "DL-4" -> "Drop your hips a touch and lift your chest."
             "DL-5" -> "Hinge your hips slightly higher before you pull."
             "DL-6" -> "Keep your arms long and pull the slack out."
             "DL-7" -> "Push the floor away so chest and hips rise together."
-            "DL-8" -> "Keep the bar sliding close against your shins and thighs."
+            "DL-8" -> "Keep the bar close to your legs from floor to lockout."
             "DL-9" -> "Stand tall and squeeze your glutes at the top."
-            "DL-10" -> "Finish tall at the top without leaning back."
+            "DL-10" -> "Stand tall at the top without leaning back."
             "DL-11" -> "Push your hips back first before bending your knees."
             "DL-12" -> "Brace your core hard and keep your back flat."
-            "DL-13", "SQ-10", "OP-7", "BP-10" -> "Take full rest before the next set to keep bar speed crisp."
+            "DL-13", "SQ-10", "OP-7", "BP-10" -> "Take full rest before your next set to keep bar speed crisp."
+            "SQ-1" -> "Sit deeper until your hips pass below your knees."
+            "SQ-2" -> "Drive your chest and upper back up into the bar."
+            "SQ-4" -> "Keep your heels planted flat through the whole rep."
+            "SQ-5" -> "Lower smoothly under control for about two seconds."
+            "SQ-6" -> "Stand all the way tall at the top of each rep."
+            "SQ-7" -> "Keep the bar moving straight up and down over mid-foot."
+            "SQ-8" -> "Push your knees outward in line with your toes."
+            "SQ-9" -> "Brace your core and stop just above where your lower back tucks."
+            "SQ-12" -> "Drive your upper back and elbows up into the bar."
             "BP-1" -> "Touch lower on your sternum with elbows tucked ~45°."
             "BP-2" -> "Stack your wrists directly over your elbows at the chest."
             "BP-3" -> "Press up and slightly back toward your shoulders."
             "BP-4" -> "Drive feet into the floor while keeping glutes on the pad."
-            "BP-5" -> "Settle the bar briefly on your chest before pressing."
+            "BP-5" -> "Pause the bar briefly on your chest before pressing."
             "BP-6" -> "Set the bar low in your palm stacked over your forearms."
             "BP-7" -> "Press all the way to full elbow lockout."
             "BP-9" -> "Plant your feet firmly and hold steady leg drive."
-            "OP-1" -> "Ribs down and squeeze your glutes as you press."
-            "OP-2" -> "Pull your chin back and press straight up."
+            "BP-ECC" -> "Lower the bar smoothly onto your lower chest under control."
+            "OP-1" -> "Keep your ribs down and squeeze your glutes as you press."
+            "OP-2" -> "Pull your chin back and press straight up close to your face."
             "OP-3" -> "Bring your head gently through to stack the bar over your ears."
             "OP-4" -> "Set your elbows slightly in front of the bar."
             "OP-5" -> "Lock your knees and squeeze your glutes before pressing."
             "OP-6" -> "Rest the bar back onto your front shoulders."
+            "OP-ECC" -> "Lower the bar smoothly back to your shoulders under control."
             else -> "Stay braced and balanced through the middle of your foot."
         }
     }
@@ -716,6 +794,10 @@ object FaultDisplayNames {
             .replace(
                 Regex("""Primary focus:\s*Bar over midfoot\.?""", RegexOption.IGNORE_CASE),
                 "Primary focus: Roll the bar back closer to your shins."
+            )
+            .replace(
+                Regex("""\bNext[\s-]set cue:""", RegexOption.IGNORE_CASE),
+                "Correction cue:"
             )
         val replacedInlineCodes = CODE_TOKEN_REGEX.replace(withoutParens) { m ->
             TITLES[m.value.uppercase()] ?: ""

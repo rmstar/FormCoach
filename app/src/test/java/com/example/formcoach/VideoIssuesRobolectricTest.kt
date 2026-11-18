@@ -142,15 +142,27 @@ class VideoIssuesRobolectricTest {
             buildVideoIssueTargets(st.faults, st.reps, emptyList()).indexOfFirst { it.faultId == "DL-7" } + 1
         }
         assertTrue(dl7ChipIdx >= 1)
-        composeRule.onNodeWithTag("chip_video_issue_$dl7ChipIdx").assertTextContains("Rep 2", substring = true).performClick()
+        composeRule.onNodeWithTag("card_video_form_checks").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_video_issue_$dl7ChipIdx").performScrollTo().assertTextContains("Rep 2", substring = true).performClick()
         composeRule.onNodeWithTag("chip_video_issue_$dl7ChipIdx").assertIsSelected()
         composeRule.onNodeWithTag("video_issue_caption").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("video_issue_metrics").assertTextContains("Hips +", substring = true)
-        composeRule.onNodeWithText("Cue: \"Hips shot up early — push the floor away.\"").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Correction cue:").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Push the floor away — chest and hips together.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Next-set cue", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag("rep_annotation_canvas").assertExists()
         composeRule.onNodeWithText("Red = what you did • green dashed = where you started", substring = true).assertExists()
         // Labeled marker at the fault's exact moment on the scrub bar
         composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
+
+        // Collapsible Angles readout toggle & Overlay Legend keep the Video tab uncluttered by default
+        composeRule.onNodeWithTag("playback_angle_readouts").assertDoesNotExist()
+        composeRule.onNodeWithTag("chip_toggle_angles").performScrollTo().performClick()
+        composeRule.onNodeWithTag("playback_angle_readouts").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("video_overlay_explainers").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_toggle_overlay_legend").performScrollTo().performClick()
+        composeRule.onNodeWithTag("video_overlay_explainers").performScrollTo().assertIsDisplayed()
 
         // Tapping the selected issue again clears the issue view
         composeRule.onNodeWithTag("chip_video_issue_$dl7ChipIdx").performScrollTo().performClick()

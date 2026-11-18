@@ -116,8 +116,8 @@ class FormCoachEmulatorEndToEndTest {
         // Watch Slow-Motion Snippet (0.5x) on Video tab
         composeRule.onNodeWithTag("btn_play_snippet_1").performScrollTo().performClick()
         composeRule.onNodeWithTag("snippet_video_player").assertIsDisplayed()
-        composeRule.onNodeWithTag("row_video_issues").assertIsDisplayed()
-        composeRule.onNodeWithTag("video_issue_caption").assertIsDisplayed()
+        composeRule.onNodeWithTag("row_video_issues").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("video_issue_caption").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("playback_overlay_controls").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_frame_next").performScrollTo().performClick()
 
@@ -251,8 +251,8 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("btn_pin_rep_1").assertIsDisplayed().performClick()
 
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
-        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
 
         // 8. M4 Overhead Press End-to-End Flow: Strict vs Push Press Variations, OP-1 Telestrator, and OVL-4 Ghost Rep
         composeRule.onNodeWithTag("btn_review_back").performClick()
@@ -282,8 +282,8 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("issue_visual_comparison_op-1").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
-        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
 
         // 9. M5 Bench Press End-to-End Flow: Flat / Paused / Close-Grip / Incline Variations, BP-5 Telestrator, and OVL-4 Ghost Rep
         composeRule.onNodeWithTag("btn_review_back").performClick()
@@ -315,8 +315,8 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("issue_visual_comparison_bp-5").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
-        composeRule.onNodeWithTag("chip_toggle_reference_ghost").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
 
         // 10. M6 Longitudinal Trends, VBT Analytics & NFR Hardware Metrics Verification
         composeRule.onNodeWithTag("tab_reps").performClick()
@@ -327,7 +327,8 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
         composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
         composeRule.onNodeWithTag("trends_vbt_range_chart").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_fault_stacked_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_focus_next_set_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_squat_depth_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
 

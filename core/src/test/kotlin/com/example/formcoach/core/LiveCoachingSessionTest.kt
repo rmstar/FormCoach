@@ -75,7 +75,7 @@ class LiveCoachingSessionTest {
         assertTrue("OVL-8: Expected live DL-2 setup ghost during static setup", sawSetupGhost)
         assertTrue(
             "CUE-3: Expected DL-2 live setup cue",
-            spoken.any { it.text == "Too far over the bar — hips down." }
+            spoken.any { it.text == "Drop hips — shoulders over bar." }
         )
 
         // Now run a clean setup + 4-rep DL-7 escalation set + 5th clean rep ("Better.") + walk-off auto-end
