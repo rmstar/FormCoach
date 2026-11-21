@@ -589,5 +589,23 @@ class BenchCameraAndSegmentationHardeningTest {
             fallbackVariant = LiftVariant.FLAT_BENCH
         )
         assertEquals("0-rep sitting frames with hands below shoulders must not trigger INCLINE_BENCH", LiftVariant.FLAT_BENCH, sitCls.detectedVariant)
+
+        // 6. Plate-rim wrist dimming (visibility = 0.42 < 0.60) on BENCH_PRESS keeps barProxy & elbowAngle when shoulder >= 0.80
+        val plateDimmedLms = lockoutFrame.imageLandmarks.toMutableList()
+        val plateDimmedW3 = lockoutFrame.worldLandmarks.toMutableList()
+        for (idx in listOf(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST)) {
+            plateDimmedLms[idx.index] = plateDimmedLms[idx.index].copy(visibility = 0.42)
+            plateDimmedW3[idx.index] = plateDimmedW3[idx.index].copy(visibility = 0.42)
+        }
+        val plateDimmedFrame = lockoutFrame.copy(imageLandmarks = plateDimmedLms, worldLandmarks = plateDimmedW3)
+        assertNotNull(
+            "Expected bench barProxy to retain plate-dimmed wrist (0.42 >= 0.38) when shoulder is >= 0.80",
+            Geometry.barProxy(plateDimmedFrame, BodySide.RIGHT, preferHigherWristOnDisagreement = true)
+        )
+        assertNotNull(
+            "Expected elbowAngle to retain plate-dimmed wrist (0.42 >= 0.38) when shoulder is >= 0.80",
+            Geometry.elbowAngle(plateDimmedFrame, BodySide.RIGHT)
+        )
+        assertEquals(0.38, descriptors["segBenchPlateOccludedWristMinVisibility"]!!.defaultValue, 1e-9)
     }
 }

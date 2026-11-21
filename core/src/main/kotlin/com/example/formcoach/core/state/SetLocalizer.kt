@@ -268,7 +268,7 @@ object SetLocalizer {
     private fun isTracked(frame: PoseFrame, liftType: LiftType, nearSide: BodySide, thresholds: ThresholdConfig): Boolean {
         if (frame.numPosesDetected < 1) return false
         return if (liftType == LiftType.BENCH_PRESS) {
-            Geometry.barProxy(frame, nearSide, thresholds) != null
+            Geometry.barProxy(frame, nearSide, thresholds, preferHigherWristOnDisagreement = true) != null
         } else {
             Geometry.effectiveJoint2D(
                 frame,

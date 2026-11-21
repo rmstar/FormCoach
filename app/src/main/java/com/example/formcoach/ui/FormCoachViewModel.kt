@@ -1778,11 +1778,11 @@ class FormCoachController(
          * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
          */
         /**
-         * v11: reset unpinned bench fallbackVariant to FLAT_BENCH on repair, ignore non-bench sitting/standing frames
-         * in 0-rep BenchVariantClassifier, fall back to complete far-side limb in Geometry.jointAngle when near wrist
-         * is occluded by a plate, and prioritize count-only sets during ±90° horizontal bench video recovery.
+         * v12: subject-ROI cropped 0° 30-fps offline MediaPipe video recovery for horizontal bench videos
+         * (excluding side weight trees/racks), plate-rim wrist visibility floor (`segBenchPlateOccludedWristMinVisibility`)
+         * when shoulder is >= 0.80 and wrist stays within physical arm reach, and 0.45 side-oblique 3D close-grip check.
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 11
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 12
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

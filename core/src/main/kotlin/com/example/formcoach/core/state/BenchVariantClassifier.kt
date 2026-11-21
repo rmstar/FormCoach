@@ -126,7 +126,8 @@ object BenchVariantClassifier {
                 val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
                 val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
                 val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
-                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < thresholds.minLandmarkVisibility) {
+                val minSideGripVis = minOf(thresholds.minLandmarkVisibility, 0.45)
+                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < minSideGripVis) {
                     return@mapNotNull null
                 }
                 val shMidY = (ls.y + rs.y) * 0.5
@@ -152,7 +153,8 @@ object BenchVariantClassifier {
                 val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
                 val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
                 val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
-                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < thresholds.minLandmarkVisibility) {
+                val minSideGripVis = minOf(thresholds.minLandmarkVisibility, 0.45)
+                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < minSideGripVis) {
                     return@mapNotNull null
                 }
                 val shMidY = (ls.y + rs.y) * 0.5
