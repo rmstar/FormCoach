@@ -1925,8 +1925,7 @@ class OfflinePosePass(
         )
 
         val croppedPasses = listOf(
-            Triple(RunningMode.VIDEO, 960, 33L),
-            Triple(RunningMode.IMAGE, 960, 66L)
+            Triple(RunningMode.VIDEO, 540, 80L)
         )
         for ((mode, maxEdge, stepMs) in croppedPasses) {
             val decoded = decodeVideoFramesOffline(
@@ -1981,9 +1980,10 @@ class OfflinePosePass(
             val decoded = decodeVideoFramesOffline(
                 videoFile = videoFile,
                 runningMode = RunningMode.VIDEO,
-                maxEdgePx = 640,
+                maxEdgePx = 540,
                 thresholds = thresholds,
-                preRotateDegrees = rotDeg
+                preRotateDegrees = rotDeg,
+                stepMs = 80L
             ).map { f -> f.copy(timestampMs = f.timestampMs + clipStartOffsetMs) }
             if (decoded.isEmpty()) continue
             val loc = SetLocalizer.localizeAndSegment(
@@ -2044,12 +2044,19 @@ class OfflinePosePass(
             var idx = 0
             var tMs = 0L
             while (tMs <= durationMs) {
-                val bmp = retriever.getScaledFrameAtTime(
+                val rawBmp = retriever.getScaledFrameAtTime(
                     tMs * 1000L,
                     MediaMetadataRetriever.OPTION_CLOSEST,
                     scaledW,
                     scaledH
                 ) ?: retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                val bmp = if (rawBmp != null && rawBmp.config != Bitmap.Config.ARGB_8888) {
+                    val copied = rawBmp.copy(Bitmap.Config.ARGB_8888, false)
+                    rawBmp.recycle()
+                    copied
+                } else {
+                    rawBmp
+                }
                 if (bmp != null && activeDetector != null) {
                     val origW = bmp.width
                     val origH = bmp.height
@@ -2098,8 +2105,8 @@ class OfflinePosePass(
                 idx += 1
                 tMs += stepMs
             }
-        } catch (_: Throwable) {
-            // Return whatever frames were decoded
+        } catch (e: Throwable) {
+            android.util.Log.w("OfflinePosePass", "decodeVideoFramesOffline(${videoFile.name}) stopped after ${frames.size} frames", e)
         } finally {
             ownedDetector?.close()
             runCatching { retriever.release() }

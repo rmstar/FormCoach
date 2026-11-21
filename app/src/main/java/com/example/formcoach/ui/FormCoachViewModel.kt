@@ -1778,11 +1778,11 @@ class FormCoachController(
          * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
          */
         /**
-         * v12: subject-ROI cropped 0° 30-fps offline MediaPipe video recovery for horizontal bench videos
-         * (excluding side weight trees/racks), plate-rim wrist visibility floor (`segBenchPlateOccludedWristMinVisibility`)
-         * when shoulder is >= 0.80 and wrist stays within physical arm reach, and 0.45 side-oblique 3D close-grip check.
+         * v13: convert MediaMetadataRetriever HARDWARE bitmaps to ARGB_8888 before subject-ROI cropping &
+         * MediaPipe BitmapImageBuilder, and use 3D metric grip-width ratio whenever 2D shoulder span is
+         * foreshortened below 45% of 2D torso length.
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 12
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 14
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

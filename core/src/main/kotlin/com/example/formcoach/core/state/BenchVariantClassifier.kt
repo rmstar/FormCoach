@@ -118,48 +118,45 @@ object BenchVariantClassifier {
             medianDwellMs >= thresholds.bpPausedBenchMinDwellMs + 60.0 &&
             repDwellsMs.count { it >= thresholds.bpPausedBenchMinDwellMs } >= (repDwellsMs.size - 1).coerceAtLeast(2)
 
-        // Measure grip width in both OBLIQUE and FRONT_REAR views during the upper-press / lockout portion
-        // of the rep where both wrists are clearly above the shoulders and unobstructed by chest/plates.
-        val closeGripRatios = if (viewAngle != CameraViewAngle.SIDE) {
-            sampleFrames.mapNotNull { f ->
-                val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
-                val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
-                val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
-                val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
-                val minSideGripVis = minOf(thresholds.minLandmarkVisibility, 0.45)
-                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < minSideGripVis) {
-                    return@mapNotNull null
-                }
-                val shMidY = (ls.y + rs.y) * 0.5
-                val wrMidY = (lw.y + rw.y) * 0.5
-                if (shMidY - wrMidY < 0.05) return@mapNotNull null
-                val shSpanPx = hypot(
-                    (ls.x - rs.x) * f.frameWidthPx,
-                    (ls.y - rs.y) * f.frameHeightPx
-                )
-                if (shSpanPx < 0.05 * f.frameWidthPx) return@mapNotNull null
-                val wrSpanPx = hypot(
-                    (lw.x - rw.x) * f.frameWidthPx,
-                    (lw.y - rw.y) * f.frameHeightPx
-                )
-                wrSpanPx / shSpanPx
+        // Measure grip width during the upper-press / lockout portion of the rep where both wrists are clearly
+        // above the shoulders. When 2D shoulder span is wide (>= 45% of 2D torso length), use 2D pixel ratio;
+        // when steep side-oblique / side foreshortening narrows 2D shoulder span (< 45% of torso), use 3D metric
+        // world shoulder (>= 24 cm) vs wrist span so foreshortened shoulders never inflate 2D wr/sh.
+        val closeGripRatios = sampleFrames.mapNotNull { f ->
+            val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
+            val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
+            val lh = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rh = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            val minGripVis = minOf(thresholds.minLandmarkVisibility, 0.45)
+            if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < minGripVis) {
+                return@mapNotNull null
             }
-        } else {
-            // In near-side oblique views (~15-25 deg off pure side), 2D shoulder span foreshortens below 5%
-            // of frame width while both wrists remain visually distinct (>3% span) and 3D world landmarks
-            // preserve metric biacromial (>=24 cm) vs grip width.
-            sampleFrames.mapNotNull { f ->
-                val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
-                val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
-                val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
-                val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
-                val minSideGripVis = minOf(thresholds.minLandmarkVisibility, 0.45)
-                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < minSideGripVis) {
+            val shMidX = (ls.x + rs.x) * 0.5
+            val shMidY = (ls.y + rs.y) * 0.5
+            val wrMidY = (lw.y + rw.y) * 0.5
+            if (shMidY - wrMidY < 0.05) return@mapNotNull null
+            val hpMidX = (lh.x + rh.x) * 0.5
+            val hpMidY = (lh.y + rh.y) * 0.5
+            val torsoPx = hypot(
+                (shMidX - hpMidX) * f.frameWidthPx,
+                (shMidY - hpMidY) * f.frameHeightPx
+            )
+            val shSpanPx = hypot(
+                (ls.x - rs.x) * f.frameWidthPx,
+                (ls.y - rs.y) * f.frameHeightPx
+            )
+            val wrSpanPx = hypot(
+                (lw.x - rw.x) * f.frameWidthPx,
+                (lw.y - rw.y) * f.frameHeightPx
+            )
+            if (viewAngle != CameraViewAngle.SIDE && shSpanPx >= 0.05 * f.frameWidthPx && shSpanPx >= 0.45 * torsoPx) {
+                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < thresholds.minLandmarkVisibility) {
                     return@mapNotNull null
                 }
-                val shMidY = (ls.y + rs.y) * 0.5
-                val wrMidY = (lw.y + rw.y) * 0.5
-                if (shMidY - wrMidY < 0.05) return@mapNotNull null
+                wrSpanPx / shSpanPx
+            } else {
                 val wrSpanNorm = hypot(lw.x - rw.x, lw.y - rw.y)
                 if (wrSpanNorm < 0.03) return@mapNotNull null
                 val ls3 = f.worldLandmark(LandmarkIndex.LEFT_SHOULDER)
