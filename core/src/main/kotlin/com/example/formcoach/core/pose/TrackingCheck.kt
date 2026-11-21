@@ -54,6 +54,8 @@ object TrackingCheck {
     const val GOOD_MESSAGE = "Tracking looks good."
     const val BENCH_STRAIGHT_ON_MESSAGE =
         "Camera is straight on. Move it to a 45 degree angle toward your feet so knees and plates stay out of the way."
+    const val BENCH_SIDE_ON_MESSAGE =
+        "Camera is straight from the side, so the plates will hide your arms. Move it to a 45 degree angle toward your feet."
     const val NO_LIFTER_MESSAGE = "I can't see you. Step into the picture."
     const val NOT_ENOUGH_FRAMES_MESSAGE = "Hold still for a moment and ask again."
     private const val SOMETHING_IN_THE_WAY = "Something may be in the way."
@@ -106,23 +108,31 @@ object TrackingCheck {
                 "I can't see your ${spokenList(hidden)}. $SOMETHING_IN_THE_WAY"
             )
         }
-        // Bench press straight-on head/foot view causes foreground knees to corrupt wrist tracking mid-rep;
-        // warn before the set so the pre-set check matches post-set guidance (TRK-2 / FRM-2).
+        // Bench press straight-on head/foot view causes foreground knees to corrupt wrist tracking, while
+        // pure 90° side allows 45–55 lb plates to hide the arms and shoulders mid-rep; warn before the set
+        // so the pre-set check matches post-set guidance (TRK-2 / FRM-2).
         if (liftType == LiftType.BENCH_PRESS) {
             val trackedFrames = window.filter { it.numPosesDetected >= 1 }
-            val straightOnFraction = if (trackedFrames.isEmpty()) {
-                0.0
-            } else {
-                trackedFrames.count { FramingEvaluator.classifyViewAngle(it, thresholds) == CameraViewAngle.FRONT_REAR }
-                    .toDouble() / trackedFrames.size
-            }
-            if (straightOnFraction >= minSeen) {
-                return TrackingCheckResult(
-                    TrackingCheckVerdict.BAD_ANGLE,
-                    emptyList(),
-                    seen,
-                    BENCH_STRAIGHT_ON_MESSAGE
-                )
+            if (trackedFrames.isNotEmpty()) {
+                val angles = trackedFrames.map { FramingEvaluator.classifyViewAngle(it, thresholds) }
+                val straightOnFraction = angles.count { it == CameraViewAngle.FRONT_REAR }.toDouble() / trackedFrames.size
+                if (straightOnFraction >= minSeen) {
+                    return TrackingCheckResult(
+                        TrackingCheckVerdict.BAD_ANGLE,
+                        emptyList(),
+                        seen,
+                        BENCH_STRAIGHT_ON_MESSAGE
+                    )
+                }
+                val sideOnFraction = angles.count { it == CameraViewAngle.SIDE }.toDouble() / trackedFrames.size
+                if (sideOnFraction >= minSeen) {
+                    return TrackingCheckResult(
+                        TrackingCheckVerdict.BAD_ANGLE,
+                        emptyList(),
+                        seen,
+                        BENCH_SIDE_ON_MESSAGE
+                    )
+                }
             }
         }
         return TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, GOOD_MESSAGE)

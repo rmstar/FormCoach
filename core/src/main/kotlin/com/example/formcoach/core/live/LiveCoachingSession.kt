@@ -332,7 +332,8 @@ class LiveCoachingSession(
                 val landmarksValid = repEval.notEvaluated.none { it.reason == "occlusion" }
                 val viewAllowsCues = framing.sideViewDetected ||
                     ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
-                        activeCameraViewAngle == CameraViewAngle.FRONT_REAR)
+                        activeCameraViewAngle == CameraViewAngle.FRONT_REAR) ||
+                    (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
                 val decision = cueArbiter.onRepCompleted(
                     timestampMs = smoothed.timestampMs,
                     repEval = repEval,
@@ -395,10 +396,12 @@ class LiveCoachingSession(
                             thresholds = thresholds
                         )
                     }
+                    val setupViewAllowsCues = framing.sideViewDetected ||
+                        (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
                     val setupDecision = cueArbiter.onSetupEvaluated(
                         timestampMs = smoothed.timestampMs,
                         setupFaults = setupFaults,
-                        framingGreen = framing.fullBodyVisible && framing.sideViewDetected,
+                        framingGreen = framing.fullBodyVisible && setupViewAllowsCues,
                         poseFps = currentPoseFps,
                         landmarksValid = setupNotEval.isEmpty()
                     )
@@ -430,7 +433,8 @@ class LiveCoachingSession(
                     eccentricCueEvaluatedForCurrentRep = true
                     val viewAllowsEccCues = framing.sideViewDetected ||
                         ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
-                            activeCameraViewAngle == CameraViewAngle.FRONT_REAR)
+                            activeCameraViewAngle == CameraViewAngle.FRONT_REAR) ||
+                        (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
                     val eccDecision = cueArbiter.onEccentricFaultDetected(
                         timestampMs = smoothed.timestampMs,
                         eccentricFaults = eccFaults,
@@ -541,6 +545,9 @@ class LiveCoachingSession(
         } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
             sideViewChecksDisabled = false
             framingDegradedNote = "Head/foot bench press view: evaluated bar tilt and elbow lockout; side-view bar path and touch checks were skipped."
+        } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.SIDE) {
+            sideViewChecksDisabled = false
+            framingDegradedNote = "Pure side bench view: 45–55 lb plates may block your wrists and forearms; a 35°–55° foot-side angle tracks more reliably."
         } else {
             sideViewChecksDisabled = true
             framingDegradedNote = "Camera angle deviated from true side view (~45°/oblique); side-view-dependent live cues were disabled for this set."

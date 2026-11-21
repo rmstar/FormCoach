@@ -1012,4 +1012,124 @@ class GeminiContractIntegrationTest {
             timeoutResp.schemaFailedRawOutput!!.contains("SocketTimeoutException", ignoreCase = true)
         )
     }
+
+    @Test
+    fun `GEM-4 and GEM-18 HTTP 503 high demand retries up to 3 attempts reusing Files API upload and preserves 503 reason on exhaustion`() = runBlocking {
+        val baseReq = buildSampleDebriefRequest(mode = DebriefMode.DEEP, samplingFps = 8)
+        baseReq.trimmedVideoFile.writeBytes(ByteArray(2_048) { idx -> (idx % 251).toByte() })
+        val req = baseReq.copy(filesApiMinFileMb = 0.001)
+        val validDto = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            liftType = req.liftType,
+            ruleEvaluation = req.ruleEvaluation,
+            segmentedReps = req.segmentedReps,
+            timeMapping = req.timeMapping
+        )
+        val validJsonStr = json.encodeToString(CoachReportDto.serializer(), validDto)
+        val ssePayload = "data: " + buildJsonObject {
+            put("candidates", buildJsonArray {
+                add(buildJsonObject {
+                    put("content", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", JsonPrimitive(validJsonStr)) })
+                        })
+                    })
+                })
+            })
+        }.toString() + "\n\n"
+
+        // Case 1: HTTP 503 on attempts 1 & 2, HTTP 200 on attempt 3 -> succeeds while uploading video only ONCE
+        var uploadStarts = 0
+        var generateCalls = 0
+        var deletes = 0
+        val retry503Http = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                val url = r.url.toString()
+                when {
+                    r.method == "POST" && url.contains("upload_id=u503") -> Response.Builder()
+                        .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"file":{"name":"files/f503","uri":"https://example.invalid/v1beta/files/f503","state":"ACTIVE"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    r.method == "POST" && r.url.encodedPath == "/upload/v1beta/files" -> {
+                        uploadStarts += 1
+                        Response.Builder()
+                            .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .header("x-goog-upload-url", "https://example.invalid/upload/v1beta/files?upload_id=u503")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    r.method == "POST" && r.url.encodedPath.contains(":streamGenerateContent") -> {
+                        generateCalls += 1
+                        if (generateCalls <= 2) {
+                            Response.Builder()
+                                .request(r).protocol(Protocol.HTTP_1_1).code(503).message("Service Unavailable")
+                                .body("""{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}""".toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            Response.Builder()
+                                .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                                .body(ssePayload.toResponseBody("text/event-stream".toMediaType()))
+                                .build()
+                        }
+                    }
+                    r.method == "DELETE" && r.url.encodedPath == "/v1beta/files/f503" -> {
+                        deletes += 1
+                        Response.Builder()
+                            .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected request: ${r.method} $url")
+                }
+            })
+            .build()
+
+        val recoveringClient = RealGeminiClient(
+            apiKeyProvider = { "retry_503_key" },
+            clock = FakeClock(80_000L),
+            httpClient = retry503Http,
+            baseUrl = "https://example.invalid/v1beta",
+            filesApiPollDelayMs = 0L,
+            transientRetryDelaysMs = listOf(0L, 0L)
+        )
+        val recoveredResp = recoveringClient.generateDebrief(req)
+        assertTrue("Expected 3rd attempt to recover from transient 503", recoveredResp.usedGemini)
+        assertEquals(1, uploadStarts)
+        assertEquals(3, generateCalls)
+        assertEquals(2, recoveredResp.retryCount)
+        assertEquals(1, deletes)
+
+        // Case 2: HTTP 503 on all 3 attempts -> stops cleanly after 3 attempts and preserves HTTP 503 details
+        var exhaustedCalls = 0
+        val always503Http = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                if (r.url.encodedPath == "/upload/v1beta/files") {
+                    Response.Builder()
+                        .request(r).protocol(Protocol.HTTP_1_1).code(500).message("Skip upload")
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                } else {
+                    exhaustedCalls += 1
+                    Response.Builder()
+                        .request(r).protocol(Protocol.HTTP_1_1).code(503).message("Service Unavailable")
+                        .body("""{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+        val exhaustedClient = RealGeminiClient(
+            apiKeyProvider = { "exhausted_503_key" },
+            clock = FakeClock(90_000L),
+            httpClient = always503Http,
+            baseUrl = "https://example.invalid/v1beta",
+            filesApiPollDelayMs = 0L,
+            transientRetryDelaysMs = listOf(0L, 0L)
+        )
+        val exhaustedResp = exhaustedClient.generateDebrief(req)
+        assertFalse(exhaustedResp.usedGemini)
+        assertEquals(3, exhaustedCalls)
+        assertNotNull(exhaustedResp.schemaFailedRawOutput)
+        assertTrue(exhaustedResp.schemaFailedRawOutput!!.contains("HTTP 503"))
+    }
 }

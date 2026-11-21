@@ -969,9 +969,9 @@ object SyntheticLiftGenerator {
             }
             val shoulderHalfSpanCm = 19.5
             val wristHalfSpanCm = if (spec.variant == LiftVariant.CLOSE_GRIP_BENCH) {
-                shoulderHalfSpanCm * 1.05
+                shoulderHalfSpanCm * 1.15
             } else {
-                shoulderHalfSpanCm * 1.38
+                shoulderHalfSpanCm * 2.0
             }
             val hipHalfSpanCm = 15.0
             val ankleHalfSpanCm = 22.0
@@ -1009,6 +1009,45 @@ object SyntheticLiftGenerator {
             setBenchFrontAsym(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleHalfSpanCm, ankleYCm, ankleYCm, ankleXCm)
             setBenchFrontAsym(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, ankleHalfSpanCm - 1.5, heelYCm, heelYCm, heelXCm)
             setBenchFrontAsym(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, ankleHalfSpanCm + 2.0, toeYCm, toeYCm, toeXCm)
+        } else if (spec.cameraViewAngle == CameraViewAngle.OBLIQUE && spec.liftType == LiftType.BENCH_PRESS) {
+            // 45° foot-side oblique bench: bench runs diagonally so shoulders & hips are horizontally separated
+            // (|shoulderMidX - hipMidX| / torsoLenPx ~ 0.85..0.98) while bilateral shoulder/wrist width is visible.
+            val shoulderHalfSpanCm = 13.0
+            val wristHalfSpanCm = if (spec.variant == LiftVariant.CLOSE_GRIP_BENCH) {
+                shoulderHalfSpanCm * 1.45
+            } else {
+                shoulderHalfSpanCm * 2.35
+            }
+            val hipHalfSpanCm = 8.0
+
+            fun setBenchOblique(
+                leftIdx: LandmarkIndex,
+                rightIdx: LandmarkIndex,
+                centerXCm: Double,
+                halfSpanCm: Double,
+                yCm: Double
+            ) {
+                val nearIsLeft = spec.nearSide == BodySide.LEFT
+                val leftVis = if (nearIsLeft) 0.97 else 0.84
+                val rightVis = if (nearIsLeft) 0.84 else 0.97
+                lms2d[leftIdx.index] = toNorm2D(centerXCm - halfSpanCm, yCm, leftVis)
+                lms2d[rightIdx.index] = toNorm2D(centerXCm + halfSpanCm, yCm, rightVis)
+                lms3d[leftIdx.index] = toWorld3D(centerXCm, yCm, -halfSpanCm, leftVis)
+                lms3d[rightIdx.index] = toWorld3D(centerXCm, yCm, halfSpanCm, rightVis)
+            }
+
+            lms2d[LandmarkIndex.NOSE.index] = toNorm2D(noseXCm, noseYCm, 0.97)
+            lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, noseYCm, 0.0, 0.97)
+
+            setBenchOblique(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER, shoulderXCm, shoulderHalfSpanCm, shoulderYCm)
+            setBenchOblique(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW, elbowXCm, (shoulderHalfSpanCm + wristHalfSpanCm) * 0.5, elbowYCm)
+            setBenchOblique(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST, wristXCm, wristHalfSpanCm, wristYCm)
+            setBenchOblique(LandmarkIndex.LEFT_INDEX, LandmarkIndex.RIGHT_INDEX, indexXCm, wristHalfSpanCm + 0.5, indexYCm)
+            setBenchOblique(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP, hipXCm, hipHalfSpanCm, hipYCm)
+            setBenchOblique(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE, kneeXCm, hipHalfSpanCm + 2.0, kneeYCm)
+            setBenchOblique(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, ankleXCm, hipHalfSpanCm + 2.0, ankleYCm)
+            setBenchOblique(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL, heelXCm, hipHalfSpanCm + 1.5, heelYCm)
+            setBenchOblique(LandmarkIndex.LEFT_FOOT_INDEX, LandmarkIndex.RIGHT_FOOT_INDEX, toeXCm, hipHalfSpanCm + 2.5, toeYCm)
         } else {
             lms2d[LandmarkIndex.NOSE.index] = toNorm2D(noseXCm, noseYCm, 0.97)
             lms3d[LandmarkIndex.NOSE.index] = toWorld3D(noseXCm, noseYCm, 0.0, 0.97)

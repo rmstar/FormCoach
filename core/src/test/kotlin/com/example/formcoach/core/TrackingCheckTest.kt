@@ -5,6 +5,7 @@ import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.TrackedPart
@@ -26,8 +27,14 @@ import org.junit.Test
  */
 class TrackingCheckTest {
 
-    private fun startPosition(lift: LiftType, seconds: Double = 3.0): List<PoseFrame> {
-        val first = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = lift, repCount = 1)).first()
+    private fun startPosition(
+        lift: LiftType,
+        seconds: Double = 3.0,
+        viewAngle: CameraViewAngle = if (lift == LiftType.BENCH_PRESS) CameraViewAngle.OBLIQUE else CameraViewAngle.SIDE
+    ): List<PoseFrame> {
+        val first = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = lift, cameraViewAngle = viewAngle, repCount = 1)
+        ).first()
         return List((seconds * 30).toInt()) { i -> first.copy(frameIndex = i, timestampMs = i * 33L) }
     }
 
@@ -55,6 +62,13 @@ class TrackingCheckTest {
             assertEquals(TrackingCheck.requiredParts(lift).toSet(), result.seenFraction.keys)
             assertTrue(result.seenFraction.values.all { it == 1.0 })
         }
+        // Pure 90-degree side view on bench press warns BAD_ANGLE so 45/55 lb plates won't hide the arms
+        val sideBench = TrackingCheck.evaluateBeforeSet(
+            startPosition(LiftType.BENCH_PRESS, viewAngle = CameraViewAngle.SIDE),
+            LiftType.BENCH_PRESS
+        )
+        assertEquals(TrackingCheckVerdict.BAD_ANGLE, sideBench.verdict)
+        assertEquals(TrackingCheck.BENCH_SIDE_ON_MESSAGE, sideBench.message)
     }
 
     @Test

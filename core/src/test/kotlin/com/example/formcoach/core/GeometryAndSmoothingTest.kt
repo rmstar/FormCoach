@@ -6,6 +6,7 @@ import com.example.formcoach.core.dev.Anthropometry
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.ExponentialAngleSmoother
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
@@ -216,10 +217,11 @@ class GeometryAndSmoothingTest {
     @Test
     fun `FramingEvaluator validates FRM-1 through FRM-6 across lifts and flags bad framing`() {
         for (lift in LiftType.entries) {
-            val spec = SyntheticSetSpec(liftType = lift, repCount = 1)
+            val viewAngle = if (lift == LiftType.BENCH_PRESS) CameraViewAngle.OBLIQUE else CameraViewAngle.SIDE
+            val spec = SyntheticSetSpec(liftType = lift, cameraViewAngle = viewAngle, repCount = 1)
             val frame = SyntheticLiftGenerator.generateRawFrames(spec).first()
             val status = FramingEvaluator.evaluate(frame, lift, BodySide.LEFT)
-            assertTrue("Expected green framing for $lift, got $status", status.allPassed)
+            assertTrue("Expected green framing for $lift ($viewAngle), got $status", status.allPassed)
             assertEquals(FramingOverallState.GREEN, status.overallState)
             assertTrue(FramingEvaluator.liftCameraGuidance(lift).isNotBlank())
         }

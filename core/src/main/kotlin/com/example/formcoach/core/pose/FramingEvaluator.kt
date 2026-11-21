@@ -148,11 +148,14 @@ object FramingEvaluator {
             (shoulderXDiffPx / torsoLenPx) >= thresholds.frmFrontViewMinShoulderTorsoRatio &&
             ankleXDiffRatio >= 0.30 &&
             ankleYDiffRatio <= 0.15
-        // Bench press / seated straight-on views foreshorten the torso so ankles may appear staggered vertically
-        // while shoulders & hips span nearly the full torso length horizontally (e.g., straight-on foot-end bench).
+        // Bench press / seated straight-on views foreshorten the torso vertically so shoulders & hips align
+        // vertically along the bench (|shoulderMidX - hipMidX| / torsoLenPx <= frmBenchStraightOnMaxTorsoXRatio),
+        // whereas a 35°–55° oblique bench runs diagonally across the frame (> 0.60) even when torsoLenPx is small.
+        val torsoHorizAlignRatio = abs(shoulderMidX - hipMidX) / torsoLenPx
         val isBenchStraightOn = bilateralUpperVisible &&
             (shoulderXDiffPx / torsoLenPx) >= thresholds.frmBenchStraightOnMinShoulderTorsoRatio &&
-            hipXDiffRatio >= 0.50
+            hipXDiffRatio >= 0.50 &&
+            torsoHorizAlignRatio <= thresholds.frmBenchStraightOnMaxTorsoXRatio
         return if (isStandingFrontOrRear || isBenchStraightOn) CameraViewAngle.FRONT_REAR else CameraViewAngle.OBLIQUE
     }
 
@@ -211,10 +214,11 @@ object FramingEvaluator {
         val shoulderXDiffPx = abs(ls.x - rs.x) * frame.frameWidthPx
 
         val viewAngle = classifyViewAngle(frame, thresholds)
-        // Bench press tracks best from a 35°–55° foot-side oblique (plates stay clear of wrists/elbows) or side view,
-        // whereas straight-on head/foot views cause foreground knees to corrupt wrist tracking.
+        // Bench press tracks best from a 35°–55° foot-side oblique (plates stay clear of wrists/elbows);
+        // pure 90° side allows 45–55 lb plates to hide wrists/head/shoulders, while straight-on head/foot views
+        // cause foreground knees to corrupt wrist tracking.
         val sideViewDetected = if (liftType == LiftType.BENCH_PRESS) {
-            viewAngle == CameraViewAngle.SIDE || viewAngle == CameraViewAngle.OBLIQUE
+            viewAngle == CameraViewAngle.OBLIQUE
         } else {
             viewAngle == CameraViewAngle.SIDE
         }
@@ -261,6 +265,8 @@ object FramingEvaluator {
                 "Oblique angle — good plate visibility (tracks reps, speed & AI video; 90° side adds sagittal angles)."
             !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
                 "Camera is straight on — move to a 35°–55° angle toward the foot end so knees and plates stay clear of your arms."
+            !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.SIDE ->
+                "Camera is straight from the side — move to a 35°–55° angle toward the foot end so plates don't hide your arms."
             !sideViewDetected && liftType == LiftType.OVERHEAD_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
                 "Front/rear view — tracking bar tilt & lockout symmetry (use 70°–90° side view for bar path & layback)."
             !sideViewDetected -> "Rotate toward a 70°–90° side view for best joint-angle accuracy."

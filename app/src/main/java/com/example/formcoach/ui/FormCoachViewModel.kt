@@ -1767,7 +1767,13 @@ class FormCoachController(
          * that ends standing keeps its last rep (no AI calls).
          */
         /** v6: re-run form checks once so "leaning back at the top" is dropped where the lockout could not be seen (no AI calls). */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 7
+        /** v7: incline bench oblique classification, single-frame flicker resilience, and implausible-ROM guard. */
+        /**
+         * v8: close-grip oblique bench press tracking & recognition (oblique wrist-to-shoulder grip width,
+         * 3D incline elevation gate, unforeshortened bench lockout arm scale, mixed-bilateral angle fix,
+         * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
+         */
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 8
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

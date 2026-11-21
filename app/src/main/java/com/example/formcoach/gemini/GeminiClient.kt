@@ -667,7 +667,8 @@ class RealGeminiClient(
         .build(),
     private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
     private val filesApiPollDelayMs: Long = 1_500L,
-    private val filesApiMaxPollAttempts: Int = 30
+    private val filesApiMaxPollAttempts: Int = 30,
+    private val transientRetryDelaysMs: List<Long> = listOf(2_000L, 5_000L)
 ) : GeminiClient {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -734,14 +735,16 @@ class RealGeminiClient(
 
         var summaryEmittedAtMs: Long? = null
 
-        var attempt = 0
+        var totalCalls = 0
+        var nonTransientAttempts = 0
+        var transientRetriesUsed = 0
         var repairNote: String? = null
         var lastFailedCandidateText: String? = null
-        val maxAttempts = 2
+        val maxNonTransientAttempts = 2
 
         try {
-            while (attempt < maxAttempts) {
-                attempt += 1
+            while (nonTransientAttempts < maxNonTransientAttempts) {
+                totalCalls += 1
                 val summaryExtractor = StreamingSummaryExtractor()
                 summaryEmittedAtMs = null
                 val isRepairRetry = repairNote != null
@@ -767,11 +770,26 @@ class RealGeminiClient(
                         .build()
 
                     httpClient.newCall(httpRequest).execute().use { response ->
-                        if (response.code == 429 || response.code in 500..599) {
-                            if (attempt < maxAttempts) {
-                                delay(500L * attempt)
+                        if (response.code == 429 || response.code == 503) {
+                            val errSnippet = runCatching { response.body?.string()?.take(500) }.getOrNull().orEmpty()
+                            lastFailedCandidateText = "HTTP ${response.code}: $errSnippet"
+                            if (transientRetriesUsed < transientRetryDelaysMs.size) {
+                                val backoffMs = transientRetryDelaysMs[transientRetriesUsed]
+                                transientRetriesUsed += 1
+                                if (backoffMs > 0L) delay(backoffMs)
                                 continue
                             }
+                            break
+                        }
+                        if (response.code in 500..599) {
+                            nonTransientAttempts += 1
+                            val errSnippet = runCatching { response.body?.string()?.take(500) }.getOrNull().orEmpty()
+                            lastFailedCandidateText = "HTTP ${response.code}: $errSnippet"
+                            if (nonTransientAttempts < maxNonTransientAttempts) {
+                                delay(500L * nonTransientAttempts)
+                                continue
+                            }
+                            break
                         }
                         if (!response.isSuccessful) {
                             val errSnippet = runCatching { response.body?.string()?.take(500) }.getOrNull().orEmpty()
@@ -842,18 +860,20 @@ class RealGeminiClient(
                                 timeToSummaryMs = summaryEmittedAtMs,
                                 totalLatencyMs = totalMs,
                                 usageMetadata = usage,
-                                retryCount = attempt - 1
+                                retryCount = totalCalls - 1
                             )
                             recordInspectorSnapshot(request, resp, clock.nowMs())
                             return@withContext resp
                         } else {
+                            nonTransientAttempts += 1
                             lastFailedCandidateText = candidateText
                             repairNote = "Previous JSON failed validation: ${validation.errors.joinToString("; ")}"
                         }
                     }
                 } catch (e: Exception) {
+                    nonTransientAttempts += 1
                     lastFailedCandidateText = "${e::class.java.simpleName}: ${e.message}"
-                    if (attempt < maxAttempts) {
+                    if (nonTransientAttempts < maxNonTransientAttempts) {
                         delay(300L)
                     }
                 }
@@ -888,7 +908,7 @@ class RealGeminiClient(
             timeToSummaryMs = clock.nowMs() - startMs,
             totalLatencyMs = clock.nowMs() - startMs,
             usageMetadata = UsageMetadata(0, 0),
-            retryCount = attempt,
+            retryCount = totalCalls,
             schemaFailedRawOutput = lastFailedCandidateText
         )
         recordInspectorSnapshot(request, fallbackResp, clock.nowMs())

@@ -281,9 +281,10 @@ class BenchPressRulesAndLiveTest {
         assertTrue(fatigueEval.setLevelFaults.any { it.faultId == "BP-10" })
         assertEquals("Bench speed slowed across the set", FaultDisplayNames.titleFor("BP-10"))
 
-        // 5. Bench Framing passes GREEN even when rack uprights occlude ankles, and warns when lockout clips top of frame
+        // 5. Bench Framing passes GREEN at 35°-55° oblique even when rack uprights occlude ankles, warns AMBER
+        // from pure 90° side (plates hide arms), and warns when lockout clips top of frame
         val setupFrame = SyntheticLiftGenerator.generateRawFrames(
-            SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, repCount = 1)
+            SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, cameraViewAngle = CameraViewAngle.OBLIQUE, repCount = 1)
         ).first()
         val ankleOccluded = setupFrame.copy(
             imageLandmarks = setupFrame.imageLandmarks.mapIndexed { i, lm ->
@@ -292,6 +293,14 @@ class BenchPressRulesAndLiveTest {
         )
         val benchFraming = FramingEvaluator.evaluate(ankleOccluded, LiftType.BENCH_PRESS, BodySide.LEFT)
         assertEquals(FramingOverallState.GREEN, benchFraming.overallState)
+
+        val pureSideBench = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, cameraViewAngle = CameraViewAngle.SIDE, repCount = 1)
+        ).first()
+        val pureSideFraming = FramingEvaluator.evaluate(pureSideBench, LiftType.BENCH_PRESS, BodySide.LEFT)
+        assertEquals(FramingOverallState.AMBER, pureSideFraming.overallState)
+        assertFalse(pureSideFraming.sideViewDetected)
+        assertTrue(pureSideFraming.guidanceMessage.contains("35°–55°"))
 
         val clippedLockout = setupFrame.copy(
             imageLandmarks = setupFrame.imageLandmarks.map { lm -> lm.copy(y = (lm.y - 0.50).coerceAtLeast(0.06)) }

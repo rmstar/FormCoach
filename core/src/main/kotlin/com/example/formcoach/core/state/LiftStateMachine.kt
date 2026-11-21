@@ -188,6 +188,7 @@ class LiftStateMachine(
     private var smoothedBarVelYCmPerS: Double = 0.0
     private var smoothedHipVelYCmPerS: Double = 0.0
     private var consecutiveSetupPostureFrames: Int = 0
+    private var candidateLockoutBarHeightCm: Double? = null
 
     private var dynamicBaselineRomCm: Double? = calibratedRomCm
     private var setStartTimestampMs: Long? = null
@@ -342,7 +343,12 @@ class LiftStateMachine(
                 )
             }
         } else {
-            Geometry.barProxy(frame, nearSide, thresholds)
+            Geometry.barProxy(
+                frame = frame,
+                nearSide = nearSide,
+                thresholds = thresholds,
+                preferHigherWristOnDisagreement = (liftType == LiftType.BENCH_PRESS)
+            )
         }
 
         if (barPt == null || hipPt == null || frame.numPosesDetected == 0) {
@@ -355,6 +361,29 @@ class LiftStateMachine(
                 smoothedBarVelYCmPerS = 0.0
                 smoothedHipVelYCmPerS = 0.0
                 staticStartCandidateMs = null
+                val dropoutMs = lastTrackedTimestampMs?.let { frame.timestampMs - it } ?: 0L
+                val maxBenchDropoutMs = (thresholds.segBenchMaxRepDropoutSec * 1000.0).roundToLong()
+                if (liftType == LiftType.BENCH_PRESS &&
+                    currentState == SetState.REP &&
+                    dropoutMs >= maxBenchDropoutMs
+                ) {
+                    // Long NO_POSE blackout (e.g., lying down / setting up before unrack): abort the
+                    // interrupted attempt so it never splices onto post-blackout movement (SEG-2 / POSE-13).
+                    currentRepFrames.clear()
+                    setupBuffer.clear()
+                    if (completedReps.isEmpty()) {
+                        currentState = SetState.IDLE
+                        currentSubPhase = RepPhase.NONE
+                        firstStaticSetupTimestampMs = null
+                        startBarHeightCm = null
+                        startHipHeightCm = null
+                        candidateLockoutBarHeightCm = null
+                        consecutiveSetupPostureFrames = 0
+                    } else {
+                        currentState = SetState.PAUSE
+                        currentSubPhase = RepPhase.SETUP
+                    }
+                }
             }
             checkAutoSetEndOnWalkOff(frame)
             return snapshot()
@@ -425,7 +454,8 @@ class LiftStateMachine(
                     framing.distanceOk &&
                     framing.lightingOk &&
                     framing.barRegionVisible &&
-                    framing.viewAngle == CameraViewAngle.FRONT_REAR)
+                    (framing.viewAngle == CameraViewAngle.FRONT_REAR ||
+                        (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.SIDE)))
         } else {
             // Allow tight gym framing (e.g. 95% of frame height or ankle behind 45 lb plate) while still
             // rejecting cropped torso-only walk-ups / passers-by during lead-in (REC-2 / REC-7).
@@ -435,24 +465,29 @@ class LiftStateMachine(
         if (!framingAllowed) {
             staticStartCandidateMs = null
             consecutiveSetupPostureFrames = 0
+            candidateLockoutBarHeightCm = null
             return
         }
 
         val inStartPosture = isLiftStartPosture(frame)
-        if (inStartPosture) {
+        val benchHipsStable = liftType != LiftType.BENCH_PRESS ||
+            (abs(smoothedHipVelYCmPerS) <= 15.0 && abs(hipVelCmPerS) <= 15.0)
+        if (inStartPosture && benchHipsStable) {
             consecutiveSetupPostureFrames += 1
+            candidateLockoutBarHeightCm = candidateLockoutBarHeightCm?.let { maxOf(it, barHeightCm) } ?: barHeightCm
         } else {
             consecutiveSetupPostureFrames = 0
+            candidateLockoutBarHeightCm = null
         }
         val staticSpeedLimit = if (requireGreenFramingToArm) {
             thresholds.autoArmStaticVelocityCmPerS * 1.6
         } else {
             max(10.0, thresholds.autoArmStaticVelocityCmPerS * 3.0)
         }
-        val isStatic = if (liftType == LiftType.BACK_SQUAT && !requireGreenFramingToArm) {
-            abs(smoothedHipVelYCmPerS) <= staticSpeedLimit
-        } else {
-            abs(barVelCmPerS) <= staticSpeedLimit
+        val isStatic = when {
+            liftType == LiftType.BACK_SQUAT && !requireGreenFramingToArm -> abs(smoothedHipVelYCmPerS) <= staticSpeedLimit
+            liftType == LiftType.BENCH_PRESS && !requireGreenFramingToArm -> abs(smoothedBarVelYCmPerS) <= staticSpeedLimit
+            else -> abs(barVelCmPerS) <= staticSpeedLimit
         }
 
         if (inStartPosture && isStatic) {
@@ -490,6 +525,24 @@ class LiftStateMachine(
             startHipHeightCm = startHipHeightCm ?: hipHeightCm
             if (setupBuffer.isEmpty()) setupBuffer.add(frame)
             beginRep(frame, barHeightCm, hipHeightCm)
+        } else if (
+            !requireGreenFramingToArm &&
+            liftType == LiftType.BENCH_PRESS &&
+            inStartPosture &&
+            benchHipsStable &&
+            consecutiveSetupPostureFrames >= 2 &&
+            smoothedBarVelYCmPerS < -4.0
+        ) {
+            // Smooth bench unrack straight into Rep 1 descent without a dead-still pause at lockout
+            val setupTs = staticStartCandidateMs ?: frame.timestampMs
+            if (firstStaticSetupTimestampMs == null) {
+                firstStaticSetupTimestampMs = setupTs
+            }
+            val lockoutBar = candidateLockoutBarHeightCm ?: barHeightCm
+            startBarHeightCm = startBarHeightCm?.let { maxOf(it, lockoutBar) } ?: lockoutBar
+            startHipHeightCm = startHipHeightCm ?: hipHeightCm
+            if (setupBuffer.isEmpty()) setupBuffer.add(frame)
+            beginRep(frame, barHeightCm, hipHeightCm)
         } else {
             if (!inStartPosture) {
                 staticStartCandidateMs = null
@@ -511,6 +564,10 @@ class LiftStateMachine(
             // Floor cannot drop below the bar; immediately adapt if bar settled lower or camera tilted slightly
             baseBar = barHeightCm
             startBarHeightCm = barHeightCm
+        } else if (liftType == LiftType.BENCH_PRESS && barHeightCm > baseBar && isLiftStartPosture(frame)) {
+            // Lifter unracked the bar above the J-cups or extended further at lockout
+            baseBar = 0.5 * baseBar + 0.5 * barHeightCm
+            startBarHeightCm = baseBar
         } else if (abs(barVelCmPerS) <= thresholds.autoArmStaticVelocityCmPerS && isLiftStartPosture(frame)) {
             // Refine baseline start height while stationary in setup
             startBarHeightCm = 0.8 * baseBar + 0.2 * barHeightCm
@@ -542,6 +599,10 @@ class LiftStateMachine(
             // Adapt baseline immediately when floor projection shifts downward (e.g. phone tilt or stepping closer)
             baseBar = barHeightCm
             startBarHeightCm = barHeightCm
+        } else if (liftType == LiftType.BENCH_PRESS && barHeightCm > baseBar && isLiftStartPosture(frame)) {
+            // Adapt bench lockout baseline upward when lifter reaches full extension after unrack or rep
+            baseBar = 0.65 * baseBar + 0.35 * barHeightCm
+            startBarHeightCm = baseBar
         } else if (liftType == LiftType.BACK_SQUAT && hipHeightCm > baseHip && isLiftStartPosture(frame)) {
             // Adapt standing hip baseline upward if lifter settled slightly taller between reps
             baseHip = 0.65 * baseHip + 0.35 * hipHeightCm
@@ -674,15 +735,21 @@ class LiftStateMachine(
         barVelCmPerS: Double,
         hipVelCmPerS: Double
     ) {
-        if (barHeightCm < minBarHeightDuringRepCm - 0.10 &&
-            (barVelCmPerS < -4.0 || (liftType == LiftType.BENCH_PRESS && currentSubPhase == RepPhase.ECCENTRIC))
+        val baseBar = startBarHeightCm ?: barHeightCm
+        val allowBenchMinUpdate = liftType != LiftType.BENCH_PRESS ||
+            currentSubPhase != RepPhase.CONCENTRIC ||
+            peakConcentricBarHeightCm < baseBar - 14.0
+        if (allowBenchMinUpdate && barHeightCm < minBarHeightDuringRepCm - 0.10 &&
+            (barVelCmPerS < -4.0 || liftType == LiftType.BENCH_PRESS)
         ) {
             minBarHeightTimestampMs = frame.timestampMs
         }
         if (barHeightCm >= maxBarHeightDuringRepCm) {
             maxBarHeightTimestampMs = frame.timestampMs
         }
-        minBarHeightDuringRepCm = minOf(minBarHeightDuringRepCm, barHeightCm)
+        if (allowBenchMinUpdate) {
+            minBarHeightDuringRepCm = minOf(minBarHeightDuringRepCm, barHeightCm)
+        }
         maxBarHeightDuringRepCm = maxOf(maxBarHeightDuringRepCm, barHeightCm)
         if (hipHeightCm < minHipHeightDuringRepCm - 0.10) {
             minHipHeightTimestampMs = frame.timestampMs
@@ -697,7 +764,6 @@ class LiftStateMachine(
         if (curHipFlexDeg != null) minFlexionAngleDuringRepDeg = minOf(minFlexionAngleDuringRepDeg, curHipFlexDeg)
         if (curKneeFlexDeg != null) minFlexionAngleDuringRepDeg = minOf(minFlexionAngleDuringRepDeg, curKneeFlexDeg)
 
-        val baseBar = startBarHeightCm ?: barHeightCm
         val minPhaseMs = thresholds.minPhaseDurationMs.roundToLong()
 
         when (liftType) {
@@ -949,9 +1015,14 @@ class LiftStateMachine(
 
             LiftType.BENCH_PRESS -> {
                 val descendedCm = baseBar - minBarHeightDuringRepCm
+                val minBenchDescentCm = thresholds.segBenchMinDescentCm
+                val eccentricMovedMs = minBarHeightTimestampMs - eccentricStartMs
                 if (currentSubPhase == RepPhase.ECCENTRIC) {
-                    if (descendedCm >= 6.0 && (barHeightCm - minBarHeightDuringRepCm) >= 1.5 &&
-                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs
+                    if (descendedCm >= minBenchDescentCm &&
+                        (barHeightCm - minBarHeightDuringRepCm) >= 3.0 &&
+                        smoothedBarVelYCmPerS > 2.0 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs &&
+                        eccentricMovedMs >= minPhaseMs / 2
                     ) {
                         currentSubPhase = RepPhase.CONCENTRIC
                         bottomOrTouchMs = minBarHeightTimestampMs
@@ -959,12 +1030,22 @@ class LiftStateMachine(
                         peakConcentricBarHeightCm = barHeightCm
                         peakConcentricBarTimestampMs = frame.timestampMs
                         maxConcentricElbowAngleDeg = Geometry.elbowAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
-                    } else if (descendedCm >= 6.0 && hipSpeedKnown && abs(barVelCmPerS) <= 5.5 &&
-                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs
+                    } else if (descendedCm >= minBenchDescentCm && hipSpeedKnown && abs(barVelCmPerS) <= 5.5 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs &&
+                        eccentricMovedMs >= minPhaseMs / 2
                     ) {
                         // Paused bench: hold cleanly in TOUCH until upward press begins so VBT concentric velocity isn't diluted
                         currentSubPhase = RepPhase.TOUCH
                         bottomOrTouchMs = minBarHeightTimestampMs
+                    } else if ((descendedCm < minBenchDescentCm || eccentricMovedMs < minPhaseMs / 2) &&
+                        barHeightCm >= baseBar - 2.0 &&
+                        (frame.timestampMs - eccentricStartMs) >= minPhaseMs * 2
+                    ) {
+                        // Small unrack/setup wiggle returned to lockout without descending -> abort without counting a failed rep
+                        if (barHeightCm > baseBar) {
+                            startBarHeightCm = barHeightCm
+                        }
+                        transitionToPauseOrSetup(frame)
                     }
                 } else if (currentSubPhase == RepPhase.TOUCH) {
                     if (barHeightCm <= minBarHeightDuringRepCm + 0.15 && barVelCmPerS < -3.0) {
@@ -980,23 +1061,38 @@ class LiftStateMachine(
                     }
                 } else if (currentSubPhase == RepPhase.CONCENTRIC) {
                     val elbowAng = Geometry.elbowAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
-                    if (barHeightCm >= peakConcentricBarHeightCm) {
+                    if (peakConcentricBarTimestampMs < minBarHeightTimestampMs) {
+                        // Still descending to a deeper bottom after a brief mid-eccentric jitter: reset concentric peak
+                        peakConcentricBarHeightCm = barHeightCm
+                        peakConcentricBarTimestampMs = frame.timestampMs
+                        bottomOrTouchMs = minBarHeightTimestampMs
+                        concentricStartMs = minBarHeightTimestampMs
+                    } else if (barHeightCm >= peakConcentricBarHeightCm) {
                         peakConcentricBarHeightCm = barHeightCm
                         peakConcentricBarTimestampMs = frame.timestampMs
                     }
                     maxConcentricElbowAngleDeg = maxOf(maxConcentricElbowAngleDeg, elbowAng)
 
                     val concentricRiseCm = (peakConcentricBarHeightCm - minBarHeightDuringRepCm).coerceAtLeast(0.0)
-                    val returnedNearTop = barHeightCm >= baseBar - 8.5
+                    val meaningfulRise = concentricRiseCm >= max(minBenchDescentCm, 0.50 * descendedCm)
+                    val returnedNearTop = meaningfulRise && (
+                        barHeightCm >= baseBar - 11.0 ||
+                            (concentricRiseCm >= max(16.0, 0.72 * descendedCm) && elbowAng >= 145.0)
+                        )
                     val settledAtTop = hipSpeedKnown && (abs(barVelCmPerS) <= 5.0 || abs(smoothedBarVelYCmPerS) <= 5.0)
-                    val reachedTopDuringConcentric = peakConcentricBarHeightCm >= baseBar - 8.5 &&
-                        maxConcentricElbowAngleDeg >= 135.0
+                    val reachedTopDuringConcentric = meaningfulRise &&
+                        maxConcentricElbowAngleDeg >= 135.0 && (
+                        peakConcentricBarHeightCm >= baseBar - 11.0 ||
+                            (concentricRiseCm >= max(16.0, 0.72 * descendedCm) && maxConcentricElbowAngleDeg >= 145.0)
+                        )
                     val touchAndGoTopReversal = reachedTopDuringConcentric &&
                         smoothedBarVelYCmPerS < -4.0 &&
-                        (peakConcentricBarHeightCm - barHeightCm) >= 2.5
-                    val failedMidAscent = concentricRiseCm >= max(4.0, 0.25 * descendedCm) &&
+                        (peakConcentricBarHeightCm - barHeightCm) >= 4.0
+                    val fullDescentForFail = descendedCm >= max(minBenchDescentCm, (dynamicBaselineRomCm ?: 0.0) * 0.55)
+                    val failedMidAscent = fullDescentForFail &&
+                        concentricRiseCm >= max(6.0, 0.25 * descendedCm) &&
                         !reachedTopDuringConcentric &&
-                        peakConcentricBarHeightCm < baseBar - 10.0 &&
+                        peakConcentricBarHeightCm < baseBar - 11.5 &&
                         // Require a sustained drop from the concentric peak so a single-frame far-wrist visibility
                         // flicker never aborts an active press (SEG-2 / SEG-7).
                         (peakConcentricBarHeightCm - barHeightCm) >=
@@ -1198,7 +1294,12 @@ class LiftStateMachine(
         val isFailed = !counted
 
         if (counted && dynamicBaselineRomCm == null) {
-            dynamicBaselineRomCm = repRomCm.coerceAtMost(85.0)
+            val romCap = if (liftType == LiftType.BENCH_PRESS) {
+                minOf(85.0, 0.36 * profileHeightCm)
+            } else {
+                85.0
+            }
+            dynamicBaselineRomCm = repRomCm.coerceAtMost(romCap)
         }
 
         val midTs = when (liftType) {
@@ -1225,8 +1326,13 @@ class LiftStateMachine(
             Geometry.squatConcentricVelocitiesMpS(concentricWindow, nearSide, scalePxPerCm, thresholds)
                 .filter { it > 0.0 }
         } else {
-            Geometry.centralDifferenceVelocitiesMpS(concentricWindow, nearSide, scalePxPerCm, thresholds)
-                .filter { it > 0.0 }
+            Geometry.centralDifferenceVelocitiesMpS(
+                frames = concentricWindow,
+                nearSide = nearSide,
+                scalePxPerCm = scalePxPerCm,
+                thresholds = thresholds,
+                preferHigherWristOnDisagreement = (liftType == LiftType.BENCH_PRESS)
+            ).filter { it > 0.0 }
         }
         val peakVel = velocities.maxOrNull() ?: 0.0
         val meanVel = if (velocities.isNotEmpty()) velocities.average() else 0.0
@@ -1299,11 +1405,18 @@ class LiftStateMachine(
             }
             return (nearBottomHipCount * dtSec).coerceAtLeast(0.01)
         }
-        val vels = Geometry.centralDifferenceVelocitiesMpS(currentRepFrames, nearSide, scalePxPerCm, thresholds)
+        val preferHigherWrist = liftType == LiftType.BENCH_PRESS
+        val vels = Geometry.centralDifferenceVelocitiesMpS(
+            frames = currentRepFrames,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            thresholds = thresholds,
+            preferHigherWristOnDisagreement = preferHigherWrist
+        )
         var nearBottomCount = 0
         for (i in currentRepFrames.indices) {
             val f = currentRepFrames[i]
-            val bp = Geometry.barProxy(f, nearSide, thresholds) ?: continue
+            val bp = Geometry.barProxy(f, nearSide, thresholds, preferHigherWristOnDisagreement = preferHigherWrist) ?: continue
             val barHeightCm = (f.frameHeightPx - bp.pointPx.y) / scalePxPerCm
             val velMpS = abs(vels.getOrElse(i) { 0.0 })
             if ((barHeightCm - minBarHeightDuringRepCm) <= 0.60 && velMpS <= 0.10) {
@@ -1449,7 +1562,12 @@ class LiftStateMachine(
             }
         }
 
-        val bar = Geometry.barProxy(frame, nearSide, thresholds) ?: return false
+        val bar = Geometry.barProxy(
+            frame = frame,
+            nearSide = nearSide,
+            thresholds = thresholds,
+            preferHigherWristOnDisagreement = (liftType == LiftType.BENCH_PRESS)
+        ) ?: return false
 
         return when (liftType) {
             LiftType.DEADLIFT -> {

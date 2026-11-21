@@ -95,18 +95,10 @@ object SetLocalizer {
         )
 
         val scalePxPerCm = overrideScalePxPerCm ?: if (liftType == LiftType.BENCH_PRESS) {
-            val uprightFrames = validFrames.filter { f ->
-                val hipDeg = Geometry.hipAngle(f, nearSide, thresholds)?.degrees ?: 0.0
-                val kneeDeg = Geometry.kneeAngle(f, nearSide, thresholds)?.degrees ?: 0.0
-                hipDeg >= 150.0 && kneeDeg >= 150.0 &&
-                    f.imageLandmark(SideLandmarkIndices.shoulder(nearSide)).y + 0.12 <
-                    f.imageLandmark(SideLandmarkIndices.hip(nearSide)).y
-            }
-            if (uprightFrames.size >= 3) {
-                Geometry.standingScalePxPerCm(uprightFrames, profileHeightCm, thresholds)
-            } else {
-                Geometry.benchScalePxPerCm(validFrames, profileHeightCm, nearSide, thresholds)
-            }
+            // Measure scale directly on lying bench frames so close-up walk-to-camera standing frames
+            // before/after the set never inflate px/cm above the actual bench plane (POSE-8).
+            Geometry.benchScalePxPerCm(validFrames, profileHeightCm, nearSide, thresholds)
+                ?: Geometry.standingScalePxPerCm(validFrames, profileHeightCm, thresholds)
         } else {
             Geometry.standingScalePxPerCm(validFrames, profileHeightCm, thresholds)
         } ?: 3.5
@@ -129,7 +121,7 @@ object SetLocalizer {
             // Unsmoothed frames: smoothing lags the quick turnaround at the top of touch-and-go reps.
             CountOnlyRepCounter.estimate(sanitizedRawFrames, liftType, nearSide, thresholds)
         } else {
-            poorlyTrackedSetCount(liftType, smoothedFrames, snap, nearSide, thresholds)
+            poorlyTrackedSetCount(liftType, sanitizedRawFrames, smoothedFrames, snap, nearSide, thresholds)
         }
         // A count-only set carries no measured reps downstream: no speeds, no form rules, no trends.
         val reportedSnap = if (countOnlyReps != null && snap.completedReps.isNotEmpty()) {
@@ -141,13 +133,24 @@ object SetLocalizer {
         val firstRecordingMs = smoothedFrames.first().timestampMs
         val lastRecordingMs = max(firstRecordingMs, smoothedFrames.last().timestampMs)
 
-        val setStartRawMs = (snap.firstStaticSetupTimestampMs
-            ?: snap.completedReps.firstOrNull()?.phaseTimestamps?.repStartMs
-            ?: firstRecordingMs).coerceIn(firstRecordingMs, lastRecordingMs)
+        // Never let a post-set static setup detection or partial count-only fragment chop off an
+        // unsegmented or poorly tracked set (REC-2 / REC-5): keep the full recording when no measured
+        // reps survived so Gemini always receives every rep in the clip.
+        val hasMeasuredReps = reportedSnap.completedReps.isNotEmpty()
+        val setStartRawMs = if (hasMeasuredReps) {
+            val firstRepStartMs = reportedSnap.completedReps.first().phaseTimestamps.repStartMs
+            val setupStartMs = reportedSnap.firstStaticSetupTimestampMs?.takeIf { it <= firstRepStartMs }
+            setupStartMs ?: firstRepStartMs
+        } else {
+            firstRecordingMs
+        }.coerceIn(firstRecordingMs, lastRecordingMs)
 
-        val setEndRawMs = (snap.lastRepEndTimestampMs
-            ?: snap.completedReps.lastOrNull()?.phaseTimestamps?.repEndMs
-            ?: lastRecordingMs).coerceIn(setStartRawMs, lastRecordingMs)
+        val setEndRawMs = if (hasMeasuredReps) {
+            reportedSnap.lastRepEndTimestampMs
+                ?: reportedSnap.completedReps.last().phaseTimestamps.repEndMs
+        } else {
+            lastRecordingMs
+        }.coerceIn(setStartRawMs, lastRecordingMs)
 
         val leadInMs = (thresholds.leadInSecondsFor(liftType) * 1000.0).roundToLong()
         val leadOutMs = (thresholds.leadOutSec * 1000.0).roundToLong()
@@ -185,6 +188,7 @@ object SetLocalizer {
      */
     private fun poorlyTrackedSetCount(
         liftType: LiftType,
+        sanitizedRawFrames: List<PoseFrame>,
         smoothedFrames: List<PoseFrame>,
         snap: StateMachineSnapshot,
         nearSide: BodySide,
@@ -207,12 +211,34 @@ object SetLocalizer {
                 (sortedRoms[sortedRoms.size / 2 - 1] + sortedRoms[sortedRoms.size / 2]) * 0.5
             }
             val implausibleRom = medianRomCm > thresholds.segBenchMaxPlausibleRomCm
-            val poorlyTracked = implausibleRom || lostFraction >= thresholds.segPoorTrackingLostFraction
+            // If only 1 isolated rep survived inside a long recording where tracking was mostly lost
+            // (e.g. pure side-view 55 lb plate blocking 12s of an 8-rep set), do not pretend that 1 rep
+            // is the whole set or trim away the remaining reps.
+            val overallLostFraction = if (smoothedFrames.isNotEmpty()) {
+                smoothedFrames.count { !isTracked(it, liftType, nearSide, thresholds) }.toDouble() / smoothedFrames.size
+            } else {
+                0.0
+            }
+            val isolatedFragmentInLostRecording = counted.size <= 1 &&
+                (smoothedFrames.last().timestampMs - smoothedFrames.first().timestampMs) >= 12_000L &&
+                overallLostFraction >= thresholds.segPoorTrackingLostFraction * 1.5
+            val poorlyTracked = implausibleRom ||
+                lostFraction >= thresholds.segPoorTrackingLostFraction ||
+                isolatedFragmentInLostRecording
             if (!poorlyTracked) return null
+            val reportedLost = max(lostFraction, if (isolatedFragmentInLostRecording) overallLostFraction else 0.0)
+            // When tracking was lost often on bench, prefer the dedicated cycle counter (which ignores
+            // pre-unrack wiggles and post-set sit-ups) over noisy state-machine fragments.
+            if (!implausibleRom) {
+                val cycleEstimate = CountOnlyRepCounter.estimate(sanitizedRawFrames, liftType, nearSide, thresholds)
+                if (cycleEstimate != null && cycleEstimate.repCount > 0) {
+                    return cycleEstimate.copy(lostTrackingFraction = reportedLost)
+                }
+            }
             return CountOnlyRepEstimate(
                 repCount = counted.size,
                 reps = counted.map { CountOnlyRep(startMs = it.phaseTimestamps.repStartMs, endMs = it.phaseTimestamps.repEndMs) },
-                lostTrackingFraction = lostFraction
+                lostTrackingFraction = reportedLost
             )
         }
 

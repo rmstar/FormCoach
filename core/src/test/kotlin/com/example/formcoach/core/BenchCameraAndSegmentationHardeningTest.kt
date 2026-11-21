@@ -5,16 +5,20 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.pose.PoseGlitchFilter
 import com.example.formcoach.core.pose.TrackingCheck
 import com.example.formcoach.core.pose.TrackingCheckVerdict
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.SetLocalizer
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -81,7 +85,7 @@ class BenchCameraAndSegmentationHardeningTest {
     }
 
     @Test
-    fun `FRM-2 bench press accepts 35-55 oblique as GREEN and flags straight-on foot view with staggered ankles as FRONT_REAR AMBER`() {
+    fun `FRM-2 bench press accepts 35-55 oblique as GREEN and flags straight-on foot view and pure side view as AMBER`() {
         val base = benchBaselineFrames(repCount = 1).first()
 
         // 1. 45-degree oblique view (shX/T ~ 0.45, hipX/T ~ 0.25) -> OBLIQUE, GREEN for bench press
@@ -91,10 +95,26 @@ class BenchCameraAndSegmentationHardeningTest {
         assertTrue("Oblique bench should satisfy sideViewDetected", obliqueStatus.sideViewDetected)
         assertEquals(FramingOverallState.GREEN, obliqueStatus.overallState)
 
-        // 2. Straight-on foot-end bench view (shX/T >= 0.85, hipX/T >= 0.50) even with staggered ankles (ankY/T > 0.15)
-        val straightOnFrame = base.withHorizontalSpread(
-            shoulderDx = 0.28,
-            hipDx = 0.20,
+        // 1b. Heavily foreshortened 45-degree oblique flat bench (high shX/T ~ 1.25 but horizontal torso offset > 0.35 * T)
+        // must remain OBLIQUE (GREEN), NOT misclassify as straight-on FRONT_REAR!
+        val foreshortenedOblique = base.withHorizontalSpread(shoulderDx = 0.28, hipDx = 0.18)
+        val foreshortenedStatus = FramingEvaluator.evaluate(foreshortenedOblique, LiftType.BENCH_PRESS)
+        assertEquals(CameraViewAngle.OBLIQUE, foreshortenedStatus.viewAngle)
+        assertEquals(FramingOverallState.GREEN, foreshortenedStatus.overallState)
+
+        // 2. True straight-on foot-end bench view (shoulders & hips stacked along X, torsoHorizAlignRatio <= 0.35)
+        // even with staggered ankles (ankY/T > 0.15) -> FRONT_REAR, AMBER
+        val frontBase = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                cameraViewAngle = CameraViewAngle.FRONT_REAR,
+                repCount = 1
+            )
+        ).first()
+        val straightOnFrame = frontBase.withHorizontalSpread(
+            shoulderDx = 0.0,
+            hipDx = 0.0,
             ankleYOffset = 0.07 // vertical stagger > 0.15 * torso that used to misclassify as OBLIQUE
         )
         val straightOnStatus = FramingEvaluator.evaluate(straightOnFrame, LiftType.BENCH_PRESS)
@@ -105,19 +125,39 @@ class BenchCameraAndSegmentationHardeningTest {
             "Straight-on guidance should recommend 35°-55° angle: ${straightOnStatus.guidanceMessage}",
             straightOnStatus.guidanceMessage.contains("35°–55°")
         )
+
+        // 3. Pure 90-degree side view on bench press -> SIDE, AMBER (bumper plates hide arms)
+        val pureSideStatus = FramingEvaluator.evaluate(base, LiftType.BENCH_PRESS)
+        assertEquals(CameraViewAngle.SIDE, pureSideStatus.viewAngle)
+        assertFalse("Pure 90° side bench must not satisfy sideViewDetected", pureSideStatus.sideViewDetected)
+        assertEquals(FramingOverallState.AMBER, pureSideStatus.overallState)
+        assertTrue(pureSideStatus.guidanceMessage.contains("35°–55°"))
     }
 
     @Test
-    fun `TRK-2 pre-set Coach check camera warns BAD_ANGLE on straight-on bench and stays GOOD on 45-degree oblique`() {
+    fun `TRK-2 pre-set Coach check camera warns BAD_ANGLE on straight-on and pure-side bench and stays GOOD on 45-degree oblique`() {
         val base = benchBaselineFrames(repCount = 1).first()
+        val frontBase = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                cameraViewAngle = CameraViewAngle.FRONT_REAR,
+                repCount = 1
+            )
+        ).first()
         val straightOnWindow = List(45) { i ->
-            base.withHorizontalSpread(shoulderDx = 0.28, hipDx = 0.20, ankleYOffset = 0.07)
+            frontBase.withHorizontalSpread(shoulderDx = 0.0, hipDx = 0.0, ankleYOffset = 0.07)
                 .copy(frameIndex = i, timestampMs = i * 33L)
         }
         val badAngleResult = TrackingCheck.evaluateBeforeSet(straightOnWindow, LiftType.BENCH_PRESS)
         assertEquals(TrackingCheckVerdict.BAD_ANGLE, badAngleResult.verdict)
         assertEquals(TrackingCheck.BENCH_STRAIGHT_ON_MESSAGE, badAngleResult.message)
         assertTrue(badAngleResult.message.contains("45 degree", ignoreCase = true))
+
+        val pureSideWindow = List(45) { i -> base.copy(frameIndex = i, timestampMs = i * 33L) }
+        val pureSideResult = TrackingCheck.evaluateBeforeSet(pureSideWindow, LiftType.BENCH_PRESS)
+        assertEquals(TrackingCheckVerdict.BAD_ANGLE, pureSideResult.verdict)
+        assertEquals(TrackingCheck.BENCH_SIDE_ON_MESSAGE, pureSideResult.message)
 
         val obliqueWindow = List(45) { i ->
             base.withHorizontalSpread(shoulderDx = 0.10, hipDx = 0.055)
@@ -261,10 +301,187 @@ class BenchCameraAndSegmentationHardeningTest {
 
         val custom = ThresholdConfig.DEFAULTS
             .withOverride("frmBenchStraightOnMinShoulderTorsoRatio", 0.95)
+            .withOverride("frmBenchStraightOnMaxTorsoXRatio", 0.40)
+            .withOverride("segGlitchMinReferenceHeightRatio", 0.25)
+            .withOverride("segBarProxyMaxWristYDiffRatio", 0.05)
+            .withOverride("segBenchMinDescentCm", 14.0)
+            .withOverride("segBenchMaxRepDropoutSec", 0.90)
+            .withOverride("bpCloseGripMaxWristToShoulderRatio", 1.80)
+            .withOverride("bpInclineMinShoulderElevationCm", 20.0)
             .withOverride("gemFilesApiMinFileMb", 8.0)
             .withOverride("segBenchMaxPlausibleRomCm", 110.0)
         assertEquals(0.95, custom.frmBenchStraightOnMinShoulderTorsoRatio, 1e-9)
+        assertEquals(0.40, custom.frmBenchStraightOnMaxTorsoXRatio, 1e-9)
+        assertEquals(0.25, custom.segGlitchMinReferenceHeightRatio, 1e-9)
+        assertEquals(0.05, custom.segBarProxyMaxWristYDiffRatio, 1e-9)
+        assertEquals(14.0, custom.segBenchMinDescentCm, 1e-9)
+        assertEquals(0.90, custom.segBenchMaxRepDropoutSec, 1e-9)
+        assertEquals(1.80, custom.bpCloseGripMaxWristToShoulderRatio, 1e-9)
+        assertEquals(20.0, custom.bpInclineMinShoulderElevationCm, 1e-9)
         assertEquals(8.0, custom.gemFilesApiMinFileMb, 1e-9)
         assertEquals(110.0, custom.segBenchMaxPlausibleRomCm, 1e-9)
+    }
+
+    @Test
+    fun `POSE-5 and POSE-6 mixed-bilateral elbow occlusion and barProxy wrist outlier guard prevent angle and bar collapse`() {
+        val obliqueFrame = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.CLOSE_GRIP_BENCH,
+                cameraViewAngle = CameraViewAngle.OBLIQUE,
+                repCount = 1
+            )
+        ).first()
+
+        // 1. Hide far (RIGHT) elbow while keeping far shoulder & far wrist high-visibility:
+        // straight near arm at lockout must NOT collapse to a mixed-bilateral zig-zag angle!
+        val imElb = obliqueFrame.imageLandmarks.toMutableList()
+        val w3Elb = obliqueFrame.worldLandmarks.toMutableList()
+        imElb[LandmarkIndex.RIGHT_ELBOW.index] = imElb[LandmarkIndex.RIGHT_ELBOW.index].copy(visibility = 0.20)
+        w3Elb[LandmarkIndex.RIGHT_ELBOW.index] = w3Elb[LandmarkIndex.RIGHT_ELBOW.index].copy(visibility = 0.20)
+        val occludedFarElbow = obliqueFrame.copy(imageLandmarks = imElb, worldLandmarks = w3Elb)
+        val elbowDeg = Geometry.elbowAngle(occludedFarElbow, BodySide.LEFT)?.degrees
+        assertNotNull(elbowDeg)
+        assertTrue("Expected straight lockout elbow >= 160 deg despite occluded far elbow, got $elbowDeg", elbowDeg!! >= 160.0)
+
+        // 2. barProxy rejects a vertically collapsed wrist (> segBarProxyMaxWristYDiffRatio = 0.04)
+        val nearWr = obliqueFrame.imageLandmark(LandmarkIndex.LEFT_WRIST)
+        val imCollapsedFar = obliqueFrame.imageLandmarks.toMutableList()
+        imCollapsedFar[LandmarkIndex.RIGHT_WRIST.index] = nearWr.copy(y = (nearWr.y + 0.15).coerceAtMost(0.95), visibility = 0.95)
+        val barBench = Geometry.barProxy(
+            obliqueFrame.copy(imageLandmarks = imCollapsedFar),
+            BodySide.LEFT,
+            preferHigherWristOnDisagreement = true
+        )!!
+        assertEquals("Bench barProxy must stay at true higher near wrist", nearWr.y, barBench.normalizedPoint.y, 1e-4)
+
+        // 3. When near wrist is high-confidence (0.99) and far wrist is lower-confidence held stale higher (0.68),
+        // bench barProxy must NOT jump upward to the low-confidence stale far wrist!
+        val imStaleFar = obliqueFrame.imageLandmarks.toMutableList()
+        imStaleFar[LandmarkIndex.LEFT_WRIST.index] = nearWr.copy(y = 0.55, visibility = 0.99)
+        imStaleFar[LandmarkIndex.RIGHT_WRIST.index] = nearWr.copy(y = 0.48, visibility = 0.68)
+        val barStaleGuard = Geometry.barProxy(
+            obliqueFrame.copy(imageLandmarks = imStaleFar),
+            BodySide.LEFT,
+            preferHigherWristOnDisagreement = true
+        )!!
+        assertEquals("Low-confidence stale far wrist must not pull barProxy upward", 0.55, barStaleGuard.normalizedPoint.y, 1e-4)
+    }
+
+    @Test
+    fun `POSE-8 and POSE-13 oblique bench scale uses unforeshortened lockout arm and glitch filter floors foreshortened torso`() {
+        val obliqueRaw = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.CLOSE_GRIP_BENCH,
+                cameraViewAngle = CameraViewAngle.OBLIQUE,
+                repCount = 3,
+                leadInSec = 0.0
+            )
+        )
+        // Foreshorten the lying horizontal torso to ~50% of true length while keeping vertical arm height intact
+        val foreshortened = obliqueRaw.map { f ->
+            val im = f.imageLandmarks.toMutableList()
+            val shL = im[LandmarkIndex.LEFT_SHOULDER.index]
+            val shR = im[LandmarkIndex.RIGHT_SHOULDER.index]
+            val midShX = (shL.x + shR.x) * 0.5
+            for (idx in listOf(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP)) {
+                val lm = im[idx.index]
+                im[idx.index] = lm.copy(x = midShX + (lm.x - midShX) * 0.45)
+            }
+            f.copy(imageLandmarks = im)
+        }
+        val scale = Geometry.benchScalePxPerCm(foreshortened, 175.0, BodySide.LEFT)
+        assertNotNull(scale)
+        assertTrue("Oblique foreshortened bench scale must stay near 3.5 px/cm via arm lockout, got $scale", abs(scale!! - 3.5) <= 0.45)
+
+        // PoseGlitchFilter with floor keeps normal oblique jitter while still catching genuine teleport
+        val normalGlitches = PoseGlitchFilter.glitchFrameIndices(foreshortened)
+        assertTrue("Normal oblique bench frames must not be dropped as glitches, dropped=$normalGlitches", normalGlitches.isEmpty())
+
+        val withTeleport = foreshortened.toMutableList()
+        val mid = withTeleport.size / 2
+        withTeleport[mid] = withTeleport[mid].copy(
+            imageLandmarks = withTeleport[mid].imageLandmarks.map { lm ->
+                lm.copy(x = (lm.x + 0.35).coerceAtMost(0.99), y = (lm.y + 0.35).coerceAtMost(0.99))
+            }
+        )
+        assertTrue("Genuine large skeleton teleport must still be caught", mid in PoseGlitchFilter.glitchFrameIndices(withTeleport))
+    }
+
+    @Test
+    fun `BenchVariantClassifier detects oblique CLOSE_GRIP_BENCH and prevents false INCLINE on arched flat bench`() {
+        // 1. Oblique close-grip bench press -> CLOSE_GRIP_BENCH (and survives model saying FLAT_BENCH)
+        val rawCg = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.CLOSE_GRIP_BENCH,
+                cameraViewAngle = CameraViewAngle.OBLIQUE,
+                repCount = 3
+            )
+        )
+        val localizedCg = SetLocalizer.localizeAndSegment(rawCg, LiftType.BENCH_PRESS, 175.0)
+        assertEquals(3, localizedCg.stateMachineSnapshot.repCount)
+        val clsCg = BenchVariantClassifier.classify(
+            frames = localizedCg.smoothedFrames,
+            completedReps = localizedCg.stateMachineSnapshot.completedReps,
+            nearSide = localizedCg.nearSide
+        )
+        assertEquals(CameraViewAngle.OBLIQUE, clsCg.cameraViewAngle)
+        assertTrue("Oblique close grip must be detected", clsCg.isCloseGripDetected)
+        assertEquals(LiftVariant.CLOSE_GRIP_BENCH, clsCg.detectedVariant)
+        assertEquals(
+            LiftVariant.CLOSE_GRIP_BENCH,
+            BenchVariantClassifier.reconcileWithModelVariant(clsCg, "FLAT_BENCH", userPinnedVariant = false)
+        )
+
+        // 2. Oblique flat bench with regular grip and arched back (~22 deg) but low 3D world shoulder elevation (< 18.5 cm)
+        // must classify as FLAT_BENCH, NOT INCLINE_BENCH or CLOSE_GRIP_BENCH
+        val rawFlat = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.FLAT_BENCH,
+                cameraViewAngle = CameraViewAngle.OBLIQUE,
+                repCount = 2
+            )
+        ).map { f ->
+            // Simulate thoracic arch (~20 deg torso angle) with only 12 cm 3D shoulder elevation
+            val w3 = f.worldLandmarks.toMutableList()
+            for (idx in listOf(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER)) {
+                val h = w3[if (idx == LandmarkIndex.LEFT_SHOULDER) LandmarkIndex.LEFT_HIP.index else LandmarkIndex.RIGHT_HIP.index]
+                w3[idx.index] = w3[idx.index].copy(y = h.y - 0.12) // 12 cm < bpInclineMinShoulderElevationCm (18.5 cm)
+            }
+            f.copy(worldLandmarks = w3)
+        }
+        val localizedFlat = SetLocalizer.localizeAndSegment(rawFlat, LiftType.BENCH_PRESS, 175.0)
+        val clsFlat = BenchVariantClassifier.classify(
+            frames = localizedFlat.smoothedFrames,
+            completedReps = localizedFlat.stateMachineSnapshot.completedReps,
+            nearSide = localizedFlat.nearSide
+        )
+        assertFalse("Arched flat bench with 12 cm world elevation must not false-classify as incline", clsFlat.isInclineDetected)
+        assertFalse("Regular grip oblique bench must not false-classify as close-grip", clsFlat.isCloseGripDetected)
+        assertEquals(LiftVariant.FLAT_BENCH, clsFlat.detectedVariant)
+    }
+
+    @Test
+    fun `REC-2 and REC-5 unsegmented or count-only bench recording never truncates video trim to post-set setup`() {
+        val raw = benchBaselineFrames(variant = LiftVariant.FLAT_BENCH, repCount = 3)
+        // Corrupt all active reps to NO_POSE while keeping a static bench posture at the very end of the clip:
+        // SetLocalizer must keep the full recording range instead of trimming to the final 4 seconds!
+        val cutoffMs = raw.last().timestampMs - 2_000L
+        val staticSetup = raw.first()
+        val brokenWithTail = raw.map { f ->
+            if (f.timestampMs < cutoffMs) {
+                f.copy(imageLandmarks = f.imageLandmarks.map { it.copy(visibility = 0.0) }, numPosesDetected = 0)
+            } else {
+                staticSetup.copy(frameIndex = f.frameIndex, timestampMs = f.timestampMs)
+            }
+        }
+        val localized = SetLocalizer.localizeAndSegment(brokenWithTail, LiftType.BENCH_PRESS, 175.0)
+        assertEquals(0, localized.stateMachineSnapshot.repCount)
+        assertNotNull("Tail static setup should have fired firstStaticSetupTimestampMs", localized.stateMachineSnapshot.firstStaticSetupTimestampMs)
+        assertEquals(brokenWithTail.first().timestampMs, localized.requestedTrimStartRawMs)
+        assertEquals(brokenWithTail.last().timestampMs, localized.requestedTrimEndRawMs)
     }
 }

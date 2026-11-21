@@ -453,6 +453,16 @@ fun FormCoachApp(
         }
         map
     }
+    val aiRetryNeededSetIds = remember(allReports) {
+        val seen = mutableSetOf<Long>()
+        val failed = mutableSetOf<Long>()
+        for (rep in allReports) {
+            if (seen.add(rep.setId) && rep.mode == "rules_only" && !rep.schemaFailedRawOutput.isNullOrBlank()) {
+                failed += rep.setId
+            }
+        }
+        failed.toSet()
+    }
 
     var savedScreenName by rememberSaveable {
         mutableStateOf(
@@ -716,6 +726,7 @@ fun FormCoachApp(
                             repCountsBySetId = repCountsBySetId,
                             setSummariesBySetId = setSummariesBySetId,
                             summariesBySetId = summariesBySetId,
+                            aiRetryNeededSetIds = aiRetryNeededSetIds,
                             onSelectSet = { setId ->
                                 initialReviewTab = 0
                                 reviewBackTargetName = AppScreen.HISTORY.name
@@ -3281,39 +3292,6 @@ fun PostSetReviewScreen(
                     cameraFeedback = aiCameraFeedback,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
-                // Filming cue: the moment the camera lost the lifter, searched inside the saved clip only
-                val clipStartRawMs = reviewState.setEntity?.trimmedStartMs ?: 0L
-                val clipEndRawMs = reviewState.setEntity?.trimmedEndMs?.takeIf { it > clipStartRawMs }
-                val filmingCue by produceState<FilmingCue?>(
-                    initialValue = null,
-                    playbackFrames,
-                    reviewLiftType,
-                    nearSideForReview,
-                    clipStartRawMs,
-                    clipEndRawMs,
-                    countOnlyReps,
-                    thresholds
-                ) {
-                    value = withContext(Dispatchers.Default) {
-                        FilmingCueCalculator.compute(
-                            frames = playbackFrames,
-                            liftType = reviewLiftType,
-                            nearSide = nearSideForReview,
-                            windowStartMs = clipStartRawMs,
-                            windowEndMs = clipEndRawMs,
-                            countedReps = countOnlyReps,
-                            thresholds = thresholds
-                        )
-                    }
-                }
-                filmingCue?.let { cue ->
-                    FilmingCueCard(
-                        cue = cue,
-                        videoFile = reviewState.setEntity?.videoUri?.let(::File),
-                        videoStartOffsetRawMs = clipStartRawMs,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                }
             } else if (!aiRepCountNote.isNullOrBlank()) {
                 Surface(
                     color = Color(0xFF0E2936),
@@ -3413,6 +3391,57 @@ fun PostSetReviewScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 val setEnt = reviewState.setEntity
+                val aiReviewSetId = setEnt
+                    ?.takeIf { hasApiKey && it.videoUri != null && reviewState.report?.mode == "rules_only" }
+                    ?.id
+                val failedReasonRaw = reviewState.report?.schemaFailedRawOutput
+                val hasPriorAiFailure = aiReviewSetId != null && !failedReasonRaw.isNullOrBlank()
+
+                // Surface failed / timed-out / 503-busy AI review right at the top of the Coach tab (above the fold)
+                if (aiReviewSetId != null && hasPriorAiFailure) {
+                    AiVideoReviewBannerCard(
+                        failedReasonRaw = failedReasonRaw,
+                        isAnalyzing = reviewState.isAnalyzing,
+                        onAnalyzeDeep = { onAnalyzeNow(aiReviewSetId) },
+                        onQuickFlash = { onQuickFlashDebrief(aiReviewSetId) }
+                    )
+                }
+
+                // Filming cue for count-only sets lives inside the scrollable Coach tab so tabs & retry stay above the fold
+                if (countedReps.isEmpty() && countOnlyReps > 0 && setEnt != null) {
+                    val clipStartRawMs = setEnt.trimmedStartMs
+                    val clipEndRawMs = setEnt.trimmedEndMs.takeIf { it > clipStartRawMs }
+                    val filmingCue by produceState<FilmingCue?>(
+                        initialValue = null,
+                        playbackFrames,
+                        reviewLiftType,
+                        nearSideForReview,
+                        clipStartRawMs,
+                        clipEndRawMs,
+                        countOnlyReps,
+                        thresholds
+                    ) {
+                        value = withContext(Dispatchers.Default) {
+                            FilmingCueCalculator.compute(
+                                frames = playbackFrames,
+                                liftType = reviewLiftType,
+                                nearSide = nearSideForReview,
+                                windowStartMs = clipStartRawMs,
+                                windowEndMs = clipEndRawMs,
+                                countedReps = countOnlyReps,
+                                thresholds = thresholds
+                            )
+                        }
+                    }
+                    filmingCue?.let { cue ->
+                        FilmingCueCard(
+                            cue = cue,
+                            videoFile = setEnt.videoUri?.let(::File),
+                            videoStartOffsetRawMs = clipStartRawMs
+                        )
+                    }
+                }
+
                 if (setEnt != null && setEnt.status == "queued") {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF283593)),
@@ -3714,61 +3743,15 @@ fun PostSetReviewScreen(
                     EffortAdviceCard(advice = adv, onOpenDetails = { showEffortSheet = true })
                 }
 
-                // Upgrade to AI video review in one tap when API key is present on an on-device set,
-                // or show a clear retry notice when the prior AI review timed out or failed (GEM-4 / GEM-18).
-                if (hasApiKey && setEnt != null && setEnt.videoUri != null && reviewState.report?.mode == "rules_only") {
-                    val failedReasonRaw = reviewState.report.schemaFailedRawOutput
-                    val hasPriorFailure = !failedReasonRaw.isNullOrBlank()
-                    val wasTimeout = failedReasonRaw?.let { raw ->
-                        raw.contains("timeout", ignoreCase = true) ||
-                            raw.contains("timed out", ignoreCase = true) ||
-                            raw.contains("SocketTimeoutException", ignoreCase = true)
-                    } == true
-                    val cardBg = if (hasPriorFailure) Color(0xFF2B2214) else Color(0xFF1A283B)
-                    val cardBorder = if (hasPriorFailure) BorderStroke(1.dp, Color(0xFFFFCA28).copy(alpha = 0.55f)) else null
-                    val titleText = when {
-                        wasTimeout -> "AI Video Review Timed Out"
-                        hasPriorFailure -> "AI Video Review Couldn't Finish"
-                        else -> "AI Video Review Ready"
-                    }
-                    val subtitleText = when {
-                        wasTimeout -> "Video upload or analysis took too long. Tap Retry to run AI video review again."
-                        hasPriorFailure -> "Something interrupted AI video review for this set. Tap Retry to try again."
-                        else -> "Send your set video to Gemini for deeper visual form coaching."
-                    }
-                    val buttonText = if (hasPriorFailure) "Retry" else "Analyze Video"
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = cardBg),
-                        border = cardBorder,
-                        modifier = Modifier.fillMaxWidth().testTag("card_run_carbon_review")
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = titleText,
-                                    color = if (hasPriorFailure) Color(0xFFFFE082) else Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = subtitleText,
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Button(
-                                onClick = { onAnalyzeNow(setEnt.id) },
-                                enabled = !reviewState.isAnalyzing,
-                                modifier = Modifier.testTag("btn_run_carbon_review")
-                            ) {
-                                Text(buttonText, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
+                // Upgrade to AI video review in one tap when API key is present on an on-device set
+                // (when a prior attempt failed, this card is promoted to the very top of the Coach tab above).
+                if (aiReviewSetId != null && !hasPriorAiFailure) {
+                    AiVideoReviewBannerCard(
+                        failedReasonRaw = null,
+                        isAnalyzing = reviewState.isAnalyzing,
+                        onAnalyzeDeep = { onAnalyzeNow(aiReviewSetId) },
+                        onQuickFlash = { onQuickFlashDebrief(aiReviewSetId) }
+                    )
                 }
 
                 if (issues.isNotEmpty()) {
@@ -5133,6 +5116,113 @@ fun PostSetReviewScreen(
 }
 
 /**
+ * GEM-4 / GEM-5 / GEM-18: Actionable banner for running or retrying AI video review without exposing
+ * internal model identifiers or raw exception text. When a prior call hit HTTP 503/429 high demand,
+ * offers both Deep Retry and a 1-tap Quick AI (Flash) option.
+ */
+@Composable
+private fun AiVideoReviewBannerCard(
+    failedReasonRaw: String?,
+    isAnalyzing: Boolean,
+    onAnalyzeDeep: () -> Unit,
+    onQuickFlash: () -> Unit
+) {
+    val hasPriorFailure = !failedReasonRaw.isNullOrBlank()
+    val wasServiceBusy = failedReasonRaw?.let { raw ->
+        raw.contains("HTTP 503", ignoreCase = true) ||
+            raw.contains("HTTP 429", ignoreCase = true) ||
+            raw.contains("high demand", ignoreCase = true) ||
+            raw.contains("UNAVAILABLE", ignoreCase = true) ||
+            raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+            raw.contains("rate_limited", ignoreCase = true)
+    } == true
+    val wasTimeout = !wasServiceBusy && failedReasonRaw?.let { raw ->
+        raw.contains("timeout", ignoreCase = true) ||
+            raw.contains("timed out", ignoreCase = true) ||
+            raw.contains("SocketTimeoutException", ignoreCase = true)
+    } == true
+    val cardBg = if (hasPriorFailure) Color(0xFF2B2214) else Color(0xFF1A283B)
+    val cardBorder = if (hasPriorFailure) BorderStroke(1.dp, Color(0xFFFFCA28).copy(alpha = 0.6f)) else null
+    val titleText = when {
+        wasServiceBusy -> "AI Service Busy"
+        wasTimeout -> "AI Video Review Timed Out"
+        hasPriorFailure -> "AI Video Review Couldn't Finish"
+        else -> "AI Video Review Ready"
+    }
+    val subtitleText = when {
+        wasServiceBusy -> "Gemini is experiencing high demand right now. Tap Retry, or use Quick AI for a faster review."
+        wasTimeout -> "Video upload or analysis took too long. Tap Retry to run AI video review again."
+        hasPriorFailure -> "Something interrupted AI video review for this set. Tap Retry to try again."
+        else -> "Send your set video to Gemini for deeper visual form coaching."
+    }
+    val primaryButtonText = when {
+        isAnalyzing -> "Analyzing…"
+        hasPriorFailure -> "Retry"
+        else -> "Analyze Video"
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cardBg),
+        border = cardBorder,
+        modifier = Modifier.fillMaxWidth().testTag("card_run_carbon_review")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = titleText,
+                        color = if (hasPriorFailure) Color(0xFFFFE082) else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = subtitleText,
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                }
+                if (!wasServiceBusy) {
+                    Button(
+                        onClick = onAnalyzeDeep,
+                        enabled = !isAnalyzing,
+                        modifier = Modifier.testTag("btn_run_carbon_review")
+                    ) {
+                        Text(primaryButtonText, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            if (wasServiceBusy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onAnalyzeDeep,
+                        enabled = !isAnalyzing,
+                        modifier = Modifier.weight(1f).testTag("btn_run_carbon_review")
+                    ) {
+                        Text(primaryButtonText, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onQuickFlash,
+                        enabled = !isAnalyzing,
+                        modifier = Modifier.weight(1f).testTag("btn_quick_flash_retry")
+                    ) {
+                        Text("Quick AI", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Section 11.2 #7: Clean History Screen with human-readable Lift & Status filters.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -5145,6 +5235,7 @@ fun HistoryScreen(
     repCountsBySetId: Map<Long, Int> = emptyMap(),
     setSummariesBySetId: Map<Long, com.example.formcoach.core.trends.SetVbtAndTechniqueSummary> = emptyMap(),
     summariesBySetId: Map<Long, String> = emptyMap(),
+    aiRetryNeededSetIds: Set<Long> = emptySet(),
     onSelectSet: (Long) -> Unit,
     onWatchSetVideo: (Long) -> Unit = onSelectSet,
     onDeleteSet: (Long) -> Unit = {},
@@ -5362,14 +5453,17 @@ fun HistoryScreen(
                     val timestampLabel = formatWorkoutTimestamp(set.createdAt)
                     val summaryPreview = summariesBySetId[set.id]?.let(FaultDisplayNames::sanitizeUserText)
                     val videoFile = set.videoUri?.let(::File)
+                    val aiRetryNeeded = set.id in aiRetryNeededSetIds && set.status != "analyzed"
                     val statusDisplay = when {
                         set.status == "queued" -> "Waiting for Wi-Fi (AI Queued)"
+                        aiRetryNeeded -> "AI Retry Needed"
                         countOnlyReps > 0 -> CountOnlyLabels.statusLabel(hasAiReview = set.status == "analyzed")
                         repCount == 0 -> "0 Reps Detected (No AI Run)"
                         set.status == "analyzed" -> "AI Video + Pose"
                         else -> "On-Device Pose Only"
                     }
                     val statusBadgeColor = when {
+                        aiRetryNeeded -> Color(0xFFFFB300)
                         countOnlyReps > 0 && set.status == "analyzed" -> Color(0xFF00E676)
                         set.status == "queued" || repCount == 0 -> Color(0xFFFFB300)
                         set.status == "analyzed" -> Color(0xFF00E676)

@@ -11,6 +11,7 @@ import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
+import kotlin.math.hypot
 
 @Serializable
 data class BenchClassificationResult(
@@ -63,10 +64,30 @@ object BenchVariantClassifier {
             val backDeg = Geometry.backAngle(f, nearSide, thresholds)?.degrees ?: return@mapNotNull null
             if (sh.y < hip.y - 10.0) backDeg else 0.0
         }
+        // In 45° oblique flat bench, arch + perspective can push 3D backAngle slightly above 18° while
+        // actual world shoulder elevation above hips stays low (7–16 cm vs >= 21 cm on incline).
+        val shoulderElevations3DCm = sampleFrames.mapNotNull { f ->
+            val s3 = Geometry.effectiveJoint3D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
+                ?: return@mapNotNull null
+            val h3 = Geometry.effectiveJoint3D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
+                ?: return@mapNotNull null
+            val torsoLenM = kotlin.math.sqrt(
+                (s3.x - h3.x) * (s3.x - h3.x) +
+                    (s3.y - h3.y) * (s3.y - h3.y) +
+                    (s3.z - h3.z) * (s3.z - h3.z)
+            )
+            if (torsoLenM < 0.15) return@mapNotNull null
+            // MediaPipe world Y points downward: shoulders above hips => (h3.y - s3.y) > 0
+            (h3.y - s3.y) * 100.0
+        }
         val medianTorsoDeg = medianOrNull(inclineBackAngles)
+        val medianShoulderElevation3DCm = medianOrNull(shoulderElevations3DCm)
+        val meetsElevationGate = medianShoulderElevation3DCm == null ||
+            medianShoulderElevation3DCm >= thresholds.bpInclineMinShoulderElevationCm
         val isIncline = viewAngle != CameraViewAngle.FRONT_REAR &&
             medianTorsoDeg != null &&
-            medianTorsoDeg in thresholds.bpInclineMinTorsoAngleDeg..55.0
+            medianTorsoDeg in thresholds.bpInclineMinTorsoAngleDeg..55.0 &&
+            meetsElevationGate
 
         val repDwellsMs = countedReps.map { it.bottomDwellSec * 1000.0 }
         val medianDwellMs = medianOrNull(repDwellsMs)
@@ -75,7 +96,9 @@ object BenchVariantClassifier {
             medianDwellMs >= thresholds.bpPausedBenchMinDwellMs + 60.0 &&
             repDwellsMs.count { it >= thresholds.bpPausedBenchMinDwellMs } >= (repDwellsMs.size - 1).coerceAtLeast(2)
 
-        val closeGripRatios = if (viewAngle == CameraViewAngle.FRONT_REAR) {
+        // Measure grip width in both OBLIQUE and FRONT_REAR views during the upper-press / lockout portion
+        // of the rep where both wrists are clearly above the shoulders and unobstructed by chest/plates.
+        val closeGripRatios = if (viewAngle != CameraViewAngle.SIDE) {
             sampleFrames.mapNotNull { f ->
                 val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
                 val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
@@ -84,15 +107,25 @@ object BenchVariantClassifier {
                 if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < thresholds.minLandmarkVisibility) {
                     return@mapNotNull null
                 }
-                val shSpan = abs(ls.x - rs.x)
-                if (shSpan < 0.05) return@mapNotNull null
-                abs(lw.x - rw.x) / shSpan
+                val shMidY = (ls.y + rs.y) * 0.5
+                val wrMidY = (lw.y + rw.y) * 0.5
+                if (shMidY - wrMidY < 0.05) return@mapNotNull null
+                val shSpanPx = hypot(
+                    (ls.x - rs.x) * f.frameWidthPx,
+                    (ls.y - rs.y) * f.frameHeightPx
+                )
+                if (shSpanPx < 0.05 * f.frameWidthPx) return@mapNotNull null
+                val wrSpanPx = hypot(
+                    (lw.x - rw.x) * f.frameWidthPx,
+                    (lw.y - rw.y) * f.frameHeightPx
+                )
+                wrSpanPx / shSpanPx
             }
         } else {
             emptyList()
         }
-        val medGripRatio = medianOrNull(closeGripRatios)
-        val isCloseGrip = medGripRatio != null && medGripRatio <= 1.18
+        val medGripRatio = if (closeGripRatios.size >= 5) medianOrNull(closeGripRatios) else null
+        val isCloseGrip = medGripRatio != null && medGripRatio <= thresholds.bpCloseGripMaxWristToShoulderRatio
 
         val resolvedVariant = when {
             baseFallback != LiftVariant.FLAT_BENCH -> baseFallback

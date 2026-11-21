@@ -193,7 +193,8 @@ class BenchBugsUiAndHistoryRobolectricTest {
             )
         }
 
-        composeRule.onNodeWithTag("card_run_carbon_review").performScrollTo().assertIsDisplayed()
+        // Promoted to the top of the Coach tab (visible above the fold without scrolling)
+        composeRule.onNodeWithTag("card_run_carbon_review").assertIsDisplayed()
         composeRule.onNodeWithText("AI Video Review Timed Out", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn_run_carbon_review").assertTextContains("Retry", substring = false)
         // Consumer UI must never leak raw exception class names or internal model IDs
@@ -205,13 +206,52 @@ class BenchBugsUiAndHistoryRobolectricTest {
     }
 
     @Test
-    fun `GEM-4 non-timeout AI failure shows retry banner and normal rules-only shows Analyze Video`() {
+    fun `GEM-4 HTTP 503 high-demand shows AI Service Busy above the fold with Retry and Quick AI buttons`() {
+        val deepRetries = mutableListOf<Long>()
+        val flashRetries = mutableListOf<Long>()
+        val busyState = SetReviewDetailState(
+            setEntity = benchSet(id = 28L, status = "rules_only", countOnlyReps = 7),
+            report = reportEntity(
+                setId = 28L,
+                mode = "rules_only",
+                schemaFailedRawOutput = """HTTP 503: {"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}"""
+            )
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = busyState,
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onFeedback = { _, _ -> },
+                onAnalyzeNow = { deepRetries += it },
+                onQuickFlashDebrief = { flashRetries += it },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("card_run_carbon_review").assertIsDisplayed()
+        composeRule.onNodeWithText("AI Service Busy", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_run_carbon_review").assertTextContains("Retry", substring = false)
+        composeRule.onNodeWithTag("btn_quick_flash_retry").assertTextContains("Quick AI", substring = false)
+        // Never leak raw HTTP JSON error details
+        assertTrue(composeRule.onAllNodesWithText("UNAVAILABLE", substring = true).fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithTag("btn_run_carbon_review").performClick()
+        composeRule.onNodeWithTag("btn_quick_flash_retry").performClick()
+        assertEquals(listOf(28L), deepRetries)
+        assertEquals(listOf(28L), flashRetries)
+    }
+
+    @Test
+    fun `GEM-4 generic AI failure shows Couldn't Finish banner above the fold`() {
         val failedState = SetReviewDetailState(
             setEntity = benchSet(id = 29L, status = "rules_only", countOnlyReps = 8),
             report = reportEntity(
                 setId = 29L,
                 mode = "rules_only",
-                schemaFailedRawOutput = "HTTP 503: service unavailable"
+                schemaFailedRawOutput = "HTTP 500: internal server error"
             )
         )
         composeRule.setContent {
@@ -226,8 +266,26 @@ class BenchBugsUiAndHistoryRobolectricTest {
                 onGoToHistory = {}
             )
         }
-        composeRule.onNodeWithTag("card_run_carbon_review").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("card_run_carbon_review").assertIsDisplayed()
         composeRule.onNodeWithText("AI Video Review Couldn't Finish", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn_run_carbon_review").assertTextContains("Retry", substring = false)
+    }
+
+    @Test
+    fun `UI-HISTORY HistoryScreen shows AI Retry Needed badge when latest report failed instead of plain Rep Count Only`() {
+        val sets = listOf(
+            benchSet(id = 28L, status = "rules_only", countOnlyReps = 7),
+            benchSet(id = 30L, status = "rules_only", countOnlyReps = 5)
+        )
+        composeRule.setContent {
+            HistoryScreen(
+                sets = sets,
+                repCountsBySetId = mapOf(28L to 0, 30L to 0),
+                aiRetryNeededSetIds = setOf(28L),
+                onSelectSet = {}
+            )
+        }
+        composeRule.onNodeWithText("AI Retry Needed").assertIsDisplayed()
+        composeRule.onNodeWithText("Rep Count Only").assertIsDisplayed()
     }
 }

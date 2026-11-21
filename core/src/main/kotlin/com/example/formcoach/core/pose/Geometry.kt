@@ -126,6 +126,9 @@ object Geometry {
 
     /**
      * Angle at vertex B between segments B->A and B->C in degrees [0, 180].
+     * Computes the angle on the near limb and blends with the far limb's angle ONLY when all three
+     * far-side joints meet [ThresholdConfig.farSideBlendVisibility], preventing cross-torso mixed
+     * triangles when e.g. far shoulder & wrist are visible while far elbow is occluded.
      * Uses 3D world landmarks when all three are valid; falls back to 2D image coordinates with
      * `usedImageFallback = true` (Appendix A).
      */
@@ -139,25 +142,76 @@ object Geometry {
         farIndexC: LandmarkIndex,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): AngleMeasurement? {
-        val a3 = effectiveJoint3D(frame, indexA, farIndexA, thresholds)
-        val b3 = effectiveJoint3D(frame, indexB, farIndexB, thresholds)
-        val c3 = effectiveJoint3D(frame, indexC, farIndexC, thresholds)
-        if (a3 != null && b3 != null && c3 != null) {
-            val deg = angle3D(a3, b3, c3)
-            if (deg != null) {
-                val conf = minOf(a3.visibility, b3.visibility, c3.visibility)
-                return AngleMeasurement(deg, usedImageFallback = false, confidence = conf)
-            }
+        return jointAngle3D(frame, indexA, indexB, indexC, farIndexA, farIndexB, farIndexC, thresholds)
+            ?: jointAngle2D(frame, indexA, indexB, indexC, farIndexA, farIndexB, farIndexC, thresholds)
+    }
+
+    private fun jointAngle3D(
+        frame: PoseFrame,
+        indexA: LandmarkIndex,
+        indexB: LandmarkIndex,
+        indexC: LandmarkIndex,
+        farIndexA: LandmarkIndex,
+        farIndexB: LandmarkIndex,
+        farIndexC: LandmarkIndex,
+        thresholds: ThresholdConfig
+    ): AngleMeasurement? {
+        val nearA = frame.worldLandmark(indexA)
+        val nearB = frame.worldLandmark(indexB)
+        val nearC = frame.worldLandmark(indexC)
+        if (minOf(nearA.visibility, nearB.visibility, nearC.visibility) < thresholds.minLandmarkVisibility) {
+            return null
         }
-        val a2 = effectiveJoint2D(frame, indexA, farIndexA, thresholds)
-        val b2 = effectiveJoint2D(frame, indexB, farIndexB, thresholds)
-        val c2 = effectiveJoint2D(frame, indexC, farIndexC, thresholds)
-        if (a2 != null && b2 != null && c2 != null) {
-            val deg = angle2D(a2.pointPx, b2.pointPx, c2.pointPx) ?: return null
-            val conf = minOf(a2.confidence, b2.confidence, c2.confidence)
-            return AngleMeasurement(deg, usedImageFallback = true, confidence = conf)
+        val farA = frame.worldLandmark(farIndexA)
+        val farB = frame.worldLandmark(farIndexB)
+        val farC = frame.worldLandmark(farIndexC)
+        val blendFar = minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.farSideBlendVisibility
+        val a3 = if (blendFar) {
+            Landmark3D((nearA.x + farA.x) * 0.5, (nearA.y + farA.y) * 0.5, (nearA.z + farA.z) * 0.5, (nearA.visibility + farA.visibility) * 0.5)
+        } else nearA
+        val b3 = if (blendFar) {
+            Landmark3D((nearB.x + farB.x) * 0.5, (nearB.y + farB.y) * 0.5, (nearB.z + farB.z) * 0.5, (nearB.visibility + farB.visibility) * 0.5)
+        } else nearB
+        val c3 = if (blendFar) {
+            Landmark3D((nearC.x + farC.x) * 0.5, (nearC.y + farC.y) * 0.5, (nearC.z + farC.z) * 0.5, (nearC.visibility + farC.visibility) * 0.5)
+        } else nearC
+        val deg = angle3D(a3, b3, c3) ?: return null
+        return AngleMeasurement(deg, usedImageFallback = false, confidence = minOf(a3.visibility, b3.visibility, c3.visibility))
+    }
+
+    private fun jointAngle2D(
+        frame: PoseFrame,
+        indexA: LandmarkIndex,
+        indexB: LandmarkIndex,
+        indexC: LandmarkIndex,
+        farIndexA: LandmarkIndex,
+        farIndexB: LandmarkIndex,
+        farIndexC: LandmarkIndex,
+        thresholds: ThresholdConfig
+    ): AngleMeasurement? {
+        val nearA = frame.imageLandmark(indexA)
+        val nearB = frame.imageLandmark(indexB)
+        val nearC = frame.imageLandmark(indexC)
+        if (minOf(nearA.visibility, nearB.visibility, nearC.visibility) < thresholds.minLandmarkVisibility) {
+            return null
         }
-        return null
+        val farA = frame.imageLandmark(farIndexA)
+        val farB = frame.imageLandmark(farIndexB)
+        val farC = frame.imageLandmark(farIndexC)
+        val blendFar = minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.farSideBlendVisibility
+        val ax = (if (blendFar) (nearA.x + farA.x) * 0.5 else nearA.x) * frame.frameWidthPx
+        val ay = (if (blendFar) (nearA.y + farA.y) * 0.5 else nearA.y) * frame.frameHeightPx
+        val bx = (if (blendFar) (nearB.x + farB.x) * 0.5 else nearB.x) * frame.frameWidthPx
+        val by = (if (blendFar) (nearB.y + farB.y) * 0.5 else nearB.y) * frame.frameHeightPx
+        val cx = (if (blendFar) (nearC.x + farC.x) * 0.5 else nearC.x) * frame.frameWidthPx
+        val cy = (if (blendFar) (nearC.y + farC.y) * 0.5 else nearC.y) * frame.frameHeightPx
+        val deg = angle2D(Point2D(ax, ay), Point2D(bx, by), Point2D(cx, cy)) ?: return null
+        val conf = if (blendFar) {
+            minOf((nearA.visibility + farA.visibility) * 0.5, (nearB.visibility + farB.visibility) * 0.5, (nearC.visibility + farC.visibility) * 0.5)
+        } else {
+            minOf(nearA.visibility, nearB.visibility, nearC.visibility)
+        }
+        return AngleMeasurement(deg, usedImageFallback = true, confidence = conf)
     }
 
     /**
@@ -232,18 +286,13 @@ object Geometry {
         ) ?: return null
 
         if (!base.usedImageFallback) {
-            val a2 = effectiveJoint2D(frame, sNear, sFar, thresholds)
-            val b2 = effectiveJoint2D(frame, eNear, eFar, thresholds)
-            val c2 = effectiveJoint2D(frame, wNear, wFar, thresholds)
-            if (a2 != null && b2 != null && c2 != null) {
-                val deg2D = angle2D(a2.pointPx, b2.pointPx, c2.pointPx)
-                if (deg2D != null && deg2D >= 158.0 && deg2D > base.degrees) {
-                    return AngleMeasurement(
-                        degrees = deg2D,
-                        usedImageFallback = false,
-                        confidence = minOf(base.confidence, a2.confidence, b2.confidence, c2.confidence)
-                    )
-                }
+            val deg2D = jointAngle2D(frame, sNear, eNear, wNear, sFar, eFar, wFar, thresholds)
+            if (deg2D != null && deg2D.degrees >= 158.0 && deg2D.degrees > base.degrees) {
+                return AngleMeasurement(
+                    degrees = deg2D.degrees,
+                    usedImageFallback = false,
+                    confidence = minOf(base.confidence, deg2D.confidence)
+                )
             }
         }
         return base
@@ -320,33 +369,14 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): AngleMeasurement? {
         val farSide = nearSide.opposite()
-        val k3 = effectiveJoint3D(frame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds)
-        val a3 = effectiveJoint3D(frame, SideLandmarkIndices.ankle(nearSide), SideLandmarkIndices.ankle(farSide), thresholds)
-        if (k3 != null && a3 != null) {
-            val horiz = hypot(a3.x - k3.x, a3.z - k3.z)
-            val vert = abs(a3.y - k3.y)
-            if (horiz + vert > 1e-6) {
-                return AngleMeasurement(
-                    degrees = atan2(horiz, vert) * (180.0 / PI),
-                    usedImageFallback = false,
-                    confidence = minOf(k3.visibility, a3.visibility)
-                )
-            }
-        }
-        val k2 = effectiveJoint2D(frame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds)
-        val a2 = effectiveJoint2D(frame, SideLandmarkIndices.ankle(nearSide), SideLandmarkIndices.ankle(farSide), thresholds)
-        if (k2 != null && a2 != null) {
-            val horiz = abs(a2.pointPx.x - k2.pointPx.x)
-            val vert = abs(a2.pointPx.y - k2.pointPx.y)
-            if (horiz + vert > 1e-6) {
-                return AngleMeasurement(
-                    degrees = atan2(horiz, vert) * (180.0 / PI),
-                    usedImageFallback = true,
-                    confidence = minOf(k2.confidence, a2.confidence)
-                )
-            }
-        }
-        return null
+        return segmentAngleFromVertical(
+            frame = frame,
+            nearA = SideLandmarkIndices.knee(nearSide),
+            nearB = SideLandmarkIndices.ankle(nearSide),
+            farA = SideLandmarkIndices.knee(farSide),
+            farB = SideLandmarkIndices.ankle(farSide),
+            thresholds = thresholds
+        )
     }
 
     /**
@@ -358,30 +388,74 @@ object Geometry {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): AngleMeasurement? {
         val farSide = nearSide.opposite()
-        val e3 = effectiveJoint3D(frame, SideLandmarkIndices.elbow(nearSide), SideLandmarkIndices.elbow(farSide), thresholds)
-        val w3 = effectiveJoint3D(frame, SideLandmarkIndices.wrist(nearSide), SideLandmarkIndices.wrist(farSide), thresholds)
-        if (e3 != null && w3 != null) {
-            val horiz = hypot(w3.x - e3.x, w3.z - e3.z)
-            val vert = abs(w3.y - e3.y)
+        return segmentAngleFromVertical(
+            frame = frame,
+            nearA = SideLandmarkIndices.elbow(nearSide),
+            nearB = SideLandmarkIndices.wrist(nearSide),
+            farA = SideLandmarkIndices.elbow(farSide),
+            farB = SideLandmarkIndices.wrist(farSide),
+            thresholds = thresholds
+        )
+    }
+
+    private fun segmentAngleFromVertical(
+        frame: PoseFrame,
+        nearA: LandmarkIndex,
+        nearB: LandmarkIndex,
+        farA: LandmarkIndex,
+        farB: LandmarkIndex,
+        thresholds: ThresholdConfig
+    ): AngleMeasurement? {
+        val a3 = frame.worldLandmark(nearA)
+        val b3 = frame.worldLandmark(nearB)
+        if (minOf(a3.visibility, b3.visibility) >= thresholds.minLandmarkVisibility) {
+            val horiz = hypot(b3.x - a3.x, b3.z - a3.z)
+            val vert = abs(b3.y - a3.y)
             if (horiz + vert > 1e-6) {
-                return AngleMeasurement(
-                    degrees = atan2(horiz, vert) * (180.0 / PI),
-                    usedImageFallback = false,
-                    confidence = minOf(e3.visibility, w3.visibility)
-                )
+                val nearDeg = atan2(horiz, vert) * (180.0 / PI)
+                val nearConf = minOf(a3.visibility, b3.visibility)
+                val fa3 = frame.worldLandmark(farA)
+                val fb3 = frame.worldLandmark(farB)
+                if (minOf(fa3.visibility, fb3.visibility) >= thresholds.farSideBlendVisibility) {
+                    val fHoriz = hypot(fb3.x - fa3.x, fb3.z - fa3.z)
+                    val fVert = abs(fb3.y - fa3.y)
+                    if (fHoriz + fVert > 1e-6) {
+                        val farDeg = atan2(fHoriz, fVert) * (180.0 / PI)
+                        val farConf = minOf(fa3.visibility, fb3.visibility)
+                        return AngleMeasurement(
+                            degrees = (nearDeg + farDeg) * 0.5,
+                            usedImageFallback = false,
+                            confidence = (nearConf + farConf) * 0.5
+                        )
+                    }
+                }
+                return AngleMeasurement(nearDeg, usedImageFallback = false, confidence = nearConf)
             }
         }
-        val e2 = effectiveJoint2D(frame, SideLandmarkIndices.elbow(nearSide), SideLandmarkIndices.elbow(farSide), thresholds)
-        val w2 = effectiveJoint2D(frame, SideLandmarkIndices.wrist(nearSide), SideLandmarkIndices.wrist(farSide), thresholds)
-        if (e2 != null && w2 != null) {
-            val horiz = abs(w2.pointPx.x - e2.pointPx.x)
-            val vert = abs(w2.pointPx.y - e2.pointPx.y)
+        val a2 = frame.imageLandmark(nearA)
+        val b2 = frame.imageLandmark(nearB)
+        if (minOf(a2.visibility, b2.visibility) >= thresholds.minLandmarkVisibility) {
+            val horiz = abs(b2.x - a2.x) * frame.frameWidthPx
+            val vert = abs(b2.y - a2.y) * frame.frameHeightPx
             if (horiz + vert > 1e-6) {
-                return AngleMeasurement(
-                    degrees = atan2(horiz, vert) * (180.0 / PI),
-                    usedImageFallback = true,
-                    confidence = minOf(e2.confidence, w2.confidence)
-                )
+                val nearDeg = atan2(horiz, vert) * (180.0 / PI)
+                val nearConf = minOf(a2.visibility, b2.visibility)
+                val fa2 = frame.imageLandmark(farA)
+                val fb2 = frame.imageLandmark(farB)
+                if (minOf(fa2.visibility, fb2.visibility) >= thresholds.farSideBlendVisibility) {
+                    val fHoriz = abs(fb2.x - fa2.x) * frame.frameWidthPx
+                    val fVert = abs(fb2.y - fa2.y) * frame.frameHeightPx
+                    if (fHoriz + fVert > 1e-6) {
+                        val farDeg = atan2(fHoriz, fVert) * (180.0 / PI)
+                        val farConf = minOf(fa2.visibility, fb2.visibility)
+                        return AngleMeasurement(
+                            degrees = (nearDeg + farDeg) * 0.5,
+                            usedImageFallback = true,
+                            confidence = (nearConf + farConf) * 0.5
+                        )
+                    }
+                }
+                return AngleMeasurement(nearDeg, usedImageFallback = true, confidence = nearConf)
             }
         }
         return null
@@ -418,12 +492,16 @@ object Geometry {
 
     /**
      * POSE-6 & Appendix A: Bar proxy = midpoint of left and right wrists (or near wrist alone if far is invalid)
-     * in image space.
+     * in image space. When both wrists are visible but vertically split by more than
+     * [ThresholdConfig.segBarProxyMaxWristYDiffRatio], rejects the occluded/collapsed outlier wrist; on
+     * bench press ([preferHigherWristOnDisagreement] = true), prefers the higher wrist (smaller image y)
+     * because occluded bench wrists collapse downward toward the elbow/chest rather than floating upward.
      */
     fun barProxy(
         frame: PoseFrame,
         nearSide: BodySide,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        preferHigherWristOnDisagreement: Boolean = false
     ): PointMeasurement2D? {
         val nearIdx = SideLandmarkIndices.wrist(nearSide)
         val farIdx = SideLandmarkIndices.wrist(nearSide.opposite())
@@ -435,13 +513,44 @@ object Geometry {
 
         return when {
             nearValid && farValid -> {
-                val nx = (nearW.x + farW.x) * 0.5
-                val ny = (nearW.y + farW.y) * 0.5
-                PointMeasurement2D(
-                    pointPx = Point2D(nx * frame.frameWidthPx, ny * frame.frameHeightPx),
-                    normalizedPoint = Point2D(nx, ny),
-                    confidence = (nearW.visibility + farW.visibility) * 0.5
-                )
+                if (abs(nearW.y - farW.y) > thresholds.segBarProxyMaxWristYDiffRatio) {
+                    val useNear = if (preferHigherWristOnDisagreement) {
+                        val farConfident = farW.visibility >= thresholds.farSideBlendVisibility &&
+                            farW.visibility >= nearW.visibility - 0.10
+                        val nearConfident = nearW.visibility >= thresholds.farSideBlendVisibility &&
+                            nearW.visibility >= farW.visibility - 0.10
+                        when {
+                            farConfident && nearConfident -> nearW.y <= farW.y
+                            nearConfident -> true
+                            farConfident -> false
+                            else -> nearW.visibility >= farW.visibility - 0.10
+                        }
+                    } else {
+                        nearW.visibility >= farW.visibility - 0.10
+                    }
+                    if (useNear) {
+                        PointMeasurement2D(
+                            pointPx = Point2D(nearW.x * frame.frameWidthPx, nearW.y * frame.frameHeightPx),
+                            normalizedPoint = Point2D(nearW.x, nearW.y),
+                            confidence = nearW.visibility
+                        )
+                    } else {
+                        PointMeasurement2D(
+                            pointPx = Point2D(farW.x * frame.frameWidthPx, farW.y * frame.frameHeightPx),
+                            normalizedPoint = Point2D(farW.x, farW.y),
+                            confidence = farW.visibility,
+                            usedFallback = true
+                        )
+                    }
+                } else {
+                    val nx = (nearW.x + farW.x) * 0.5
+                    val ny = (nearW.y + farW.y) * 0.5
+                    PointMeasurement2D(
+                        pointPx = Point2D(nx * frame.frameWidthPx, ny * frame.frameHeightPx),
+                        normalizedPoint = Point2D(nx, ny),
+                        confidence = (nearW.visibility + farW.visibility) * 0.5
+                    )
+                }
             }
             nearValid -> {
                 PointMeasurement2D(
@@ -650,13 +759,14 @@ object Geometry {
         frames: List<PoseFrame>,
         nearSide: BodySide,
         scalePxPerCm: Double,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        preferHigherWristOnDisagreement: Boolean = false
     ): List<Double> {
         if (frames.isEmpty() || scalePxPerCm <= 0.0) return emptyList()
         if (frames.size == 1) return listOf(0.0)
 
         val yPositionsCm = frames.map { f ->
-            val bp = barProxy(f, nearSide, thresholds)
+            val bp = barProxy(f, nearSide, thresholds, preferHigherWristOnDisagreement)
             if (bp != null) {
                 // Upward height in cm relative to bottom of frame
                 (f.frameHeightPx - bp.pointPx.y) / scalePxPerCm
@@ -1299,10 +1409,12 @@ object Geometry {
     }
 
     /**
-     * POSE-8 (Bench Press lying/inclined scale fallback):
-     * When recording begins with the lifter already lying on the bench (no standing frames),
-     * calibrates `px/cm` from sagittal torso length (`~0.296 * heightCm`) and extended arm segment
-     * sum (`upperArm + forearm ≈ 0.326 * heightCm`).
+     * POSE-8 (Bench Press lying/inclined scale calibration):
+     * Calibrates `px/cm` directly on lying/inclined bench frames from sagittal torso length
+     * (`~0.296 * heightCm`) and near-side lockout arm reach (`upperArm + forearm ≈ 0.326 * heightCm`).
+     * In a 35°–55° oblique camera view, the horizontal lying torso is foreshortened by camera yaw while
+     * the vertical extended arm at lockout stays parallel to the image plane — so when median torso scale
+     * is foreshortened below 85% of lockout arm scale (`p85`), lockout arm scale governs.
      */
     fun benchScalePxPerCm(
         benchFrames: List<PoseFrame>,
@@ -1314,27 +1426,70 @@ object Geometry {
         val farSide = nearSide.opposite()
         val nominalTorsoCm = 0.296 * profileHeightCm
         val nominalArmCm = 0.326 * profileHeightCm
-        val samples = benchFrames.mapNotNull { f ->
+
+        val lyingFrames = benchFrames.filter { f ->
+            if (f.numPosesDetected < 1) return@filter false
             val sh = effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
-                ?: return@mapNotNull null
+                ?: return@filter false
             val hip = effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
-                ?: return@mapNotNull null
+                ?: return@filter false
             val torsoPx = hypot(sh.x - hip.x, sh.y - hip.y)
-            val el = effectiveJoint2D(f, SideLandmarkIndices.elbow(nearSide), SideLandmarkIndices.elbow(farSide), thresholds)?.pointPx
-            val wr = effectiveJoint2D(f, SideLandmarkIndices.wrist(nearSide), SideLandmarkIndices.wrist(farSide), thresholds)?.pointPx
-            val armPx = if (el != null && wr != null) {
-                hypot(el.x - sh.x, el.y - sh.y) + hypot(wr.x - el.x, wr.y - el.y)
-            } else null
-            val torsoScale = if (torsoPx > 25.0) torsoPx / nominalTorsoCm else null
-            val armScale = if (armPx != null && armPx > 25.0) armPx / nominalArmCm else null
-            when {
-                torsoScale != null && armScale != null -> torsoScale * 0.65 + armScale * 0.35
-                torsoScale != null -> torsoScale
-                else -> armScale
+            torsoPx > 25.0 && abs(sh.y - hip.y) <= 0.85 * torsoPx
+        }
+        val activeFrames = if (lyingFrames.size >= 3) lyingFrames else benchFrames
+
+        val torsoScales = mutableListOf<Double>()
+        val nearArmScales = mutableListOf<Double>()
+        val fallbackArmScales = mutableListOf<Double>()
+        for (f in activeFrames) {
+            if (f.numPosesDetected < 1) continue
+            val sh = effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
+            val hip = effectiveJoint2D(f, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
+            if (sh != null && hip != null) {
+                val torsoPx = hypot(sh.x - hip.x, sh.y - hip.y)
+                if (torsoPx > 25.0) {
+                    torsoScales += torsoPx / nominalTorsoCm
+                }
             }
-        }.sorted()
-        if (samples.isEmpty()) return null
-        return samples[samples.size / 2]
+
+            val nearSh = f.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
+            val nearEl = f.imageLandmark(SideLandmarkIndices.elbow(nearSide))
+            val nearWr = f.imageLandmark(SideLandmarkIndices.wrist(nearSide))
+            if (nearSh.visibility >= thresholds.minLandmarkVisibility &&
+                nearEl.visibility >= thresholds.minLandmarkVisibility &&
+                nearWr.visibility >= thresholds.minLandmarkVisibility
+            ) {
+                val armPx = hypot((nearEl.x - nearSh.x) * f.frameWidthPx, (nearEl.y - nearSh.y) * f.frameHeightPx) +
+                    hypot((nearWr.x - nearEl.x) * f.frameWidthPx, (nearWr.y - nearEl.y) * f.frameHeightPx)
+                if (armPx > 25.0) {
+                    nearArmScales += armPx / nominalArmCm
+                }
+            } else if (sh != null) {
+                val el = effectiveJoint2D(f, SideLandmarkIndices.elbow(nearSide), SideLandmarkIndices.elbow(farSide), thresholds)?.pointPx
+                val wr = effectiveJoint2D(f, SideLandmarkIndices.wrist(nearSide), SideLandmarkIndices.wrist(farSide), thresholds)?.pointPx
+                if (el != null && wr != null) {
+                    val armPx = hypot(el.x - sh.x, el.y - sh.y) + hypot(wr.x - el.x, wr.y - el.y)
+                    if (armPx > 25.0) {
+                        fallbackArmScales += armPx / nominalArmCm
+                    }
+                }
+            }
+        }
+
+        val medTorso = torsoScales.sorted().takeIf { it.isNotEmpty() }?.let { it[it.size / 2] }
+        val armPool = (if (nearArmScales.size >= 3) nearArmScales else nearArmScales + fallbackArmScales).sorted()
+        val p85Arm = armPool.takeIf { it.isNotEmpty() }?.let {
+            val idx = ((it.size - 1) * 0.85).toInt().coerceIn(0, it.lastIndex)
+            it[idx]
+        }
+
+        return when {
+            medTorso != null && p85Arm != null -> {
+                if (medTorso < 0.85 * p85Arm) p85Arm else medTorso * 0.5 + p85Arm * 0.5
+            }
+            p85Arm != null -> p85Arm
+            else -> medTorso
+        }
     }
 
     /**
@@ -1350,7 +1505,7 @@ object Geometry {
     ): Double? {
         if (scalePxPerCm <= 0.1) return null
         val farSide = nearSide.opposite()
-        val bar = barProxy(frame, nearSide, thresholds)?.pointPx ?: return null
+        val bar = barProxy(frame, nearSide, thresholds, preferHigherWristOnDisagreement = true)?.pointPx ?: return null
         val sh = effectiveJoint2D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
             ?: return null
         val hip = effectiveJoint2D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx
@@ -1376,7 +1531,7 @@ object Geometry {
         val window = repFrames.filter { abs(it.timestampMs - touchTimestampMs) <= 220L }
         val seq = if (window.size >= 5) window else repFrames
         val heights = seq.mapNotNull { f ->
-            val bp = barProxy(f, nearSide, thresholds) ?: return@mapNotNull null
+            val bp = barProxy(f, nearSide, thresholds, preferHigherWristOnDisagreement = true) ?: return@mapNotNull null
             f.timestampMs to ((f.frameHeightPx - bp.pointPx.y) / scalePxPerCm)
         }
         if (heights.size < 5) return 0.0

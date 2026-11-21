@@ -247,6 +247,12 @@ data class ReviewOverlayThresholds(
      * is clearly straight-on (front/rear or head/foot end of a bench), even when feet/ankles are staggered.
      */
     val frmBenchStraightOnMinShoulderTorsoRatio: Double = 0.85,
+    /**
+     * FRM-2 / TRK-2: maximum horizontal shoulder-mid-to-hip-mid offset divided by torso length for a bench
+     * camera angle to count as straight-on (head/foot end). At a 35°–55° oblique angle the lying torso runs
+     * diagonally across the frame (> 0.60), whereas straight-on aligns shoulders vertically above hips (< 0.20).
+     */
+    val frmBenchStraightOnMaxTorsoXRatio: Double = 0.35,
     /** REP-AI-1: ignore AI-reported rep counts above this plausible single-set cap so a bad number never corrupts a set. */
     val gemAiRepCountMaxPlausibleReps: Double = 50.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
@@ -345,7 +351,38 @@ data class SegmentationRefinementThresholds(
      * POSE-13 / SEG-2 (CUE-7): maximum plausible vertical bench-press bar travel (cm). Higher median rep ROM
      * indicates straight-on/foreshortened knee-flip wrist corruption and converts the set to count-only.
      */
-    val segBenchMaxPlausibleRomCm: Double = 95.0
+    val segBenchMaxPlausibleRomCm: Double = 95.0,
+    /**
+     * POSE-13: floor on the reference body scale (fraction of frame height) used by PoseGlitchFilter so a
+     * foreshortened lying torso on 45° oblique bench press does not shrink the glitch threshold into normal jitter.
+     */
+    val segGlitchMinReferenceHeightRatio: Double = 0.20,
+    /**
+     * POSE-6: maximum vertical separation (fraction of frame height) between left and right wrists before
+     * barProxy rejects the occluded outlier wrist instead of averaging a rigid horizontal barbell with it.
+     */
+    val segBarProxyMaxWristYDiffRatio: Double = 0.04,
+    /**
+     * SEG-2: minimum downward bar travel (cm) from bench lockout required before a bench eccentric can
+     * transition into chest touch or concentric press, filtering unrack/setup jitter and micro-dips.
+     */
+    val segBenchMinDescentCm: Double = 12.0,
+    /**
+     * SEG-2 / POSE-13: continuous NO_POSE blackout duration (seconds) during an active bench press rep
+     * beyond which the interrupted attempt is aborted rather than spliced onto post-blackout movement.
+     */
+    val segBenchMaxRepDropoutSec: Double = 0.75,
+    /**
+     * Bench variation classifier: maximum upper-press/lockout 2D wrist-span to shoulder-span ratio in
+     * non-side views classified as CLOSE_GRIP_BENCH.
+     */
+    val bpCloseGripMaxWristToShoulderRatio: Double = 1.75,
+    /**
+     * Bench variation classifier (CUE-7): minimum 3D world vertical elevation of shoulders above hips (cm)
+     * required to classify a bench set as INCLINE_BENCH, preventing an arched flat bench from 45° oblique
+     * from false-triggering incline.
+     */
+    val bpInclineMinShoulderElevationCm: Double = 18.5
 )
 
 @Serializable
@@ -667,6 +704,7 @@ data class ThresholdConfig(
         "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
         "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
         "frmBenchStraightOnMinShoulderTorsoRatio" to frmBenchStraightOnMinShoulderTorsoRatio,
+        "frmBenchStraightOnMaxTorsoXRatio" to frmBenchStraightOnMaxTorsoXRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
@@ -695,6 +733,12 @@ data class ThresholdConfig(
         "segTrailingPullMaxSpeedFraction" to segTrailingPullMaxSpeedFraction,
         "segTrailingPullHoldSec" to segTrailingPullHoldSec,
         "segBenchMaxPlausibleRomCm" to segBenchMaxPlausibleRomCm,
+        "segGlitchMinReferenceHeightRatio" to segGlitchMinReferenceHeightRatio,
+        "segBarProxyMaxWristYDiffRatio" to segBarProxyMaxWristYDiffRatio,
+        "segBenchMinDescentCm" to segBenchMinDescentCm,
+        "segBenchMaxRepDropoutSec" to segBenchMaxRepDropoutSec,
+        "bpCloseGripMaxWristToShoulderRatio" to bpCloseGripMaxWristToShoulderRatio,
+        "bpInclineMinShoulderElevationCm" to bpInclineMinShoulderElevationCm,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -738,6 +782,7 @@ data class ThresholdConfig(
     val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
     val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
     val frmBenchStraightOnMinShoulderTorsoRatio: Double get() = reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio
+    val frmBenchStraightOnMaxTorsoXRatio: Double get() = reviewOverlay.frmBenchStraightOnMaxTorsoXRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
@@ -767,6 +812,12 @@ data class ThresholdConfig(
     val segTrailingPullMaxSpeedFraction: Double get() = segRefinement.segTrailingPullMaxSpeedFraction
     val segTrailingPullHoldSec: Double get() = segRefinement.segTrailingPullHoldSec
     val segBenchMaxPlausibleRomCm: Double get() = segRefinement.segBenchMaxPlausibleRomCm
+    val segGlitchMinReferenceHeightRatio: Double get() = segRefinement.segGlitchMinReferenceHeightRatio
+    val segBarProxyMaxWristYDiffRatio: Double get() = segRefinement.segBarProxyMaxWristYDiffRatio
+    val segBenchMinDescentCm: Double get() = segRefinement.segBenchMinDescentCm
+    val segBenchMaxRepDropoutSec: Double get() = segRefinement.segBenchMaxRepDropoutSec
+    val bpCloseGripMaxWristToShoulderRatio: Double get() = segRefinement.bpCloseGripMaxWristToShoulderRatio
+    val bpInclineMinShoulderElevationCm: Double get() = segRefinement.bpInclineMinShoulderElevationCm
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -927,6 +978,7 @@ data class ThresholdConfig(
                     frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
                     frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
                     frmBenchStraightOnMinShoulderTorsoRatio = map["frmBenchStraightOnMinShoulderTorsoRatio"] ?: d.reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio,
+                    frmBenchStraightOnMaxTorsoXRatio = map["frmBenchStraightOnMaxTorsoXRatio"] ?: d.reviewOverlay.frmBenchStraightOnMaxTorsoXRatio,
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
@@ -957,6 +1009,12 @@ data class ThresholdConfig(
                     segTrailingPullMaxSpeedFraction = map["segTrailingPullMaxSpeedFraction"] ?: d.segRefinement.segTrailingPullMaxSpeedFraction,
                     segTrailingPullHoldSec = map["segTrailingPullHoldSec"] ?: d.segRefinement.segTrailingPullHoldSec,
                     segBenchMaxPlausibleRomCm = map["segBenchMaxPlausibleRomCm"] ?: d.segRefinement.segBenchMaxPlausibleRomCm,
+                    segGlitchMinReferenceHeightRatio = map["segGlitchMinReferenceHeightRatio"] ?: d.segRefinement.segGlitchMinReferenceHeightRatio,
+                    segBarProxyMaxWristYDiffRatio = map["segBarProxyMaxWristYDiffRatio"] ?: d.segRefinement.segBarProxyMaxWristYDiffRatio,
+                    segBenchMinDescentCm = map["segBenchMinDescentCm"] ?: d.segRefinement.segBenchMinDescentCm,
+                    segBenchMaxRepDropoutSec = map["segBenchMaxRepDropoutSec"] ?: d.segRefinement.segBenchMaxRepDropoutSec,
+                    bpCloseGripMaxWristToShoulderRatio = map["bpCloseGripMaxWristToShoulderRatio"] ?: d.segRefinement.bpCloseGripMaxWristToShoulderRatio,
+                    bpInclineMinShoulderElevationCm = map["bpInclineMinShoulderElevationCm"] ?: d.segRefinement.bpInclineMinShoulderElevationCm,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

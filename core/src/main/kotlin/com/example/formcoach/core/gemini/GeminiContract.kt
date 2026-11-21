@@ -460,10 +460,10 @@ object GeminiContract {
             """
             BENCH PRESS (FLAT, PAUSED / COMPETITION, CLOSE-GRIP, AND INCLINE BENCH) BIOMECHANICS AND PHASE ANALYSIS:
             1. Visually Identify Bench Variation (`detected_variant`):
-               - Inspect the video and phase stills to set `detected_variant` to `"FLAT_BENCH"`, `"PAUSED_BENCH"`, `"CLOSE_GRIP_BENCH"`, or `"INCLINE_BENCH"`:
-                 * Flat Bench (`FLAT_BENCH`): horizontal bench pad with controlled touch-and-go chest contact.
+               - Inspect the video and phase stills directly to set `detected_variant` to `"FLAT_BENCH"`, `"PAUSED_BENCH"`, `"CLOSE_GRIP_BENCH"`, or `"INCLINE_BENCH"` — NEVER rubber-stamp a default `"FLAT_BENCH"` hint if the video clearly shows close grip, incline, or deliberate competition pauses:
+                 * Flat Bench (`FLAT_BENCH`): horizontal bench pad, wider grip outside shoulder width (hands typically near or on the 81 cm powerlifting rings, upper arms angled outward from the shoulders at lockout), controlled touch-and-go chest contact.
                  * Paused / Competition Bench (`PAUSED_BENCH`): deliberate motionless pause on the chest (`>= 250 ms`) before pressing on every rep; flag `BP-5` if a rep skips the pause or bounces.
-                 * Close-Grip Bench (`CLOSE_GRIP_BENCH`): narrower shoulder-width grip emphasizing triceps with elbows tucked closer to the ribcage.
+                 * Close-Grip Bench (`CLOSE_GRIP_BENCH`): horizontal bench pad with a distinctly narrow grip — hands placed at or inside shoulder width (well inside the 81 cm powerlifting rings, roughly one forearm-length apart), arms nearly vertical/parallel at lockout instead of angled outward, elbows tucked tight against the ribcage, touching the lower sternum/ribs to emphasize the triceps. Always classify this as `"CLOSE_GRIP_BENCH"`, NOT `"FLAT_BENCH"`.
                  * Incline Bench (`INCLINE_BENCH`): bench pad angled `18–45 deg` upward; bar naturally touches higher on the upper chest/clavicle and presses vertically over the shoulders (never false-flag `BP-1` or `BP-3` on normal incline trajectories!).
             2. Setup & Unrack (`BP-6`, `BP-9`):
                - Five-point contact (head, retracted scapulae, glutes planted on pad, both feet rooted for leg drive). Wrists stay stacked over the forearm bones (`<= 30 deg` extension, `BP-6`).

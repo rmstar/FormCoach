@@ -26,7 +26,9 @@ object PoseGlitchFilter {
         val shoulderX: Double,
         val shoulderY: Double,
         val hipX: Double,
-        val hipY: Double
+        val hipY: Double,
+        val shoulderSpanPx: Double,
+        val frameHeightPx: Double
     ) {
         val torsoLengthPx: Double get() = hypot(shoulderX - hipX, shoulderY - hipY)
     }
@@ -50,7 +52,16 @@ object PoseGlitchFilter {
         if (tracked.size <= neighborsEachSide) return emptySet()
         val typicalTorsoPx = median(tracked.map { samples[it]!!.torsoLengthPx })
         if (typicalTorsoPx <= 0.0) return emptySet()
-        val maxDeviationPx = thresholds.segGlitchMaxDeviationToTorso * typicalTorsoPx
+        // Floor reference body scale against a foreshortened lying torso on oblique bench press so
+        // normal landmark jitter is never misclassified as a skeleton teleport (POSE-13).
+        val typicalShoulderSpanPx = median(tracked.map { samples[it]!!.shoulderSpanPx })
+        val typicalFrameHeightPx = median(tracked.map { samples[it]!!.frameHeightPx })
+        val referenceScalePx = maxOf(
+            typicalTorsoPx,
+            typicalShoulderSpanPx,
+            typicalFrameHeightPx * thresholds.segGlitchMinReferenceHeightRatio
+        )
+        val maxDeviationPx = thresholds.segGlitchMaxDeviationToTorso * referenceScalePx
         val windowMs = (thresholds.segGlitchWindowSec * 1000.0).toLong()
 
         val glitches = mutableSetOf<Int>()
@@ -98,7 +109,12 @@ object PoseGlitchFilter {
             shoulderX = (leftShoulder.x + rightShoulder.x) * 0.5 * frame.frameWidthPx,
             shoulderY = (leftShoulder.y + rightShoulder.y) * 0.5 * frame.frameHeightPx,
             hipX = (leftHip.x + rightHip.x) * 0.5 * frame.frameWidthPx,
-            hipY = (leftHip.y + rightHip.y) * 0.5 * frame.frameHeightPx
+            hipY = (leftHip.y + rightHip.y) * 0.5 * frame.frameHeightPx,
+            shoulderSpanPx = hypot(
+                (leftShoulder.x - rightShoulder.x) * frame.frameWidthPx,
+                (leftShoulder.y - rightShoulder.y) * frame.frameHeightPx
+            ),
+            frameHeightPx = frame.frameHeightPx.toDouble()
         )
     }
 
