@@ -112,7 +112,7 @@ class LiftStateMachine(
     nearSide: BodySide = BodySide.LEFT,
     scalePxPerCm: Double = 3.5,
     val profileHeightCm: Double = 175.0,
-    calibratedRomCm: Double? = null,
+    private val calibratedRomCm: Double? = null,
     val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     val requireGreenFramingToArm: Boolean = false
 ) {
@@ -261,19 +261,67 @@ class LiftStateMachine(
                 dynamicBaselineRomCm = savedBaseline ?: dynamicBaselineRomCm
             }
         }
+        rejectLeadingBenchUnrack()
         rejectTrailingRackOut()
         finalizeTrailingPause(endFrame.timestampMs)
     }
 
     /**
-     * SEG-2 / SEG-4: after the last press the lifter walks the bar back into the rack. That short, quick
-     * up-and-down can look like one more press. When the final counted press is clearly shorter than the
-     * set's earlier reps AND its lowering is far quicker than theirs, it is the rack-out, not a rep, and is
-     * dropped. A genuine slow last rep keeps its full travel and a controlled lowering, so it is never removed.
+     * SEG-2 / SEG-4: on bench press (especially steep incline), lifting the barbell off the J-cups into
+     * position produces a short, quick dip-and-press before the actual full-ROM reps begin. When the first
+     * counted rep has clearly shorter travel AND shorter duration than the set's subsequent reps, drop that
+     * unrack and renumber the real reps 1..N.
+     */
+    private fun rejectLeadingBenchUnrack() {
+        if (liftType != LiftType.BENCH_PRESS) return
+        val firstIdx = completedReps.indexOfFirst { it.counted && !it.isFailedRep }
+        if (firstIdx < 0) return
+        val first = completedReps[firstIdx]
+        val rest = completedReps.drop(firstIdx + 1).filter { it.counted && !it.isFailedRep }
+        if (rest.size < thresholds.segRackOutMinPriorReps.roundToInt().coerceAtLeast(1)) return
+        val medianRom = median(rest.map { it.romCm })
+        val medianDurSec = median(rest.map {
+            (it.phaseTimestamps.repEndMs - it.phaseTimestamps.repStartMs) / 1000.0
+        })
+        if (medianRom <= 0.0 || medianDurSec <= 0.0) return
+        val firstDurSec = (first.phaseTimestamps.repEndMs - first.phaseTimestamps.repStartMs) / 1000.0
+        val shortTravel = first.romCm < medianRom * thresholds.segRackOutMaxRomFraction
+        val quickUnrack = firstDurSec < medianDurSec * thresholds.segRackOutMaxRomFraction
+        if (!(shortTravel && quickUnrack)) return
+        completedReps.removeAt(firstIdx)
+        var nextNum = 0
+        for (i in completedReps.indices) {
+            val r = completedReps[i]
+            if (r.counted && !r.isFailedRep) {
+                nextNum += 1
+                completedReps[i] = r.copy(repNumber = nextNum)
+            } else {
+                completedReps[i] = r.copy(repNumber = nextNum)
+            }
+        }
+    }
+
+    /**
+     * SEG-2 / SEG-4: after the last press the lifter walks or lowers the bar back into the rack/J-cups.
+     *  - On OVERHEAD_PRESS, a short, quick final press-and-lower is the rack-out and is dropped.
+     *  - On BENCH_PRESS, setting the barbell onto the J-cups after the final lockout can register as a
+     *    short, incomplete descent (`isFailedRep` with travel < `segRackOutMaxRomFraction` of median rep ROM);
+     *    drop that trailing J-cup re-rack while keeping genuine full-ROM failed attempts.
      */
     private fun rejectTrailingRackOut() {
-        if (liftType != LiftType.OVERHEAD_PRESS) return
         val last = completedReps.lastOrNull() ?: return
+        if (liftType == LiftType.BENCH_PRESS) {
+            if (!last.isFailedRep) return
+            val prior = completedReps.dropLast(1).filter { it.counted && !it.isFailedRep }
+            if (prior.size < thresholds.segRackOutMinPriorReps.roundToInt().coerceAtLeast(1)) return
+            val medianRom = median(prior.map { it.romCm })
+            if (medianRom > 0.0 && last.romCm < medianRom * thresholds.segRackOutMaxRomFraction) {
+                completedReps.removeAt(completedReps.lastIndex)
+                lastRepEndTimestampMs = completedReps.lastOrNull()?.phaseTimestamps?.repEndMs
+            }
+            return
+        }
+        if (liftType != LiftType.OVERHEAD_PRESS) return
         if (!last.counted || last.isFailedRep) return
         val prior = completedReps.dropLast(1).filter { it.counted && !it.isFailedRep }
         if (prior.size < thresholds.segRackOutMinPriorReps.roundToInt().coerceAtLeast(1)) return
@@ -1088,7 +1136,7 @@ class LiftStateMachine(
                     val touchAndGoTopReversal = reachedTopDuringConcentric &&
                         smoothedBarVelYCmPerS < -4.0 &&
                         (peakConcentricBarHeightCm - barHeightCm) >= 4.0
-                    val fullDescentForFail = descendedCm >= max(minBenchDescentCm, (dynamicBaselineRomCm ?: 0.0) * 0.55)
+                    val fullDescentForFail = descendedCm >= max(minBenchDescentCm, (dynamicBaselineRomCm ?: 0.0) * 0.72)
                     val failedMidAscent = fullDescentForFail &&
                         concentricRiseCm >= max(6.0, 0.25 * descendedCm) &&
                         !reachedTopDuringConcentric &&
@@ -1293,13 +1341,19 @@ class LiftStateMachine(
         val counted = isLockoutAchieved && meetsRomThreshold && squatFlexionValid
         val isFailed = !counted
 
-        if (counted && dynamicBaselineRomCm == null) {
+        if (counted && calibratedRomCm == null) {
             val romCap = if (liftType == LiftType.BENCH_PRESS) {
                 minOf(85.0, 0.36 * profileHeightCm)
             } else {
                 85.0
             }
-            dynamicBaselineRomCm = repRomCm.coerceAtMost(romCap)
+            if (liftType == LiftType.BENCH_PRESS) {
+                val countedRoms = (completedReps.filter { it.counted && !it.isFailedRep }.map { it.romCm } + repRomCm)
+                    .map { it.coerceAtMost(romCap) }
+                dynamicBaselineRomCm = median(countedRoms)
+            } else if (dynamicBaselineRomCm == null) {
+                dynamicBaselineRomCm = repRomCm.coerceAtMost(romCap)
+            }
         }
 
         val midTs = when (liftType) {

@@ -1515,8 +1515,12 @@ class FormCoachController(
             }
         }
 
-        // 2b. Repair any real live set whose trim bounds were inverted or counted 0 reps despite having landmarks
-        val remainingSets = dao.getAllSets()
+        // 2b. Repair any real live set whose trim bounds were inverted or counted 0 reps despite having landmarks.
+        // Prioritize count-only / 0-rep sets first so any video recovery runs immediately on launch before Doze.
+        val remainingSets = dao.getAllSets().sortedWith(
+            compareByDescending<SetEntity> { it.countOnlyReps > 0 }
+                .thenByDescending { it.createdAt }
+        )
         val repairPrefs = context.getSharedPreferences(HISTORY_REPAIR_PREFS, android.content.Context.MODE_PRIVATE)
         for (s in remainingSets) {
             val reps = dao.getRepsForSet(s.id)
@@ -1773,7 +1777,12 @@ class FormCoachController(
          * 3D incline elevation gate, unforeshortened bench lockout arm scale, mixed-bilateral angle fix,
          * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 8
+        /**
+         * v11: reset unpinned bench fallbackVariant to FLAT_BENCH on repair, ignore non-bench sitting/standing frames
+         * in 0-rep BenchVariantClassifier, fall back to complete far-side limb in Geometry.jointAngle when near wrist
+         * is occluded by a plate, and prioritize count-only sets during ±90° horizontal bench video recovery.
+         */
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 11
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

@@ -484,4 +484,110 @@ class BenchCameraAndSegmentationHardeningTest {
         assertEquals(brokenWithTail.first().timestampMs, localized.requestedTrimStartRawMs)
         assertEquals(brokenWithTail.last().timestampMs, localized.requestedTrimEndRawMs)
     }
+
+    @Test
+    fun `SEG-2 and POSE-12 steep incline 2D elbow cross-check, leading bench unrack rejection, and pose detector thresholds`() {
+        // 1. Steep incline 3D Z-foreshortening: when 3D world elbow bends to ~120 deg while 2D arm is 152 deg,
+        // Geometry.elbowAngle trusts the unforeshortened >=145 deg 2D extension so touch-and-go lockouts don't merge!
+        val lockoutFrame = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, variant = LiftVariant.INCLINE_BENCH, repCount = 1)
+        ).first()
+        val w3 = lockoutFrame.worldLandmarks.toMutableList()
+        val im = lockoutFrame.imageLandmarks.toMutableList()
+        // Bend 3D elbow in Z so 3D angle drops < 130 deg, and slightly flex 2D elbow to ~152 deg (< 158 deg)
+        w3[LandmarkIndex.LEFT_ELBOW.index] = w3[LandmarkIndex.LEFT_ELBOW.index].copy(z = w3[LandmarkIndex.LEFT_ELBOW.index].z + 0.18)
+        w3[LandmarkIndex.RIGHT_ELBOW.index] = w3[LandmarkIndex.RIGHT_ELBOW.index].copy(z = w3[LandmarkIndex.RIGHT_ELBOW.index].z + 0.18)
+        im[LandmarkIndex.LEFT_ELBOW.index] = im[LandmarkIndex.LEFT_ELBOW.index].copy(x = im[LandmarkIndex.LEFT_ELBOW.index].x + 0.025)
+        im[LandmarkIndex.RIGHT_ELBOW.index] = im[LandmarkIndex.RIGHT_ELBOW.index].copy(x = im[LandmarkIndex.RIGHT_ELBOW.index].x + 0.025)
+        val foreshortenedIncline = lockoutFrame.copy(imageLandmarks = im, worldLandmarks = w3)
+        val deg = Geometry.elbowAngle(foreshortenedIncline, BodySide.LEFT)?.degrees
+        assertNotNull(deg)
+        assertTrue("Expected >= 145 deg 2D cross-checked elbow on steep incline, got $deg", deg!! >= 145.0)
+
+        // 2. Leading J-cup unrack (short, shallow dip-and-press before 4 real full-ROM reps) is dropped & renumbered 1..4
+        val unrackRaw = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                repCount = 1,
+                setupHoldSec = 0.5,
+                eccentricSec = 0.35,
+                bottomDwellSec = 0.05,
+                concentricSec = 0.35,
+                lockoutHoldSec = 0.2,
+                leadOutSec = 0.1
+            )
+        ).map { f ->
+            // Shrink vertical wrist travel to ~45% so unrack ROM is ~20 cm (< 65% of 46 cm real reps)
+            val lms = f.imageLandmarks.toMutableList()
+            val shY = lms[LandmarkIndex.LEFT_SHOULDER.index].y
+            val topY = shY - 0.25
+            for (idx in listOf(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST)) {
+                val cur = lms[idx.index]
+                lms[idx.index] = cur.copy(y = topY + (cur.y - topY) * 0.45)
+            }
+            f.copy(imageLandmarks = lms)
+        }
+        val mainSetRaw = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                repCount = 4,
+                setupHoldSec = 0.4,
+                eccentricSec = 1.0,
+                concentricSec = 1.1
+            )
+        )
+        val tShift = unrackRaw.last().timestampMs + 33L
+        val combined = unrackRaw + mainSetRaw.mapIndexed { idx, f ->
+            f.copy(frameIndex = unrackRaw.size + idx, timestampMs = tShift + f.timestampMs)
+        }
+        val localized = SetLocalizer.localizeAndSegment(combined, LiftType.BENCH_PRESS, 175.0, overrideScalePxPerCm = 3.5)
+        val counted = localized.stateMachineSnapshot.completedReps.filter { it.counted && !it.isFailedRep }
+        assertEquals("Short shallow leading bench unrack must be dropped, leaving 4 real reps", 4, counted.size)
+        assertEquals(listOf(1, 2, 3, 4), counted.map { it.repNumber })
+
+        // 3. PoseLandmarker confidence gates are named constants surfaced in Settings under "Pose"
+        val descriptors = ThresholdConfig.DESCRIPTORS.associateBy { it.key }
+        assertEquals("Pose", descriptors["poseMinDetectionConfidence"]?.section)
+        assertEquals(0.50, descriptors["poseMinDetectionConfidence"]!!.defaultValue, 1e-9)
+        assertEquals(0.50, descriptors["poseMinPresenceConfidence"]!!.defaultValue, 1e-9)
+        assertEquals(0.50, descriptors["poseMinTrackingConfidence"]!!.defaultValue, 1e-9)
+        val overridden = ThresholdConfig.DEFAULTS
+            .withOverride("poseMinDetectionConfidence", 0.35)
+            .withOverride("poseMinPresenceConfidence", 0.35)
+            .withOverride("poseMinTrackingConfidence", 0.40)
+        assertEquals(0.35, overridden.poseMinDetectionConfidence, 1e-9)
+        assertEquals(0.35, overridden.poseMinPresenceConfidence, 1e-9)
+        assertEquals(0.40, overridden.poseMinTrackingConfidence, 1e-9)
+
+        // 4. When near wrist is occluded behind a bumper plate, Geometry.elbowAngle falls back to complete far arm
+        val nearWristOccludedLms = lockoutFrame.imageLandmarks.toMutableList()
+        val nearWristOccludedW3 = lockoutFrame.worldLandmarks.toMutableList()
+        nearWristOccludedLms[LandmarkIndex.RIGHT_WRIST.index] = nearWristOccludedLms[LandmarkIndex.RIGHT_WRIST.index].copy(visibility = 0.12)
+        nearWristOccludedW3[LandmarkIndex.RIGHT_WRIST.index] = nearWristOccludedW3[LandmarkIndex.RIGHT_WRIST.index].copy(visibility = 0.12)
+        val occludedNearFrame = lockoutFrame.copy(imageLandmarks = nearWristOccludedLms, worldLandmarks = nearWristOccludedW3)
+        val farArmElbow = Geometry.elbowAngle(occludedNearFrame, BodySide.RIGHT)?.degrees
+        assertNotNull("Expected complete far-arm elbow angle fallback when near wrist is occluded", farArmElbow)
+        assertTrue(farArmElbow!! >= 145.0)
+
+        // 5. Sitting-down / sitting-up frames with wrists below shoulders on a 0-rep flat bench must NOT trigger INCLINE_BENCH
+        val sittingWalkFrames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, variant = LiftVariant.INCLINE_BENCH, repCount = 1)
+        ).take(20).map { f ->
+            val lms = f.imageLandmarks.toMutableList()
+            val shY = lms[LandmarkIndex.LEFT_SHOULDER.index].y
+            // Hands resting on lap / bench pad below shoulders (sitting up, not pressing)
+            lms[LandmarkIndex.LEFT_WRIST.index] = lms[LandmarkIndex.LEFT_WRIST.index].copy(y = shY + 0.15)
+            lms[LandmarkIndex.RIGHT_WRIST.index] = lms[LandmarkIndex.RIGHT_WRIST.index].copy(y = shY + 0.15)
+            f.copy(imageLandmarks = lms)
+        }
+        val sitCls = BenchVariantClassifier.classify(
+            frames = sittingWalkFrames,
+            completedReps = emptyList(),
+            nearSide = BodySide.LEFT,
+            fallbackVariant = LiftVariant.FLAT_BENCH
+        )
+        assertEquals("0-rep sitting frames with hands below shoulders must not trigger INCLINE_BENCH", LiftVariant.FLAT_BENCH, sitCls.detectedVariant)
+    }
 }

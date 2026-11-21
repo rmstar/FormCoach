@@ -382,7 +382,16 @@ data class SegmentationRefinementThresholds(
      * required to classify a bench set as INCLINE_BENCH, preventing an arched flat bench from 45° oblique
      * from false-triggering incline.
      */
-    val bpInclineMinShoulderElevationCm: Double = 18.5
+    val bpInclineMinShoulderElevationCm: Double = 18.5,
+    /**
+     * POSE-1 / POSE-12: MediaPipe PoseLandmarker person-detection confidence gate (kept at 0.50 default to
+     * prevent background gym racks/plate trees from registering phantom poses; configurable in Settings).
+     */
+    val poseMinDetectionConfidence: Double = 0.50,
+    /** POSE-1 / POSE-12: MediaPipe PoseLandmarker pose-presence confidence gate. */
+    val poseMinPresenceConfidence: Double = 0.50,
+    /** POSE-1 / POSE-12: MediaPipe PoseLandmarker ROI tracking confidence gate. */
+    val poseMinTrackingConfidence: Double = 0.50
 )
 
 @Serializable
@@ -739,6 +748,9 @@ data class ThresholdConfig(
         "segBenchMaxRepDropoutSec" to segBenchMaxRepDropoutSec,
         "bpCloseGripMaxWristToShoulderRatio" to bpCloseGripMaxWristToShoulderRatio,
         "bpInclineMinShoulderElevationCm" to bpInclineMinShoulderElevationCm,
+        "poseMinDetectionConfidence" to poseMinDetectionConfidence,
+        "poseMinPresenceConfidence" to poseMinPresenceConfidence,
+        "poseMinTrackingConfidence" to poseMinTrackingConfidence,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -818,6 +830,9 @@ data class ThresholdConfig(
     val segBenchMaxRepDropoutSec: Double get() = segRefinement.segBenchMaxRepDropoutSec
     val bpCloseGripMaxWristToShoulderRatio: Double get() = segRefinement.bpCloseGripMaxWristToShoulderRatio
     val bpInclineMinShoulderElevationCm: Double get() = segRefinement.bpInclineMinShoulderElevationCm
+    val poseMinDetectionConfidence: Double get() = segRefinement.poseMinDetectionConfidence
+    val poseMinPresenceConfidence: Double get() = segRefinement.poseMinPresenceConfidence
+    val poseMinTrackingConfidence: Double get() = segRefinement.poseMinTrackingConfidence
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -1015,6 +1030,9 @@ data class ThresholdConfig(
                     segBenchMaxRepDropoutSec = map["segBenchMaxRepDropoutSec"] ?: d.segRefinement.segBenchMaxRepDropoutSec,
                     bpCloseGripMaxWristToShoulderRatio = map["bpCloseGripMaxWristToShoulderRatio"] ?: d.segRefinement.bpCloseGripMaxWristToShoulderRatio,
                     bpInclineMinShoulderElevationCm = map["bpInclineMinShoulderElevationCm"] ?: d.segRefinement.bpInclineMinShoulderElevationCm,
+                    poseMinDetectionConfidence = map["poseMinDetectionConfidence"] ?: d.segRefinement.poseMinDetectionConfidence,
+                    poseMinPresenceConfidence = map["poseMinPresenceConfidence"] ?: d.segRefinement.poseMinPresenceConfidence,
+                    poseMinTrackingConfidence = map["poseMinTrackingConfidence"] ?: d.segRefinement.poseMinTrackingConfidence,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,
@@ -1051,7 +1069,7 @@ data class ThresholdConfig(
             DEFAULTS.toMap().map { (key, defaultVal) ->
                 val section = when {
                     key.startsWith("frm") -> "Framing"
-                    key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
+                    key.startsWith("pose") || key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
                     key.startsWith("lead") || key.startsWith("snippet") -> "Recording"
                     key.startsWith("auto") || key.startsWith("manual") || key.startsWith("min") || key.startsWith("hardCap") || key.startsWith("pause") || key.startsWith("seg") -> "Segmentation"
                     key.startsWith("dl") -> "Deadlift"

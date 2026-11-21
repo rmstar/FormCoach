@@ -229,21 +229,21 @@ class RepCountReconcilerTest {
     }
 
     @Test
-    fun `reconciler converts to count-only when AI sees fewer reps without pinpointing false indices`() {
-        val reps = (1..6).map { fakeRep(it) }
+    fun `reconciler preserves measured reps speeds and bar path when AI under-counts without false indices`() {
+        val reps = (1..10).map { fakeRep(it) }
         val result = RepCountReconciler.reconcile(
             segmentedReps = reps,
             existingCountOnlyReps = 0,
             feedback = AiRepCountFeedback(
-                observedRepCount = 5,
+                observedRepCount = 8,
                 falseRepIndices = emptyList(),
                 repCountNote = null
             )
         )
-        assertEquals(RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY, result.outcome)
-        assertTrue(result.keptMeasuredReps.isEmpty())
-        assertEquals(5, result.countOnlyReps)
-        assertNotNull(result.note)
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, result.outcome)
+        assertEquals(10, result.keptMeasuredReps.size)
+        assertEquals(0, result.countOnlyReps)
+        assertEquals(10, result.finalRepCount)
     }
 
     @Test

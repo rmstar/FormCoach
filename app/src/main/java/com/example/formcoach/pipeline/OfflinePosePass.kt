@@ -1,7 +1,10 @@
 package com.example.formcoach.pipeline
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
+import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.example.formcoach.core.config.CameraFacing
 import com.example.formcoach.core.config.CueTimingMode
 import com.example.formcoach.core.config.LiftType
@@ -37,6 +40,9 @@ import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.Landmark2D
+import com.example.formcoach.core.pose.Landmark3D
+import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
@@ -174,23 +180,48 @@ class OfflinePosePass(
         onStreamingSummary: (String) -> Unit = {}
     ): ProcessedSetBundle = withContext(Dispatchers.IO) {
         val hasDenseLiveFrames = (request.preRecordedFrames?.count { it.numPosesDetected > 0 } ?: 0) >= 25
-        val rawFrames = if (!hasDenseLiveFrames && request.preferOfflineVideoPosePass && request.rawVideoFile.exists() && request.rawVideoFile.length() > 32_768L) {
-            val offlineFrames = decodeVideoFramesOffline(request.rawVideoFile)
+        var rawFrames = if (!hasDenseLiveFrames && request.preferOfflineVideoPosePass && request.rawVideoFile.exists() && request.rawVideoFile.length() > 32_768L) {
+            val offlineFrames = decodeVideoFramesOffline(request.rawVideoFile, thresholds = request.thresholds)
             if (offlineFrames.isNotEmpty()) offlineFrames else request.preRecordedFrames.orEmpty()
         } else if (!request.preRecordedFrames.isNullOrEmpty()) {
             request.preRecordedFrames
         } else {
-            decodeVideoFramesOffline(request.rawVideoFile)
+            decodeVideoFramesOffline(request.rawVideoFile, thresholds = request.thresholds)
         }
 
         // 1. Localize the set & segment reps in raw recording time t_rec (REC-2, REC-4, SEG-1..7)
-        val localized = SetLocalizer.localizeAndSegment(
+        var localized = SetLocalizer.localizeAndSegment(
             rawFrames = rawFrames,
             liftType = request.liftType,
             profileHeightCm = request.lifterHeightCm,
             overrideScalePxPerCm = request.overrideScalePxPerCm,
             thresholds = request.thresholds
         )
+
+        // POSE-12 / SEG-2: On horizontal bench press in portrait video, BlazePose's upright person detector can
+        // fail to re-acquire the sideways lying lifter once a 45/55 lb plate briefly covers the head at chest touch.
+        // Re-decode with ±90° upright orientation normalization (and un-rotate landmarks back to raw video space).
+        val initialPoseFrac = if (rawFrames.isNotEmpty()) {
+            rawFrames.count { it.numPosesDetected > 0 }.toDouble() / rawFrames.size
+        } else 1.0
+        if (request.liftType == LiftType.BENCH_PRESS &&
+            localized.stateMachineSnapshot.repCount == 0 &&
+            initialPoseFrac < 0.75 &&
+            request.rawVideoFile.exists() &&
+            request.rawVideoFile.length() > 32_768L
+        ) {
+            recoverHorizontalBenchVideoOffline(
+                videoFile = request.rawVideoFile,
+                existingFrames = rawFrames,
+                clipStartOffsetMs = 0L,
+                profileHeightCm = request.lifterHeightCm,
+                overrideScalePxPerCm = request.overrideScalePxPerCm,
+                thresholds = request.thresholds
+            )?.let { (recoveredFrames, recoveredLoc) ->
+                rawFrames = recoveredFrames
+                localized = recoveredLoc
+            }
+        }
 
         val rawDurationMs = max(
             rawFrames.lastOrNull()?.timestampMs ?: 0L,
@@ -910,7 +941,7 @@ class OfflinePosePass(
                 frames = localized.smoothedFrames,
                 completedReps = segmentedReps,
                 nearSide = localized.nearSide,
-                fallbackVariant = variant,
+                fallbackVariant = if (setEntity.variantUserSelected) variant else LiftVariant.FLAT_BENCH,
                 thresholds = thresholds
             )
         } else null
@@ -1414,16 +1445,16 @@ class OfflinePosePass(
             existingVideoFile != null && existingVideoFile.exists() && existingVideoFile.length() > 32_768L &&
             setEntity.trimmedStartMs <= 150L
         ) {
-            decodeVideoFramesOffline(existingVideoFile)
+            decodeVideoFramesOffline(existingVideoFile, thresholds = thresholds)
                 .takeIf { it.count { f -> f.numPosesDetected > 0 } >= MIN_FRAMES_FOR_RAW_RECOVERY }
                 ?.map { f -> f.copy(timestampMs = f.timestampMs + setEntity.trimmedStartMs.coerceAtLeast(0L)) }
         } else {
             null
         }
-        val rawStreamFrames = recoveredVideoFrames ?: stream.frames.map { it.rawFrame }
+        var rawStreamFrames = recoveredVideoFrames ?: stream.frames.map { it.rawFrame }
         val maxStreamTs = rawStreamFrames.lastOrNull()?.timestampMs ?: 0L
         val alreadyClippedStartMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
-        val framesMatchingStoredVideo = if (
+        var framesMatchingStoredVideo = if (
             actualStoredVideoDurationMs != null &&
             actualStoredVideoDurationMs > 1_000L &&
             maxStreamTs > alreadyClippedStartMs + actualStoredVideoDurationMs + 1_000L
@@ -1437,12 +1468,38 @@ class OfflinePosePass(
             rawStreamFrames
         }
 
-        val localized = SetLocalizer.localizeAndSegment(
+        var localized = SetLocalizer.localizeAndSegment(
             rawFrames = framesMatchingStoredVideo,
             liftType = liftType,
             profileHeightCm = heightCm,
             thresholds = thresholds
         )
+
+        // Upright ±90° orientation-normalized recovery for horizontal bench sets where LIVE_STREAM lost its ROI
+        val storedPoseFrac = if (framesMatchingStoredVideo.isNotEmpty()) {
+            framesMatchingStoredVideo.count { it.numPosesDetected > 0 }.toDouble() / framesMatchingStoredVideo.size
+        } else 1.0
+        if (liftType == LiftType.BENCH_PRESS &&
+            localized.stateMachineSnapshot.repCount == 0 &&
+            storedPoseFrac < 0.75 &&
+            existingVideoFile != null && existingVideoFile.exists() && existingVideoFile.length() > 32_768L &&
+            alreadyClippedStartMs <= 500L
+        ) {
+            recoverHorizontalBenchVideoOffline(
+                videoFile = existingVideoFile,
+                existingFrames = framesMatchingStoredVideo,
+                clipStartOffsetMs = alreadyClippedStartMs,
+                profileHeightCm = heightCm,
+                overrideScalePxPerCm = null,
+                thresholds = thresholds
+            )?.let { (recoveredFrames, recoveredLoc) ->
+                if (recoveredFrames.size >= MIN_FRAMES_FOR_RAW_RECOVERY) {
+                    rawStreamFrames = recoveredFrames
+                    framesMatchingStoredVideo = recoveredFrames
+                    localized = recoveredLoc
+                }
+            }
+        }
         val segmentedReps = localized.stateMachineSnapshot.completedReps
         val safeTrimStart = if (actualStoredVideoDurationMs != null && actualStoredVideoDurationMs > 1_000L) {
             alreadyClippedStartMs
@@ -1508,7 +1565,7 @@ class OfflinePosePass(
                 frames = localized.smoothedFrames,
                 completedReps = segmentedReps,
                 nearSide = localized.nearSide,
-                fallbackVariant = variant,
+                fallbackVariant = if (userPickedVariant) variant else LiftVariant.FLAT_BENCH,
                 thresholds = thresholds
             )
         } else null
@@ -1719,7 +1776,11 @@ class OfflinePosePass(
             } else {
                 null
             }
-            val kinematicRep = kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
+            val kinematicRep = if (repSeg.counted && !repSeg.isFailedRep) {
+                kinematicPayload.reps.firstOrNull { it.repIndex == repSeg.repNumber }
+            } else {
+                null
+            }
             val repId = dao.insertRep(
                 RepEntity(
                     setId = setId,
@@ -1761,7 +1822,7 @@ class OfflinePosePass(
                         ListSerializer(String.serializer()),
                         repEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
                     ),
-                    isReference = (repSeg.repNumber == ruleEval.bestRepNumber)
+                    isReference = (repSeg.counted && !repSeg.isFailedRep && repSeg.repNumber == ruleEval.bestRepNumber)
                 )
             )
             if (repEval != null && repEval.faults.isNotEmpty()) {
@@ -1787,15 +1848,92 @@ class OfflinePosePass(
         }
     }
 
+    /**
+     * POSE-12 / SEG-2: BlazePose's SSD person detector is trained for upright subjects and can drop a
+     * horizontal bench-pressing lifter when a bumper plate briefly covers the head in portrait video.
+     * Rotating the frame ±90° places the lying torso upright (shoulder above hip) for MediaPipe and then
+     * un-rotates all 2D & 3D landmarks back into original video coordinates.
+     */
+    private fun recoverHorizontalBenchVideoOffline(
+        videoFile: File,
+        existingFrames: List<PoseFrame>,
+        clipStartOffsetMs: Long,
+        profileHeightCm: Double,
+        overrideScalePxPerCm: Double?,
+        thresholds: ThresholdConfig
+    ): Pair<List<PoseFrame>, LocalizedSetResult>? {
+        val horizontalDxSamples = existingFrames.mapNotNull { f ->
+            if (f.numPosesDetected < 1) return@mapNotNull null
+            val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lh = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rh = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            val sh = if (rs.visibility >= ls.visibility) rs else ls
+            val hp = if (rh.visibility >= lh.visibility) rh else lh
+            if (sh.visibility < 0.45 || hp.visibility < 0.45) return@mapNotNull null
+            val dx = sh.x - hp.x
+            val dy = sh.y - hp.y
+            if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) dx else null
+        }.sorted()
+
+        val candidateRotations = if (horizontalDxSamples.isNotEmpty()) {
+            val medDx = horizontalDxSamples[horizontalDxSamples.size / 2]
+            if (medDx < 0.0) listOf(90) else listOf(-90)
+        } else {
+            listOf(90, -90)
+        }
+
+        val modesToTry = listOf(RunningMode.VIDEO to 640, RunningMode.IMAGE to 720)
+        for ((mode, maxEdge) in modesToTry) {
+            for (rotDeg in candidateRotations) {
+                val decoded = decodeVideoFramesOffline(
+                    videoFile = videoFile,
+                    runningMode = mode,
+                    maxEdgePx = maxEdge,
+                    thresholds = thresholds,
+                    preRotateDegrees = rotDeg
+                ).map { f -> f.copy(timestampMs = f.timestampMs + clipStartOffsetMs) }
+                if (decoded.isEmpty()) continue
+                val loc = SetLocalizer.localizeAndSegment(
+                    rawFrames = decoded,
+                    liftType = LiftType.BENCH_PRESS,
+                    profileHeightCm = profileHeightCm,
+                    overrideScalePxPerCm = overrideScalePxPerCm,
+                    thresholds = thresholds
+                )
+                val poseCnt = decoded.count { it.numPosesDetected > 0 }
+                android.util.Log.i(
+                    "OfflinePosePass",
+                    "recoverHorizontalBench(${videoFile.name}, mode=$mode, rot=$rotDeg): poses=$poseCnt/${decoded.size}, reps=${loc.stateMachineSnapshot.repCount}, failed=${loc.stateMachineSnapshot.failedRepCount}, co=${loc.countOnlyReps?.repCount}"
+                )
+                if (loc.stateMachineSnapshot.repCount > 0) {
+                    return decoded to loc
+                }
+            }
+        }
+        return null
+    }
+
     private fun decodeVideoFramesOffline(
-        videoFile: File
+        videoFile: File,
+        runningMode: RunningMode = RunningMode.VIDEO,
+        maxEdgePx: Int = 640,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        preRotateDegrees: Int = 0
     ): List<PoseFrame> {
         if (!videoFile.exists() || videoFile.length() < 1024L) {
             return emptyList()
         }
         val retriever = MediaMetadataRetriever()
-        val ownedDetector = if (poseDetector == null) MediaPipePoseDetector(context) else null
-        val activeDetector = poseDetector ?: ownedDetector
+        val ownedDetector = if (poseDetector == null || runningMode != poseDetector.runningMode || preRotateDegrees != 0) {
+            MediaPipePoseDetector(context = context, runningMode = runningMode, thresholds = thresholds)
+        } else {
+            null
+        }
+        val activeDetector = ownedDetector ?: poseDetector
+        val rotMatrix = if (preRotateDegrees != 0) {
+            Matrix().apply { postRotate(preRotateDegrees.toFloat()) }
+        } else null
         val frames = mutableListOf<PoseFrame>()
         try {
             retriever.setDataSource(videoFile.absolutePath)
@@ -1807,7 +1945,7 @@ class OfflinePosePass(
             val dispW = if (rot == 90 || rot == 270) metaH else metaW
             val dispH = if (rot == 90 || rot == 270) metaW else metaH
             val maxEdge = max(dispW, dispH).coerceAtLeast(1)
-            val scale = (640.0 / maxEdge).coerceAtMost(1.0)
+            val scale = (maxEdgePx.toDouble() / maxEdge).coerceAtMost(1.0)
             val scaledW = (dispW * scale).toInt().coerceAtLeast(160)
             val scaledH = (dispH * scale).toInt().coerceAtLeast(160)
             val stepMs = 66L // ~15 fps offline video decode for fast recovery while preserving rep kinematics
@@ -1821,11 +1959,27 @@ class OfflinePosePass(
                     scaledH
                 ) ?: retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 if (bmp != null && activeDetector != null) {
-                    val pf = activeDetector.detectForVideoFrame(bmp, idx, tMs)
-                    if (pf != null) {
-                        frames.add(pf)
+                    val origW = bmp.width
+                    val origH = bmp.height
+                    val detBmp = if (rotMatrix != null) {
+                        Bitmap.createBitmap(bmp, 0, 0, origW, origH, rotMatrix, true)
+                    } else {
+                        bmp
+                    }
+                    val rawPf = activeDetector.detectForVideoFrame(detBmp, idx, tMs)
+                    if (detBmp !== bmp) {
+                        detBmp.recycle()
                     }
                     bmp.recycle()
+                    if (rawPf != null) {
+                        frames.add(
+                            if (preRotateDegrees != 0) {
+                                unrotatePoseFrame(rawPf, origW, origH, preRotateDegrees)
+                            } else {
+                                rawPf
+                            }
+                        )
+                    }
                 }
                 idx += 1
                 tMs += stepMs
@@ -1837,5 +1991,39 @@ class OfflinePosePass(
             runCatching { retriever.release() }
         }
         return frames
+    }
+
+    private fun unrotatePoseFrame(
+        pf: PoseFrame,
+        origWidthPx: Int,
+        origHeightPx: Int,
+        preRotateDegrees: Int
+    ): PoseFrame {
+        if (pf.numPosesDetected == 0) {
+            return pf.copy(frameWidthPx = origWidthPx, frameHeightPx = origHeightPx)
+        }
+        return when (preRotateDegrees) {
+            90 -> pf.copy(
+                frameWidthPx = origWidthPx,
+                frameHeightPx = origHeightPx,
+                imageLandmarks = pf.imageLandmarks.map { lm ->
+                    Landmark2D(x = lm.y, y = 1.0 - lm.x, visibility = lm.visibility)
+                },
+                worldLandmarks = pf.worldLandmarks.map { w ->
+                    Landmark3D(x = w.y, y = -w.x, z = w.z, visibility = w.visibility)
+                }
+            )
+            -90, 270 -> pf.copy(
+                frameWidthPx = origWidthPx,
+                frameHeightPx = origHeightPx,
+                imageLandmarks = pf.imageLandmarks.map { lm ->
+                    Landmark2D(x = 1.0 - lm.y, y = lm.x, visibility = lm.visibility)
+                },
+                worldLandmarks = pf.worldLandmarks.map { w ->
+                    Landmark3D(x = -w.y, y = w.x, z = w.z, visibility = w.visibility)
+                }
+            )
+            else -> pf
+        }
     }
 }

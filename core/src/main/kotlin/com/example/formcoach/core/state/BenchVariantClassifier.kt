@@ -54,7 +54,29 @@ object BenchVariantClassifier {
         val viewAngle = SquatVariantClassifier.dominantViewAngle(validFrames, thresholds)
         val countedReps = completedReps.filter { it.counted && !it.isFailedRep }
 
-        val sampleFrames = countedReps.flatMap { it.frames }.ifEmpty { validFrames }
+        // When 0 measured reps were segmented, restrict fallback frames to actual bench-pressing posture
+        // (at least one visible wrist above the visible shoulders) so standing walk-in / sitting-up frames
+        // at the start/end of a clip never falsely trigger INCLINE_BENCH.
+        val benchPostureFrames = validFrames.filter { f ->
+            val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
+            val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
+            val shY = when {
+                ls.visibility >= thresholds.minLandmarkVisibility && rs.visibility >= thresholds.minLandmarkVisibility -> (ls.y + rs.y) * 0.5
+                ls.visibility >= thresholds.minLandmarkVisibility -> ls.y
+                rs.visibility >= thresholds.minLandmarkVisibility -> rs.y
+                else -> return@filter false
+            }
+            val wrY = when {
+                lw.visibility >= thresholds.minLandmarkVisibility && rw.visibility >= thresholds.minLandmarkVisibility -> minOf(lw.y, rw.y)
+                lw.visibility >= thresholds.minLandmarkVisibility -> lw.y
+                rw.visibility >= thresholds.minLandmarkVisibility -> rw.y
+                else -> return@filter false
+            }
+            wrY < shY - 0.03
+        }
+        val sampleFrames = countedReps.flatMap { it.frames }.ifEmpty { benchPostureFrames }
         val farSide = nearSide.opposite()
         val inclineBackAngles = sampleFrames.mapNotNull { f ->
             val sh = Geometry.effectiveJoint2D(f, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)?.pointPx
@@ -122,7 +144,39 @@ object BenchVariantClassifier {
                 wrSpanPx / shSpanPx
             }
         } else {
-            emptyList()
+            // In near-side oblique views (~15-25 deg off pure side), 2D shoulder span foreshortens below 5%
+            // of frame width while both wrists remain visually distinct (>3% span) and 3D world landmarks
+            // preserve metric biacromial (>=24 cm) vs grip width.
+            sampleFrames.mapNotNull { f ->
+                val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+                val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+                val lw = f.imageLandmark(LandmarkIndex.LEFT_WRIST)
+                val rw = f.imageLandmark(LandmarkIndex.RIGHT_WRIST)
+                if (minOf(ls.visibility, rs.visibility, lw.visibility, rw.visibility) < thresholds.minLandmarkVisibility) {
+                    return@mapNotNull null
+                }
+                val shMidY = (ls.y + rs.y) * 0.5
+                val wrMidY = (lw.y + rw.y) * 0.5
+                if (shMidY - wrMidY < 0.05) return@mapNotNull null
+                val wrSpanNorm = hypot(lw.x - rw.x, lw.y - rw.y)
+                if (wrSpanNorm < 0.03) return@mapNotNull null
+                val ls3 = f.worldLandmark(LandmarkIndex.LEFT_SHOULDER)
+                val rs3 = f.worldLandmark(LandmarkIndex.RIGHT_SHOULDER)
+                val lw3 = f.worldLandmark(LandmarkIndex.LEFT_WRIST)
+                val rw3 = f.worldLandmark(LandmarkIndex.RIGHT_WRIST)
+                val sh3 = kotlin.math.sqrt(
+                    (ls3.x - rs3.x) * (ls3.x - rs3.x) +
+                        (ls3.y - rs3.y) * (ls3.y - rs3.y) +
+                        (ls3.z - rs3.z) * (ls3.z - rs3.z)
+                )
+                if (sh3 < 0.24) return@mapNotNull null
+                val wr3 = kotlin.math.sqrt(
+                    (lw3.x - rw3.x) * (lw3.x - rw3.x) +
+                        (lw3.y - rw3.y) * (lw3.y - rw3.y) +
+                        (lw3.z - rw3.z) * (lw3.z - rw3.z)
+                )
+                wr3 / sh3
+            }
         }
         val medGripRatio = if (closeGripRatios.size >= 5) medianOrNull(closeGripRatios) else null
         val isCloseGrip = medGripRatio != null && medGripRatio <= thresholds.bpCloseGripMaxWristToShoulderRatio

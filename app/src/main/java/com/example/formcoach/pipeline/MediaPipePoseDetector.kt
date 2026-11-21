@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.graphics.Matrix
 import androidx.camera.core.ImageProxy
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.pose.Landmark2D
 import com.example.formcoach.core.pose.Landmark3D
 import com.example.formcoach.core.pose.LandmarkIndex
@@ -28,6 +29,7 @@ class MediaPipePoseDetector(
     private val context: Context,
     modelAssetName: String = DEFAULT_MODEL_ASSET,
     val runningMode: RunningMode = RunningMode.VIDEO,
+    private val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     private var liveResultCallback: ((PoseFrame) -> Unit)? = null
 ) {
     private val lock = Any()
@@ -91,9 +93,9 @@ class MediaPipePoseDetector(
                     .setBaseOptions(baseOptions)
                     .setRunningMode(runningMode)
                     .setNumPoses(2)
-                    .setMinPoseDetectionConfidence(0.5f)
-                    .setMinPosePresenceConfidence(0.5f)
-                    .setMinTrackingConfidence(0.5f)
+                    .setMinPoseDetectionConfidence(thresholds.poseMinDetectionConfidence.toFloat().coerceIn(0.05f, 0.95f))
+                    .setMinPosePresenceConfidence(thresholds.poseMinPresenceConfidence.toFloat().coerceIn(0.05f, 0.95f))
+                    .setMinTrackingConfidence(thresholds.poseMinTrackingConfidence.toFloat().coerceIn(0.05f, 0.95f))
 
                 if (runningMode == RunningMode.LIVE_STREAM) {
                     optionsBuilder.setResultListener { result, inputImage ->
@@ -217,7 +219,11 @@ class MediaPipePoseDetector(
             val monotonicTs = maxOf(timestampMs.coerceAtLeast(0L), lastSubmittedAsyncTimestampMs + 1L)
             lastSubmittedAsyncTimestampMs = monotonicTs
             val mpImage = BitmapImageBuilder(bitmap).build()
-            val result = activeDetector.detectForVideo(mpImage, monotonicTs)
+            val result = if (runningMode == RunningMode.IMAGE) {
+                activeDetector.detect(mpImage)
+            } else {
+                activeDetector.detectForVideo(mpImage, monotonicTs)
+            }
             convertResultToPoseFrame(
                 result = result,
                 frameIndex = frameIndex,

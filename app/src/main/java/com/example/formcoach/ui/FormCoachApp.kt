@@ -1907,7 +1907,8 @@ fun FramingAndActiveSetScreen(
         if (useLiveCameraSource && hasCameraPermission) {
             detector = MediaPipePoseDetector(
                 context = context,
-                runningMode = RunningMode.LIVE_STREAM
+                runningMode = RunningMode.LIVE_STREAM,
+                thresholds = thresholds
             )
             val source = CameraXFrameSource(
                 context = context,

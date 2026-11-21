@@ -159,22 +159,30 @@ object Geometry {
         val nearA = frame.worldLandmark(indexA)
         val nearB = frame.worldLandmark(indexB)
         val nearC = frame.worldLandmark(indexC)
-        if (minOf(nearA.visibility, nearB.visibility, nearC.visibility) < thresholds.minLandmarkVisibility) {
-            return null
-        }
         val farA = frame.worldLandmark(farIndexA)
         val farB = frame.worldLandmark(farIndexB)
         val farC = frame.worldLandmark(farIndexC)
-        val blendFar = minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.farSideBlendVisibility
-        val a3 = if (blendFar) {
-            Landmark3D((nearA.x + farA.x) * 0.5, (nearA.y + farA.y) * 0.5, (nearA.z + farA.z) * 0.5, (nearA.visibility + farA.visibility) * 0.5)
-        } else nearA
-        val b3 = if (blendFar) {
-            Landmark3D((nearB.x + farB.x) * 0.5, (nearB.y + farB.y) * 0.5, (nearB.z + farB.z) * 0.5, (nearB.visibility + farB.visibility) * 0.5)
-        } else nearB
-        val c3 = if (blendFar) {
-            Landmark3D((nearC.x + farC.x) * 0.5, (nearC.y + farC.y) * 0.5, (nearC.z + farC.z) * 0.5, (nearC.visibility + farC.visibility) * 0.5)
-        } else nearC
+        val nearValid = minOf(nearA.visibility, nearB.visibility, nearC.visibility) >= thresholds.minLandmarkVisibility
+        val farValid = minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.minLandmarkVisibility
+        if (!nearValid && !farValid) {
+            return null
+        }
+        val blendFar = nearValid && minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.farSideBlendVisibility
+        val a3 = when {
+            blendFar -> Landmark3D((nearA.x + farA.x) * 0.5, (nearA.y + farA.y) * 0.5, (nearA.z + farA.z) * 0.5, (nearA.visibility + farA.visibility) * 0.5)
+            nearValid -> nearA
+            else -> farA
+        }
+        val b3 = when {
+            blendFar -> Landmark3D((nearB.x + farB.x) * 0.5, (nearB.y + farB.y) * 0.5, (nearB.z + farB.z) * 0.5, (nearB.visibility + farB.visibility) * 0.5)
+            nearValid -> nearB
+            else -> farB
+        }
+        val c3 = when {
+            blendFar -> Landmark3D((nearC.x + farC.x) * 0.5, (nearC.y + farC.y) * 0.5, (nearC.z + farC.z) * 0.5, (nearC.visibility + farC.visibility) * 0.5)
+            nearValid -> nearC
+            else -> farC
+        }
         val deg = angle3D(a3, b3, c3) ?: return null
         return AngleMeasurement(deg, usedImageFallback = false, confidence = minOf(a3.visibility, b3.visibility, c3.visibility))
     }
@@ -192,24 +200,50 @@ object Geometry {
         val nearA = frame.imageLandmark(indexA)
         val nearB = frame.imageLandmark(indexB)
         val nearC = frame.imageLandmark(indexC)
-        if (minOf(nearA.visibility, nearB.visibility, nearC.visibility) < thresholds.minLandmarkVisibility) {
-            return null
-        }
         val farA = frame.imageLandmark(farIndexA)
         val farB = frame.imageLandmark(farIndexB)
         val farC = frame.imageLandmark(farIndexC)
-        val blendFar = minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.farSideBlendVisibility
-        val ax = (if (blendFar) (nearA.x + farA.x) * 0.5 else nearA.x) * frame.frameWidthPx
-        val ay = (if (blendFar) (nearA.y + farA.y) * 0.5 else nearA.y) * frame.frameHeightPx
-        val bx = (if (blendFar) (nearB.x + farB.x) * 0.5 else nearB.x) * frame.frameWidthPx
-        val by = (if (blendFar) (nearB.y + farB.y) * 0.5 else nearB.y) * frame.frameHeightPx
-        val cx = (if (blendFar) (nearC.x + farC.x) * 0.5 else nearC.x) * frame.frameWidthPx
-        val cy = (if (blendFar) (nearC.y + farC.y) * 0.5 else nearC.y) * frame.frameHeightPx
+        val nearValid = minOf(nearA.visibility, nearB.visibility, nearC.visibility) >= thresholds.minLandmarkVisibility
+        val farValid = minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.minLandmarkVisibility
+        if (!nearValid && !farValid) {
+            return null
+        }
+        val blendFar = nearValid && minOf(farA.visibility, farB.visibility, farC.visibility) >= thresholds.farSideBlendVisibility
+        val ax = (when {
+            blendFar -> (nearA.x + farA.x) * 0.5
+            nearValid -> nearA.x
+            else -> farA.x
+        }) * frame.frameWidthPx
+        val ay = (when {
+            blendFar -> (nearA.y + farA.y) * 0.5
+            nearValid -> nearA.y
+            else -> farA.y
+        }) * frame.frameHeightPx
+        val bx = (when {
+            blendFar -> (nearB.x + farB.x) * 0.5
+            nearValid -> nearB.x
+            else -> farB.x
+        }) * frame.frameWidthPx
+        val by = (when {
+            blendFar -> (nearB.y + farB.y) * 0.5
+            nearValid -> nearB.y
+            else -> farB.y
+        }) * frame.frameHeightPx
+        val cx = (when {
+            blendFar -> (nearC.x + farC.x) * 0.5
+            nearValid -> nearC.x
+            else -> farC.x
+        }) * frame.frameWidthPx
+        val cy = (when {
+            blendFar -> (nearC.y + farC.y) * 0.5
+            nearValid -> nearC.y
+            else -> farC.y
+        }) * frame.frameHeightPx
         val deg = angle2D(Point2D(ax, ay), Point2D(bx, by), Point2D(cx, cy)) ?: return null
-        val conf = if (blendFar) {
-            minOf((nearA.visibility + farA.visibility) * 0.5, (nearB.visibility + farB.visibility) * 0.5, (nearC.visibility + farC.visibility) * 0.5)
-        } else {
-            minOf(nearA.visibility, nearB.visibility, nearC.visibility)
+        val conf = when {
+            blendFar -> minOf((nearA.visibility + farA.visibility) * 0.5, (nearB.visibility + farB.visibility) * 0.5, (nearC.visibility + farC.visibility) * 0.5)
+            nearValid -> minOf(nearA.visibility, nearB.visibility, nearC.visibility)
+            else -> minOf(farA.visibility, farB.visibility, farC.visibility)
         }
         return AngleMeasurement(deg, usedImageFallback = true, confidence = conf)
     }
@@ -287,7 +321,11 @@ object Geometry {
 
         if (!base.usedImageFallback) {
             val deg2D = jointAngle2D(frame, sNear, eNear, wNear, sFar, eFar, wFar, thresholds)
-            if (deg2D != null && deg2D.degrees >= 158.0 && deg2D.degrees > base.degrees) {
+            if (deg2D != null && (
+                (deg2D.degrees >= 158.0 && deg2D.degrees > base.degrees) ||
+                    (deg2D.degrees >= 145.0 && deg2D.degrees > base.degrees + 12.0)
+                )
+            ) {
                 return AngleMeasurement(
                     degrees = deg2D.degrees,
                     usedImageFallback = false,

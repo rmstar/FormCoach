@@ -183,8 +183,11 @@ object RepCountReconciler {
             )
         }
 
-        // Case 3: AI agrees with on-device measured count
-        if (observed == null || observed == measuredCount) {
+        // Case 3: AI agrees with on-device measured count, OR AI saw fewer >0 reps without pinpointing
+        // any non-barbell rep in `false_rep_indices` (e.g. 8-fps AI video sampling under-counted a fast
+        // 10-rep touch-and-go set as 8): preserve the cleanly tracked measured reps, speeds, and bar path
+        // rather than destroying valid kinematics (CUE-7).
+        if (observed == null || observed <= measuredCount) {
             return RepCountReconciliationResult(
                 outcome = RepCountReconciliationOutcome.UNCHANGED,
                 keptMeasuredReps = segmentedReps,
@@ -194,7 +197,7 @@ object RepCountReconciler {
             )
         }
 
-        // Case 4: AI says MORE reps (owner decision (b)), OR AI says FEWER without pinpointing exact false reps ->
+        // Case 4: AI says MORE reps (owner decision (b): phone missed occluded reps) ->
         // convert whole set to count-only at the AI's rep count so partial/misaligned per-rep speeds aren't shown.
         return RepCountReconciliationResult(
             outcome = RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY,
