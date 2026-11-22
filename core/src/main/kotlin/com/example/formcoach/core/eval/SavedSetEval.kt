@@ -26,6 +26,8 @@ data class SavedSetGroundTruth(
     val performedReps: Int? = null,
     /** Reps visible in the stored (trimmed) clip, when that differs from [performedReps]. */
     val repsInStoredClip: Int? = null,
+    /** Reps the lifter attempted and did not complete (SEG-7); null when not known. */
+    val failedReps: Int? = null,
     val confirmedByLifter: Boolean = false,
     val note: String = ""
 )
@@ -64,14 +66,18 @@ data class SavedSetEvalRow(
     /** Variation found from the landmarks alone; only bench press is classified here, null otherwise. */
     val detectedVariant: LiftVariant?,
     val verdict: SavedSetVerdict,
-    val variantCorrect: Boolean?
+    val variantCorrect: Boolean?,
+    val expectedFailedReps: Int? = null,
+    /** Whether the number of missed reps logged matches the lifter's; null when the lifter's number is not known. */
+    val failedRepsCorrect: Boolean? = null
 )
 
 @Serializable
 data class SavedSetBaseline(
     val datasetVersion: String,
     val verdicts: Map<String, SavedSetVerdict>,
-    val variantCorrect: Map<String, Boolean> = emptyMap()
+    val variantCorrect: Map<String, Boolean> = emptyMap(),
+    val failedRepsCorrect: Map<String, Boolean> = emptyMap()
 )
 
 object SavedSetEval {
@@ -139,14 +145,17 @@ object SavedSetEval {
             expectedVariant = truth.variant,
             detectedVariant = detectedVariant,
             verdict = verdict,
-            variantCorrect = if (detectedVariant != null && truth.variant != null) detectedVariant == truth.variant else null
+            variantCorrect = if (detectedVariant != null && truth.variant != null) detectedVariant == truth.variant else null,
+            expectedFailedReps = truth.failedReps,
+            failedRepsCorrect = truth.failedReps?.let { snap.failedRepCount == it }
         )
     }
 
     fun baselineOf(datasetVersion: String, rows: List<SavedSetEvalRow>): SavedSetBaseline = SavedSetBaseline(
         datasetVersion = datasetVersion,
         verdicts = rows.associate { it.setId.toString() to it.verdict },
-        variantCorrect = rows.mapNotNull { r -> r.variantCorrect?.let { r.setId.toString() to it } }.toMap()
+        variantCorrect = rows.mapNotNull { r -> r.variantCorrect?.let { r.setId.toString() to it } }.toMap(),
+        failedRepsCorrect = rows.mapNotNull { r -> r.failedRepsCorrect?.let { r.setId.toString() to it } }.toMap()
     )
 
     private fun rank(verdict: SavedSetVerdict): Int = when (verdict) {
@@ -158,7 +167,8 @@ object SavedSetEval {
 
     /**
      * A regression is a set that got worse than the baseline: a right count that is now wrong, measured reps
-     * that are now only a count, or a variation that was right and is now wrong. Sets missing from the
+     * that are now only a count, a variation that was right and is now wrong, or missed reps that were logged
+     * correctly and no longer are (a movement that was not a rep now shows as a failed rep). Sets missing from the
      * baseline (new sets) are never regressions.
      */
     fun regressions(baseline: SavedSetBaseline, rows: List<SavedSetEvalRow>): List<String> {
@@ -173,6 +183,10 @@ object SavedSetEval {
             if (baseline.variantCorrect[key] == true && row.variantCorrect == false) {
                 found += "set ${row.setId}: variation was right, now ${row.detectedVariant} (expected ${row.expectedVariant})"
             }
+            if (baseline.failedRepsCorrect[key] == true && row.failedRepsCorrect == false) {
+                found += "set ${row.setId}: missed reps were right, now ${row.failedReps} logged " +
+                    "(expected ${row.expectedFailedReps})"
+            }
         }
         return found
     }
@@ -181,15 +195,16 @@ object SavedSetEval {
         val sb = StringBuilder()
         sb.append(
             String.format(
-                Locale.US, "%4s %-15s %8s %8s %6s %9s %5s %-18s %-18s %s%n",
-                "set", "lift", "expected", "measured", "failed", "countOnly", "pose", "verdict", "variant", "variantOk"
+                Locale.US, "%4s %-15s %8s %8s %6s %8s %9s %5s %-18s %-18s %s%n",
+                "set", "lift", "expected", "measured", "failed", "failedOk", "countOnly", "pose", "verdict", "variant", "variantOk"
             )
         )
         for (r in rows) {
             sb.append(
                 String.format(
-                    Locale.US, "%4d %-15s %8s %8d %6d %9s %5.2f %-18s %-18s %s%n",
+                    Locale.US, "%4d %-15s %8s %8d %6d %8s %9s %5.2f %-18s %-18s %s%n",
                     r.setId, r.lift.name, r.expectedReps?.toString() ?: "-", r.measuredReps, r.failedReps,
+                    r.failedRepsCorrect?.toString() ?: "-",
                     r.countOnlyReps?.toString() ?: "-", r.poseFraction, r.verdict.name,
                     r.detectedVariant?.name ?: "-", r.variantCorrect?.toString() ?: "-"
                 )
@@ -207,6 +222,13 @@ object SavedSetEval {
                 scored.count { it.verdict == SavedSetVerdict.WRONG_COUNT },
                 rows.size - scored.size,
                 variantScored.count { it.variantCorrect == true }, variantScored.size
+            )
+        )
+        val failedScored = rows.filter { it.failedRepsCorrect != null }
+        sb.append(
+            String.format(
+                Locale.US, "missed reps: %d/%d sets right%n",
+                failedScored.count { it.failedRepsCorrect == true }, failedScored.size
             )
         )
         return sb.toString()

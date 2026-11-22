@@ -52,6 +52,11 @@ The expected count is `performedReps`: the reps done during the whole recording,
 stream covers. Where the stored clip was cut short, `repsInStoredClip` records what the video shows.
 Variation is scored for bench press only (the only lift classified from landmarks alone in the runner).
 
+Missed reps (`failedReps` in the ground truth: reps the lifter attempted and did not complete) are scored
+separately in the `failedOk` column. A set whose missed reps were right in the baseline and are wrong now is
+a regression, so a movement that is not a rep cannot start showing as a failed rep unnoticed. Leave
+`failedReps` out when the lifter does not know.
+
 ## Bucket layout
 
 ```

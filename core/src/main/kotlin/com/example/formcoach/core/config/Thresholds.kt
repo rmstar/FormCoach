@@ -322,6 +322,22 @@ data class SegmentationRefinementThresholds(
      */
     val segFailedRepMinDropFraction: Double = 0.50,
     /**
+     * SEG-7 missed rep, squat and bench: a movement that was not counted is logged as a missed rep only when the
+     * bar came down at least this fraction of the set's typical rep. A shallower dip (re-racking, a tracking
+     * blip at the top) is not an attempt at a rep.
+     */
+    val segMissedRepMinTravelFraction: Double = 0.50,
+    /**
+     * SEG-7 missed rep, deadlift and press: the bar must have risen at least this fraction of the set's typical
+     * rep above where the movement started. Lowering the bar to the rack is not an attempt at a rep.
+     */
+    val segMissedRepMinRiseFraction: Double = 0.25,
+    /**
+     * SEG-7 missed rep, deadlift: elbow angle at the top of the movement below which the hands rose because the
+     * arms bent (a grip adjustment), not because the bar was pulled. The bar hangs from straight arms in a pull.
+     */
+    val segMissedPullMinElbowDeg: Double = 140.0,
+    /**
      * Squat touch-and-go: before a new descent may end the rep, the lifter must have been seen standing at the top
      * for at least this long. One or two stray frames that look like the top are not a lockout.
      */
@@ -741,6 +757,9 @@ data class ThresholdConfig(
         "segGlitchNeighborFrames" to segGlitchNeighborFrames,
         "segGlitchWindowSec" to segGlitchWindowSec,
         "segFailedRepMinDropFraction" to segFailedRepMinDropFraction,
+        "segMissedRepMinTravelFraction" to segMissedRepMinTravelFraction,
+        "segMissedRepMinRiseFraction" to segMissedRepMinRiseFraction,
+        "segMissedPullMinElbowDeg" to segMissedPullMinElbowDeg,
         "segTopReversalMinTopSec" to segTopReversalMinTopSec,
         "segTopReversalMinTopFrames" to segTopReversalMinTopFrames,
         "segSpeedSettleAfterLossSec" to segSpeedSettleAfterLossSec,
@@ -823,6 +842,9 @@ data class ThresholdConfig(
     val segGlitchNeighborFrames: Double get() = segRefinement.segGlitchNeighborFrames
     val segGlitchWindowSec: Double get() = segRefinement.segGlitchWindowSec
     val segFailedRepMinDropFraction: Double get() = segRefinement.segFailedRepMinDropFraction
+    val segMissedRepMinTravelFraction: Double get() = segRefinement.segMissedRepMinTravelFraction
+    val segMissedRepMinRiseFraction: Double get() = segRefinement.segMissedRepMinRiseFraction
+    val segMissedPullMinElbowDeg: Double get() = segRefinement.segMissedPullMinElbowDeg
     val segTopReversalMinTopSec: Double get() = segRefinement.segTopReversalMinTopSec
     val segTopReversalMinTopFrames: Double get() = segRefinement.segTopReversalMinTopFrames
     val segSpeedSettleAfterLossSec: Double get() = segRefinement.segSpeedSettleAfterLossSec
@@ -1031,6 +1053,12 @@ data class ThresholdConfig(
                     segGlitchNeighborFrames = map["segGlitchNeighborFrames"] ?: d.segRefinement.segGlitchNeighborFrames,
                     segGlitchWindowSec = map["segGlitchWindowSec"] ?: d.segRefinement.segGlitchWindowSec,
                     segFailedRepMinDropFraction = map["segFailedRepMinDropFraction"] ?: d.segRefinement.segFailedRepMinDropFraction,
+                    segMissedRepMinTravelFraction = map["segMissedRepMinTravelFraction"]
+                        ?: d.segRefinement.segMissedRepMinTravelFraction,
+                    segMissedRepMinRiseFraction = map["segMissedRepMinRiseFraction"]
+                        ?: d.segRefinement.segMissedRepMinRiseFraction,
+                    segMissedPullMinElbowDeg = map["segMissedPullMinElbowDeg"]
+                        ?: d.segRefinement.segMissedPullMinElbowDeg,
                     segTopReversalMinTopSec = map["segTopReversalMinTopSec"] ?: d.segRefinement.segTopReversalMinTopSec,
                     segTopReversalMinTopFrames = map["segTopReversalMinTopFrames"] ?: d.segRefinement.segTopReversalMinTopFrames,
                     segSpeedSettleAfterLossSec = map["segSpeedSettleAfterLossSec"] ?: d.segRefinement.segSpeedSettleAfterLossSec,

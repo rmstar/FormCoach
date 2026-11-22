@@ -1402,7 +1402,8 @@ class LiftStateMachine(
             completedReps.count { it.counted }
         }
 
-        completedReps += SegmentedRep(
+        // SEG-7: a movement that was not counted is kept as a missed rep only when it was an attempt at a rep.
+        if (counted || isMissedRepAttempt(repRomCm)) completedReps += SegmentedRep(
             repNumber = nextNumber,
             counted = counted,
             isFailedRep = isFailed,
@@ -1425,6 +1426,36 @@ class LiftStateMachine(
             return
         }
         transitionToPauseOrSetup(endFrame)
+    }
+
+    /**
+     * SEG-7: whether an uncounted movement was an attempt at a rep, compared with the set's typical counted rep.
+     * Squat and bench: the bar came down far enough. Deadlift and press: the bar rose far enough above where the
+     * movement started, and for a deadlift the arms were not bent at the top (hands rising on bent arms are a
+     * grip adjustment; the bar did not move). Re-racking and tracking blips fail these and are not logged.
+     * With no counted rep to compare with, the movement is kept.
+     */
+    private fun isMissedRepAttempt(repRomCm: Double): Boolean {
+        val countedRoms = completedReps.filter { it.counted && !it.isFailedRep }.map { it.romCm }
+        val typicalRomCm = if (countedRoms.isNotEmpty()) median(countedRoms) else dynamicBaselineRomCm
+        if (typicalRomCm == null || typicalRomCm <= 0.0) return true
+        return when (liftType) {
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS ->
+                repRomCm >= typicalRomCm * thresholds.segMissedRepMinTravelFraction
+            LiftType.DEADLIFT, LiftType.OVERHEAD_PRESS -> {
+                val heights = currentRepFrames.mapNotNull { f ->
+                    Geometry.barProxy(f, nearSide, thresholds)?.let { f to (f.frameHeightPx - it.pointPx.y) / scalePxPerCm }
+                }
+                val start = heights.firstOrNull() ?: return true
+                val top = heights.maxByOrNull { it.second } ?: return true
+                if (top.second - start.second < typicalRomCm * thresholds.segMissedRepMinRiseFraction) return false
+                if (liftType == LiftType.DEADLIFT) {
+                    val elbowAtTopDeg = Geometry.elbowAngle(top.first, nearSide, thresholds)?.degrees
+                    if (elbowAtTopDeg != null && elbowAtTopDeg < thresholds.segMissedPullMinElbowDeg) return false
+                }
+                true
+            }
+        }
     }
 
     private fun computeBottomDwellSec(): Double {

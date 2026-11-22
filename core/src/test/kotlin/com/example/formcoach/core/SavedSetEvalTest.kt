@@ -77,6 +77,43 @@ class SavedSetEvalTest {
     }
 
     @Test
+    fun `DEV-12 missed reps are scored against the lifter and a new false failed rep is a regression`() {
+        val failedStream = SyntheticLiftGenerator.generateStreamFile(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, failedRepNumbers = setOf(2))
+        )
+        // The lifter says no rep was missed; the stream holds a pull that stalled, so one is logged.
+        val wrong = SavedSetEval.evaluateSet(
+            SavedSetGroundTruth(1L, LiftType.DEADLIFT, performedReps = 2, failedReps = 0, confirmedByLifter = true),
+            failedStream
+        )
+        assertEquals(1, wrong.failedReps)
+        assertEquals(0, wrong.expectedFailedReps)
+        assertEquals(false, wrong.failedRepsCorrect)
+        assertEquals("The rep count itself is still right", SavedSetVerdict.CORRECT_MEASURED, wrong.verdict)
+
+        val right = SavedSetEval.evaluateSet(
+            SavedSetGroundTruth(2L, LiftType.DEADLIFT, performedReps = 2, failedReps = 1, confirmedByLifter = true),
+            failedStream
+        )
+        assertEquals(true, right.failedRepsCorrect)
+
+        val unknown = SavedSetEval.evaluateSet(
+            SavedSetGroundTruth(3L, LiftType.DEADLIFT, performedReps = 2, confirmedByLifter = true),
+            failedStream
+        )
+        assertNull(unknown.failedRepsCorrect)
+
+        val baseline = SavedSetEval.baselineOf("v2", listOf(right, wrong.copy(setId = 4L, failedRepsCorrect = true), unknown))
+        assertEquals(mapOf("2" to true, "4" to true), baseline.failedRepsCorrect)
+        val found = SavedSetEval.regressions(baseline, listOf(right, wrong.copy(setId = 4L), unknown))
+        assertEquals(1, found.size)
+        assertTrue(found.single(), found.single().startsWith("set 4: missed reps were right, now 1 logged (expected 0)"))
+        // A set that was already wrong on missed reps, or was never scored, is not a regression.
+        assertTrue(SavedSetEval.regressions(SavedSetEval.baselineOf("v2", listOf(wrong, unknown)), listOf(wrong, unknown)).isEmpty())
+        assertTrue(SavedSetEval.formatTable(listOf(right, wrong, unknown)).contains("missed reps: 1/2 sets right"))
+    }
+
+    @Test
     fun `DEV-12 only sets that got worse than the baseline are regressions`() {
         val baseline = SavedSetBaseline(
             datasetVersion = "v1",
