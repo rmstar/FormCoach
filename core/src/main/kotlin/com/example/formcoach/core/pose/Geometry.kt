@@ -549,7 +549,21 @@ object Geometry {
         val nearValid = nearW.visibility >= thresholds.minLandmarkVisibility
         val farValid = farW.visibility >= thresholds.minLandmarkVisibility
 
+        // The far wrist is only blended in when it is seen as well as any far-side joint has to be for blending
+        // (farSideBlendVisibility). A weakly seen far wrist, often a value held over from earlier frames, would
+        // otherwise pull the bar position down and back whenever the two wrists drift across the agreement
+        // limit, which looks like a short dip of the bar (SEG-2).
+        val farWeak = nearW.visibility >= thresholds.farSideBlendVisibility &&
+            farW.visibility < thresholds.farSideBlendVisibility
+
         return when {
+            nearValid && farValid && farWeak -> {
+                PointMeasurement2D(
+                    pointPx = Point2D(nearW.x * frame.frameWidthPx, nearW.y * frame.frameHeightPx),
+                    normalizedPoint = Point2D(nearW.x, nearW.y),
+                    confidence = nearW.visibility
+                )
+            }
             nearValid && farValid -> {
                 if (abs(nearW.y - farW.y) > thresholds.segBarProxyMaxWristYDiffRatio) {
                     val useNear = if (preferHigherWristOnDisagreement) {

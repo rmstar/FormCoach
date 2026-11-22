@@ -669,4 +669,38 @@ class BenchCameraAndSegmentationHardeningTest {
             endsWithoutPose.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep }
         )
     }
+
+    @Test
+    fun `SEG-2 a weakly seen far wrist is not blended into the bar position`() {
+        // Real case (9-rep incline set counted as 8): at lockout before the last rep the far wrist was a held,
+        // weakly seen value (visibility 0.69) about 4% of the frame below the near wrist. As the two wrists
+        // drifted across the agreement limit the bar position flipped between "near wrist" and "average of
+        // both", a dip and jump back that was taken for the press, so the real rep that followed was lost.
+        val frame = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BENCH_PRESS, variant = LiftVariant.INCLINE_BENCH, repCount = 1)
+        ).first()
+        val nearY = frame.imageLandmark(LandmarkIndex.LEFT_WRIST).y
+        fun withFarWrist(yBelowNear: Double, visibility: Double): PoseFrame {
+            val lms = frame.imageLandmarks.toMutableList()
+            lms[LandmarkIndex.LEFT_WRIST.index] = lms[LandmarkIndex.LEFT_WRIST.index].copy(visibility = 0.99)
+            lms[LandmarkIndex.RIGHT_WRIST.index] =
+                lms[LandmarkIndex.RIGHT_WRIST.index].copy(y = nearY + yBelowNear, visibility = visibility)
+            return frame.copy(imageLandmarks = lms)
+        }
+        val limit = ThresholdConfig.DEFAULTS.segBarProxyMaxWristYDiffRatio
+        // Weak far wrist (0.69 < farSideBlendVisibility 0.70): the near wrist alone, on both sides of the limit.
+        for (gap in listOf(limit * 0.9, limit * 1.1)) {
+            val bar = Geometry.barProxy(withFarWrist(gap, 0.69), BodySide.LEFT, preferHigherWristOnDisagreement = true)
+            assertNotNull(bar)
+            assertEquals("gap=$gap", nearY, bar!!.normalizedPoint.y, 1e-9)
+        }
+        // A far wrist seen well enough is still averaged in when the wrists agree.
+        val blended = Geometry.barProxy(withFarWrist(limit * 0.9, 0.85), BodySide.LEFT, preferHigherWristOnDisagreement = true)
+        assertEquals(nearY + limit * 0.45, blended!!.normalizedPoint.y, 1e-9)
+        // Both wrists weakly seen (but valid): unchanged behaviour, they are averaged.
+        val bothWeakLms = withFarWrist(limit * 0.9, 0.65).imageLandmarks.toMutableList()
+        bothWeakLms[LandmarkIndex.LEFT_WRIST.index] = bothWeakLms[LandmarkIndex.LEFT_WRIST.index].copy(visibility = 0.65)
+        val bothWeak = Geometry.barProxy(frame.copy(imageLandmarks = bothWeakLms), BodySide.LEFT, preferHigherWristOnDisagreement = true)
+        assertEquals(nearY + limit * 0.45, bothWeak!!.normalizedPoint.y, 1e-9)
+    }
 }

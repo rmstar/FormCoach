@@ -1778,10 +1778,10 @@ class FormCoachController(
          * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
          */
         /**
-         * v15: bench edge movements (unrack / re-rack) dropped by bar travel, a video re-scan is only adopted
-         * when an independent rep count confirms it, and the plate-rim wrist visibility floor is removed.
+         * v16: a weakly seen far wrist is no longer blended into the bar position (a 9-rep incline set was
+         * counted as 8).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 15
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 16
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"
