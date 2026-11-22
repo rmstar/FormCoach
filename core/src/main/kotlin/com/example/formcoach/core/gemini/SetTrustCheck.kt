@@ -1,0 +1,85 @@
+package com.example.formcoach.core.gemini
+
+import com.example.formcoach.core.config.LiftType
+import kotlinx.serialization.Serializable
+
+/** FB-7: how a set's reps were arrived at. Stored with the set and shown on it. */
+@Serializable
+enum class SetAnalysisSource {
+    /** Reps, speeds and bar path measured on the phone. */
+    MEASURED,
+
+    /** Rep count (and rep times, when given) from the AI review of the video; nothing was measured. */
+    AI_ESTIMATE,
+
+    /** Could not be measured on the phone and no AI review has succeeded yet. */
+    NOT_ANALYZED
+}
+
+/** FB-1: why a set was not measured on the phone. */
+@Serializable
+enum class SetAnalysisReason {
+    NONE,
+
+    /** Someone was in the picture but no rep was found. */
+    NO_REPS_FOUND,
+
+    /** The lifter, or a body part the lift is counted from, was out of view for too much of the set. */
+    LIFTER_LOST,
+
+    /** The AI review counted a different number of reps and could not say which on-device reps were wrong. */
+    AI_COUNT_DIFFERS,
+
+    /** The AI review saw a different lift from the one the set was filmed as. */
+    DIFFERENT_LIFT
+}
+
+data class SetTrustVerdict(
+    val source: SetAnalysisSource,
+    val reason: SetAnalysisReason
+) {
+    val measuredOnDevice: Boolean get() = source == SetAnalysisSource.MEASURED
+}
+
+/**
+ * FB-1: decides whether the on-device analysis of a set stands. Pure and lift-independent: the same rules for
+ * all four lifts and their variations.
+ */
+object SetTrustCheck {
+
+    /**
+     * @param measuredRepCount reps measured on the phone that are still kept (after any AI rep-count fixup).
+     * @param lifterLost the on-device pass itself judged the lifter lost (count-only, or tracking lost in the reps).
+     * @param lifterSeen a person was in the picture for at least part of the recording.
+     * @param aiReviewed an AI review of the video succeeded.
+     * @param aiObservedRepCount the reps the AI review counted; null when it did not say.
+     * @param aiCountMatchesMeasured the AI count equals the measured reps kept, or it named exactly the reps to drop.
+     * @param aiDetectedLift the lift the AI review saw; null when it did not say or said "other".
+     */
+    fun evaluate(
+        selectedLift: LiftType,
+        measuredRepCount: Int,
+        lifterLost: Boolean,
+        lifterSeen: Boolean,
+        aiReviewed: Boolean,
+        aiObservedRepCount: Int?,
+        aiCountMatchesMeasured: Boolean,
+        aiDetectedLift: LiftType?
+    ): SetTrustVerdict {
+        val reason = when {
+            aiReviewed && aiDetectedLift != null && aiDetectedLift != selectedLift -> SetAnalysisReason.DIFFERENT_LIFT
+            lifterLost -> SetAnalysisReason.LIFTER_LOST
+            measuredRepCount == 0 && lifterSeen -> SetAnalysisReason.NO_REPS_FOUND
+            aiReviewed && aiObservedRepCount != null && !aiCountMatchesMeasured -> SetAnalysisReason.AI_COUNT_DIFFERS
+            else -> SetAnalysisReason.NONE
+        }
+        val source = when {
+            reason == SetAnalysisReason.NONE -> SetAnalysisSource.MEASURED
+            // A different lift is settled by re-running the on-device analysis as that lift (FB-4), not here.
+            reason == SetAnalysisReason.DIFFERENT_LIFT -> SetAnalysisSource.NOT_ANALYZED
+            aiReviewed && aiObservedRepCount != null -> SetAnalysisSource.AI_ESTIMATE
+            else -> SetAnalysisSource.NOT_ANALYZED
+        }
+        return SetTrustVerdict(source, reason)
+    }
+}

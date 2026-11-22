@@ -1,5 +1,6 @@
 package com.example.formcoach.core.gemini
 
+import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.time.RecordingTimeMapping
@@ -48,6 +49,18 @@ data class CoachReportIssueDto(
     val drill: String
 )
 
+/** FB-3: the part of the picture that contains the lifter, as fractions of the frame (0..1). */
+@Serializable
+data class LifterBoxDto(
+    val left: Double,
+    val top: Double,
+    val right: Double,
+    val bottom: Double
+) {
+    fun isUsable(): Boolean =
+        listOf(left, top, right, bottom).all { it.isFinite() && it in 0.0..1.0 } && right > left && bottom > top
+}
+
 /**
  * PRD Appendix C & GEM-4, GEM-9, GEM-10, GEM-17:
  * Strict JSON schema contract for the post-set debrief.
@@ -68,7 +81,13 @@ data class CoachReportDto(
     @SerialName("detected_variant") val detectedVariant: String? = null,
     @SerialName("observed_rep_count") val observedRepCount: Int? = null,
     @SerialName("false_rep_indices") val falseRepIndices: List<Int> = emptyList(),
-    @SerialName("rep_count_note") val repCountNote: String? = null
+    @SerialName("rep_count_note") val repCountNote: String? = null,
+    /** FB-3: the lift performed in the video (a LiftType name or "OTHER"), judged from the video alone. */
+    @SerialName("detected_lift") val detectedLift: String? = null,
+    /** FB-3: start and end of every rep the model counted, in seconds from the start of the sent clip. */
+    @SerialName("rep_times") val repTimes: List<IssueTimestampRangeDto> = emptyList(),
+    /** FB-3: where the lifter is in the picture. */
+    @SerialName("lifter_box") val lifterBox: LifterBoxDto? = null
 )
 
 @Serializable
@@ -86,7 +105,16 @@ data class CoachReportValidationResult(
     val errors: List<String> = emptyList(),
     val hadClampedTimestamps: Boolean = false,
     /** GEM-4: text fields that ran past their Appendix C length (kept, or cut when far past it). Never an error. */
-    val lengthNotes: List<String> = emptyList()
+    val lengthNotes: List<String> = emptyList(),
+    /** FB-3: the lift the model saw; null when it did not say, said "other" or named nothing the app knows. */
+    val detectedLift: LiftType? = null,
+    /**
+     * FB-3: the model's rep times in raw recording time (REC-4), in order. Empty unless there is exactly one
+     * usable entry per rep it counted, so a rep list is never shown that disagrees with the count beside it.
+     */
+    val repTimes: List<ValidatedTimestampRange> = emptyList(),
+    /** FB-3: where the lifter is in the picture; null when not given or not a usable box. */
+    val lifterBox: LifterBoxDto? = null
 )
 
 /**
@@ -266,14 +294,35 @@ object GeminiContract {
             )
         }
 
+        // FB-3: the extra answers never invalidate a review; an unusable one is dropped.
+        val usableRepTimes = dto.repTimes
+            .filter { it.startSec.isFinite() && it.endSec.isFinite() && it.startSec >= 0.0 && it.endSec > it.startSec }
+            .map { timeMapping.validateAndConvertGeminiRange(it.startSec, it.endSec) }
+            .filter { it.rawEndMs > it.rawStartMs }
+            .sortedBy { it.rawStartMs }
+        val repTimes = if (dto.observedRepCount != null && usableRepTimes.size == dto.observedRepCount) {
+            usableRepTimes
+        } else {
+            emptyList()
+        }
+
         return CoachReportValidationResult(
             isValid = errors.isEmpty(),
             report = normalized,
             validatedIssues = validatedIssues,
             errors = errors,
             hadClampedTimestamps = anyClamped,
-            lengthNotes = lengthNotes
+            lengthNotes = lengthNotes,
+            detectedLift = parseDetectedLift(dto.detectedLift),
+            repTimes = repTimes,
+            lifterBox = dto.lifterBox?.takeIf { it.isUsable() }
         )
+    }
+
+    /** FB-3: the model's answer for the lift performed, as a lift the app knows; null for "other" or anything else. */
+    fun parseDetectedLift(raw: String?): LiftType? {
+        val key = raw?.trim()?.uppercase()?.replace(' ', '_')?.replace('-', '_') ?: return null
+        return LiftType.entries.firstOrNull { it.name == key }
     }
 
     /** Text longer than [maxChars] is cut after the last whole word that fits and ends with an ellipsis. */
@@ -308,6 +357,9 @@ object GeminiContract {
                 add(kotlinx.serialization.json.JsonPrimitive("observed_rep_count"))
                 add(kotlinx.serialization.json.JsonPrimitive("false_rep_indices"))
                 add(kotlinx.serialization.json.JsonPrimitive("rep_count_note"))
+                add(kotlinx.serialization.json.JsonPrimitive("detected_lift"))
+                add(kotlinx.serialization.json.JsonPrimitive("rep_times"))
+                add(kotlinx.serialization.json.JsonPrimitive("lifter_box"))
             }
         )
         put(
@@ -451,9 +503,74 @@ object GeminiContract {
                     }
                 )
                 put("rep_count_note", buildJsonObject { put("type", "STRING"); put("nullable", true) })
+                put(
+                    "detected_lift",
+                    buildJsonObject {
+                        put("type", "STRING")
+                        put("nullable", true)
+                        put(
+                            "enum",
+                            buildJsonArray {
+                                LiftType.entries.forEach { add(kotlinx.serialization.json.JsonPrimitive(it.name)) }
+                                add(kotlinx.serialization.json.JsonPrimitive(DETECTED_LIFT_OTHER))
+                            }
+                        )
+                    }
+                )
+                put(
+                    "rep_times",
+                    buildJsonObject {
+                        put("type", "ARRAY")
+                        put(
+                            "items",
+                            buildJsonObject {
+                                put("type", "OBJECT")
+                                put(
+                                    "required",
+                                    buildJsonArray {
+                                        add(kotlinx.serialization.json.JsonPrimitive("start_s"))
+                                        add(kotlinx.serialization.json.JsonPrimitive("end_s"))
+                                    }
+                                )
+                                put(
+                                    "properties",
+                                    buildJsonObject {
+                                        put("start_s", buildJsonObject { put("type", "NUMBER") })
+                                        put("end_s", buildJsonObject { put("type", "NUMBER") })
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "lifter_box",
+                    buildJsonObject {
+                        put("type", "OBJECT")
+                        put("nullable", true)
+                        put(
+                            "required",
+                            buildJsonArray {
+                                listOf("left", "top", "right", "bottom").forEach {
+                                    add(kotlinx.serialization.json.JsonPrimitive(it))
+                                }
+                            }
+                        )
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                listOf("left", "top", "right", "bottom").forEach {
+                                    put(it, buildJsonObject { put("type", "NUMBER") })
+                                }
+                            }
+                        )
+                    }
+                )
             }
         )
     }
+
+    const val DETECTED_LIFT_OTHER = "OTHER"
 
     /**
      * GEM-19: Static system instruction and coaching reference prefix ordered first so Gemini 4 Argon's
@@ -466,6 +583,12 @@ object GeminiContract {
         sb.appendLine("You are an experienced barbell strength coach (powerlifting and general strength). You are direct, specific, use short external cues, and never use hype or motivational filler.")
         sb.appendLine("GROUND TRUTH RULE: The kinematic JSON provided in the request is measured by on-device pose tracking and is authoritative for angles, timing, bar path, and velocity. Use the video and phase stills to confirm, to assess visual-only aspects that 33 landmarks cannot capture (lumbar spine neutrality vs flexion, knee tracking/valgus, bar tilt, bracing, grip symmetry, foot stability, bar control), and to flag any disagreement in the `disagreement_with_measurements` field — never by altering or contradicting the measured angle/speed numbers.")
         sb.appendLine("REP COUNT VERIFICATION RULE: Always watch the full video clip and count ONLY completed reps where the lifter is actually holding and moving the barbell through a full rep (never count walking out, unracking, setting the bar down, or standing up empty-handed without the bar). Set `observed_rep_count` to the true number of completed barbell reps you see. If on-device tracking counted a non-bar or phantom movement (e.g., standing up without the bar at the end of a deadlift set), list its 1-based on-device rep number(s) in `false_rep_indices` and briefly explain why in `rep_count_note`. If on-device tracking missed real reps (e.g., hidden behind plates or rack), set `observed_rep_count` to the full count you see and briefly explain in `rep_count_note`. Leave `false_rep_indices` empty and `rep_count_note` null when all detected reps match what you see.")
+        sb.appendLine(
+            "LIFT, REP TIMES AND LIFTER RULE: Set `detected_lift` to the lift actually performed in the video, judged from the video alone even when the set context names a different lift: " +
+                "`DEADLIFT` (conventional, sumo, Romanian or straight-leg), `BACK_SQUAT` (high bar, low bar, safety bar, box), `BENCH_PRESS` (flat, paused, close-grip, incline), `OVERHEAD_PRESS` (strict or push press), or `$DETECTED_LIFT_OTHER`. " +
+                "In `rep_times` list one {start_s, end_s} for every completed rep you counted, in order, in seconds from the start of the clip, from the start of that rep's movement to its end; give exactly as many entries as `observed_rep_count`. " +
+                "Set `lifter_box` to the part of the picture that contains the person doing the lift across the whole set, as fractions of the frame from 0 to 1 (left, top, right, bottom); leave bystanders and other lifters out of it."
+        )
         sb.appendLine("SCOPE RULE: Comment only on what is visible or measured in this set. Report at most 3 issues, ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start (bracketing the event by 0.5–3.0 seconds). If the set is clean, say so briefly and give one refinement.")
         sb.appendLine("POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. When prior debriefs are provided, state whether previously flagged issues improved, persisted, or worsened in `progress_vs_previous`.")
         sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot').")

@@ -313,6 +313,21 @@ Per set: lift, variant, load/units, camera side (near side L/R), framing status,
     ASK-6	Questions and answers are stored on the phone with the set, per card, survive app restarts and a re-run of the AI review, and are deleted with the set.
     ASK-7	The model, the longest answer, how many earlier questions are sent and read-aloud are named settings surfaced in Settings (default model: the current flash-class model, gemini-4-hydrogen). No model names appear in the consumer UI.
     ASK-8	Each question's token use and cost are recorded in the usage ledger like AI reviews, including attempts whose answer could not be shown.
+   9.6 Gemini fallback when a set cannot be analyzed on the phone — added 2026-11-22 (owner-approved)
+
+    Until the on-device model of Section 18 exists, a set the landmark pipeline cannot follow is analyzed from its video by the AI review. Built in two phases: FB-1..5 and FB-7..10 first, FB-6 second.
+
+    ID	Requirement
+    FB-1	Trust check. After the on-device pass, and again after each AI review, one rule for all four lifts and their variations decides whether the on-device analysis stands. It does not when: someone was in the picture but no rep was found; the lifter was out of view for more than the poor-tracking limits; the AI review counted a different number of reps and did not say which on-device reps were wrong (REP-AI-2b); or the AI review saw a different lift (FB-4).
+    FB-2	Automatic AI review. A set that fails the trust check is reviewed automatically under the upload policy (GEM-1), in the same single request as the normal review. With no key, no connection or uploads set to Never, the set says the review is pending and why.
+    FB-3	The AI review also returns: detected_lift (the lift performed, judged from the video alone; one of the four lifts or OTHER), rep_times (start and end of every rep it counted, seconds from the start of the sent clip, one entry per counted rep), and lifter_box (the part of the picture containing the lifter, as fractions of the frame). Rep times are converted to raw recording time at the response boundary (REC-4). These answers never invalidate a review: an unusable one is dropped, and rep times are used only when there is exactly one per counted rep.
+    FB-4	Wrong lift selected. When detected_lift differs from the lift the set was filmed as, the app re-runs the on-device analysis as the detected lift from the saved landmark stream (no upload), relabels the set automatically, shows "Filmed as X, analyzed as Y" with an Undo, and requests one new AI review for the corrected lift automatically. Undo restores the original lift and its analysis and is not overridden again.
+    FB-5	AI-estimated set. When the set still cannot be measured on the phone, the Reps tab lists the reps the AI counted with their times, each tappable to jump the video there, labelled as an AI estimate. No speed, tempo or bar path is shown or estimated; those views say in one plain sentence why they are empty (CUE-7). Form findings come from the AI review with the existing "visual assessment" badge (GEM-10).
+    FB-6	Re-scan on the lifter (second phase). When the tracker followed the wrong person or lost the lifter and the video is on the phone, the video is re-scanned cropped to lifter_box and the result is kept only when its rep count equals the AI's count. A confirmed re-scan yields measured reps, speeds and bar path; otherwise FB-5 applies.
+    FB-7	Every set shows how it was analyzed: measured on the phone, measured after a re-scan, or AI estimate; when it is not the first, one sentence says why (lifter lost, no reps found, the AI counted differently, different lift).
+    FB-8	The AI's count, rep times, lift and lifter box are stored with the set and exported with the dataset (DEV-7, DEV-12) as labels for the on-device model.
+    FB-9	Eval. The saved-set eval scores the AI side against the lifter's ground truth per set (rep count, lift, rep times where known), per model. A model or prompt change must not make any set worse. This gates the model switch.
+    FB-10	Model routing. The FB-3 answers ride on the review request that already watches the video; no separate pre-check request is made. Whether a cheaper model is accurate enough for count, lift and rep times is decided by FB-9.
 
 10. Overlays and playback
     ID	Requirement
