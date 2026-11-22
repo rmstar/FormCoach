@@ -67,6 +67,16 @@ This personal prototype uses user-entered developer API keys stored in Android K
 
 ---
 
+## Saved-Set Regression Eval (`DEV-12`)
+
+Real recorded sets are replayed through the on-device pipeline and scored against rep counts confirmed by the lifter, with a committed baseline as a regression gate. The recordings live in a private Google Cloud Storage bucket, not in git (`OSS-2`), and the bucket name is never committed (`OSS-1`): set it in the git-ignored `local.properties`:
+
+```properties
+formcoach.evalDatasetBucket=gs://<your-bucket>
+```
+
+Then `scripts/sync-eval-dataset.sh` and `./gradlew :core:evalSavedSets`. Details: [eval/README.md](eval/README.md). The task is optional; the repository builds and tests without the dataset.
+
 ## Repository Hygiene (`OSS-2`)
 
 No real workout videos, photos, or audio are tracked in git (enforced by `:app:checkNoRealMediaInRepo`). Install the local pre-commit hook with:

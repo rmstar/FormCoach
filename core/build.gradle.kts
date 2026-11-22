@@ -1,4 +1,5 @@
 import java.util.Locale
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -74,4 +75,28 @@ tasks.jacocoTestCoverageVerification {
             }
         }
     }
+}
+
+// DEV-12: saved-set regression eval. Replays the real-recording landmark streams (kept outside the repository,
+// OSS-2) and fails when a set gets worse than eval/baseline.json. Not part of the normal gates: the repository
+// builds and tests without the dataset. Dataset location: local.properties `formcoach.evalDatasetDir`
+// (default eval/dataset, filled by scripts/sync-eval-dataset.sh). `-PwriteBaseline` rewrites the baseline.
+tasks.register<JavaExec>("evalSavedSets") {
+    group = "verification"
+    description = "Replays saved real sets through the on-device pipeline and checks them against lifter ground truth."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("com.example.formcoach.core.eval.SavedSetEvalCliKt")
+    maxHeapSize = "4g"
+    val localProps = Properties()
+    val localPropsFile = rootProject.file("local.properties")
+    if (localPropsFile.exists()) localPropsFile.inputStream().use { localProps.load(it) }
+    val datasetDir = localProps.getProperty("formcoach.evalDatasetDir")?.takeIf { it.isNotBlank() }
+        ?: rootProject.file("eval/dataset").absolutePath
+    val evalArgs = mutableListOf(
+        datasetDir,
+        rootProject.file("eval/ground_truth.json").absolutePath,
+        rootProject.file("eval/baseline.json").absolutePath
+    )
+    if (project.hasProperty("writeBaseline")) evalArgs += "--write-baseline"
+    args(evalArgs)
 }

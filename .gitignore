@@ -26,3 +26,6 @@ local.properties
 app/src/main/assets/*.task
 *evaluation_bundle*
 !**/synthetic_fixtures/**
+
+# DEV-12 / OSS-2: real-recording eval dataset is synced from private storage, never committed
+/eval/dataset/
