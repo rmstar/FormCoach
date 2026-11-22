@@ -1,5 +1,6 @@
 package com.example.formcoach.audio
 
+import com.example.formcoach.core.cues.SpokenText
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -95,7 +96,7 @@ class AndroidSummarySpeaker(context: Context) : SummarySpeaker {
         runCatching {
             audioManager?.requestAudioFocus(focusRequest)
             val utteranceId = "debrief_summary_${UUID.randomUUID()}"
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            tts?.speak(SpokenText.forSpeech(text), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }
     }
 

@@ -182,7 +182,13 @@ data class UsageLedgerEntry(
     val cachedTokens: Int,
     val costUsd: Double,
     val timeToSummaryMs: Long,
-    val latencyMs: Long
+    val latencyMs: Long,
+    /** GEM-8: what started the request (see AiReviewTrigger); blank for entries written before 2026-11-22. */
+    val trigger: String = "",
+    /** GEM-8: requests sent for this review, including retries. */
+    val attempts: Int = 1,
+    /** GEM-8: how long each attempt took, in order (a stalled attempt shows as one long entry). */
+    val attemptMs: List<Long> = emptyList()
 )
 
 @Serializable

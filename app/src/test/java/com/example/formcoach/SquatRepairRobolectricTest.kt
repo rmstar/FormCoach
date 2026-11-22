@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -252,6 +253,71 @@ class SquatRepairRobolectricTest {
         val newest = reports.maxByOrNull { it.id }!!
         assertEquals("rules_only", newest.mode)
         assertEquals("SocketTimeoutException: timeout", newest.schemaFailedRawOutput)
+    }
+
+    @Test
+    fun `GEM-1 a second AI review of a set is ignored while one is running and usage records what started it`() {
+        val setId = seedSavedSquat(1_794_861_908_639L, LiftVariant.HIGH_BAR, pickedByLifter = true)
+        awaitSettingsLoaded()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val entered = java.util.concurrent.atomic.AtomicInteger(0)
+        val gated = object : com.example.formcoach.gemini.GeminiClient by fakeGemini {
+            override suspend fun generateDebrief(
+                request: com.example.formcoach.gemini.DebriefRequest,
+                onSummaryReady: (String) -> Unit
+            ): com.example.formcoach.gemini.GeminiDebriefResponse {
+                entered.incrementAndGet()
+                gate.await()
+                return fakeGemini.generateDebrief(request, onSummaryReady)
+            }
+        }
+        val pass = com.example.formcoach.pipeline.OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = gated,
+            settingsRepository = settingsRepository,
+            clock = FakeClock(1_794_861_908_639L)
+        )
+        fun review() = dsScope.async {
+            pass.reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+        fun <T> awaitDone(job: kotlinx.coroutines.Deferred<T>): T {
+            val deadline = System.currentTimeMillis() + 20_000L
+            while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(20L)
+            }
+            assertTrue("review finished in time", job.isCompleted)
+            return runBlocking { job.await() }
+        }
+
+        val first = review()
+        val deadline = System.currentTimeMillis() + 20_000L
+        while (entered.get() == 0 && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        assertEquals("the first review reached the AI", 1, entered.get())
+
+        // A second request for the same set while the first is waiting: nothing is sent.
+        assertEquals(null, awaitDone(review()))
+        assertEquals(1, entered.get())
+
+        gate.complete(Unit)
+        assertTrue(awaitDone(first) != null)
+        assertEquals(1, fakeGemini.callCount)
+
+        // Once it has finished, the set can be reviewed again.
+        assertTrue(awaitDone(review()) != null)
+        assertEquals(2, fakeGemini.callCount)
+
+        val ledger = runBlocking { settingsRepository.usageLedgerFlow.first() }.filter { it.setId == setId }
+        assertEquals(2, ledger.size)
+        assertTrue(ledger.all { it.trigger == "button" && it.attempts == 1 })
     }
 
     @Test

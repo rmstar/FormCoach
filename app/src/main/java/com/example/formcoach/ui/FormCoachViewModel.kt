@@ -91,6 +91,7 @@ import com.example.formcoach.gemini.PostRepEnrichmentRequest
 import com.example.formcoach.gemini.RealGeminiClient
 import com.example.formcoach.gemini.UploadGateDecision
 import com.example.formcoach.pipeline.FakeThermalMonitor
+import com.example.formcoach.pipeline.AiReviewTrigger
 import com.example.formcoach.pipeline.OfflinePosePass
 import com.example.formcoach.pipeline.ProcessedSetBundle
 import com.example.formcoach.pipeline.ReplaySpeedMode
@@ -566,6 +567,7 @@ class FormCoachController(
                 ?: if (deepHighDetail) ThinkingLevel.MEDIUM else null,
             overrideAgenticMode = variantOverride?.agenticMode,
             customPromptAddendum = customPromptAddendum,
+            trigger = AiReviewTrigger.BUTTON,
             onStreamingSummary = { partial ->
                 _reviewDetailState.value = _reviewDetailState.value.copy(streamingSummary = partial)
                 if (!spoke && partial.isNotBlank()) {
@@ -607,7 +609,7 @@ class FormCoachController(
             clock = clock
         )
         for (set in queued) {
-            val res = pass.reanalyzeExistingSet(setId = set.id, mode = DebriefMode.DEEP)
+            val res = pass.reanalyzeExistingSet(setId = set.id, mode = DebriefMode.DEEP, trigger = AiReviewTrigger.QUEUED_UPLOAD)
             if (res != null) drained += 1
         }
         val currentId = _reviewDetailState.value.setEntity?.id
@@ -1596,7 +1598,7 @@ class FormCoachController(
                     (rep == null || rep.mode == "rules_only")
             }
             for (s in recentRulesOnly) {
-                runCatching { pass.reanalyzeExistingSet(setId = s.id, mode = DebriefMode.DEEP) }
+                runCatching { pass.reanalyzeExistingSet(setId = s.id, mode = DebriefMode.DEEP, trigger = AiReviewTrigger.APP_START_RECENT_SETS) }
             }
         }
 

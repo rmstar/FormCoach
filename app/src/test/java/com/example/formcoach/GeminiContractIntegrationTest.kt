@@ -401,6 +401,47 @@ class GeminiContractIntegrationTest {
     }
 
     @Test
+    fun `GEM-8 a request that gets no answer followed by one that does is recorded as two attempts`() = runBlocking {
+        val req = buildSampleDebriefRequest()
+        val dto = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            req.liftType,
+            req.ruleEvaluation,
+            req.segmentedReps,
+            req.timeMapping
+        )
+        val clock = FakeClock(1_000L)
+        var calls = 0
+        val http = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                calls += 1
+                if (calls == 1) {
+                    // The read limit passes with no bytes from the server.
+                    clock.advanceByMs(120_000L)
+                    throw SocketTimeoutException("timeout")
+                }
+                clock.advanceByMs(17_000L)
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        wrapCandidateEnvelope(json.encodeToString(CoachReportDto.serializer(), dto))
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            })
+            .build()
+        val resp = RealGeminiClient({ "key_123" }, clock, http, "https://example.invalid/v1beta").generateDebrief(req)
+        assertTrue(resp.usedGemini)
+        assertEquals(1, resp.retryCount)
+        assertEquals(2, resp.attemptDurationsMs.size)
+        assertTrue("first attempt took the whole read limit: ${resp.attemptDurationsMs}", resp.attemptDurationsMs[0] >= 120_000L)
+        assertEquals(17_000L, resp.attemptDurationsMs[1])
+        assertEquals(120L, com.example.formcoach.core.config.ThresholdConfig.GEMINI_READ_TIMEOUT_SEC)
+    }
+
+    @Test
     fun `FakeGeminiClient exercises all schema and streaming failure modes deterministically`() = runBlocking {
         val req = buildSampleDebriefRequest()
         val fake = FakeGeminiClient(clock = FakeClock(5000L))

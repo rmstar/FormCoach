@@ -400,7 +400,8 @@ object CorpusBundleExporter {
                 overrideSamplingFps = v.samplingFps,
                 overrideVideoResolution = v.videoResolution,
                 overrideThinkingLevel = v.thinkingLevel,
-                overrideAgenticMode = v.agenticMode
+                overrideAgenticMode = v.agenticMode,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.DEV_EXPORT
             ) ?: return@mapNotNull null
 
             val dto = runCatching {

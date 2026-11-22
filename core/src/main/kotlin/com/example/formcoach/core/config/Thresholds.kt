@@ -903,10 +903,11 @@ data class ThresholdConfig(
         const val GEMINI_CONNECT_TIMEOUT_SEC = 20L
         const val GEMINI_WRITE_TIMEOUT_SEC = 120L
         /**
-         * Longest silence allowed while waiting for the review to start or continue streaming. Was 120 s; reviews
-         * of real sets have taken longer than that to produce their first text.
+         * Longest silence allowed while waiting for the review to start or continue streaming. Tried at 240 s on
+         * 2026-11-21; a request that got no answer then cost four minutes before its retry, which answered in
+         * 17 s (owner-confirmed back to 120 s, 2026-11-22).
          */
-        const val GEMINI_READ_TIMEOUT_SEC = 240L
+        const val GEMINI_READ_TIMEOUT_SEC = 120L
 
         val DEFAULTS = ThresholdConfig()
 

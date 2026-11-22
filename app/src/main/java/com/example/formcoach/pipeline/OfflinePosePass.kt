@@ -160,6 +160,34 @@ data class ProcessedSetBundle(
 private const val MIN_FRAMES_FOR_RAW_RECOVERY: Int = 30
 private const val OVERWRITTEN_RAW_FRACTION: Double = 0.90
 
+/** GEM-8: what started an AI review, recorded with its usage. */
+object AiReviewTrigger {
+    const val SET_END = "set_end"
+    const val BUTTON = "button"
+    const val APP_START_RECENT_SETS = "app_start_recent_sets"
+    const val QUEUED_UPLOAD = "queued_upload"
+    const val RECHECK = "recheck"
+    const val DEV_EXPORT = "dev_export"
+    const val UNSPECIFIED = "unspecified"
+}
+
+/**
+ * GEM-1: only one AI review of a set runs at a time. Two reviews of the same set ran side by side on
+ * 2026-11-22 (one waiting on a stalled request, one started while it waited) and both were paid for.
+ */
+object AiReviewGuard {
+    private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    /** True when the caller may start a review of this set; false when one is already running. */
+    fun tryStart(setId: Long): Boolean = inFlight.add(setId)
+
+    fun finish(setId: Long) {
+        inFlight.remove(setId)
+    }
+
+    fun isRunning(setId: Long): Boolean = setId in inFlight
+}
+
 class OfflinePosePass(
     private val context: Context,
     private val database: FormCoachDatabase,
@@ -585,7 +613,12 @@ class OfflinePosePass(
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
                 filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb
             )
-            val resp = geminiClient.generateDebrief(debriefReq, onStreamingSummary)
+            AiReviewGuard.tryStart(setId)
+            val resp = try {
+                geminiClient.generateDebrief(debriefReq, onStreamingSummary)
+            } finally {
+                AiReviewGuard.finish(setId)
+            }
             usedGemini = resp.usedGemini
             timeToSummaryMs = resp.timeToSummaryMs
             totalGeminiLatencyMs = resp.totalLatencyMs
@@ -620,7 +653,10 @@ class OfflinePosePass(
                         cachedTokens = resp.usageMetadata.cachedContentTokenCount,
                         costUsd = actualCostUsd,
                         timeToSummaryMs = timeToSummaryMs,
-                        latencyMs = totalGeminiLatencyMs
+                        latencyMs = totalGeminiLatencyMs,
+                        trigger = AiReviewTrigger.SET_END,
+                        attempts = resp.retryCount + 1,
+                        attemptMs = resp.attemptDurationsMs
                     ),
                     calibratedMultiplier = costEstimator.currentCalibrationMultiplier()
                 )
@@ -853,6 +889,10 @@ class OfflinePosePass(
      * Re-analyzes an already-recorded set (e.g. queued offline set, Quick Flash debrief,
      * Deep re-analyze with MEDIUM thinking + HIGH media resolution, or DEV-5/DEV-7 variant override).
      */
+    /**
+     * Runs the AI review of a saved set. Returns null without sending anything when a review of the same set
+     * is already running (GEM-1).
+     */
     suspend fun reanalyzeExistingSet(
         setId: Long,
         mode: DebriefMode,
@@ -862,7 +902,31 @@ class OfflinePosePass(
         overrideThinkingLevel: ThinkingLevel? = null,
         overrideAgenticMode: Boolean? = null,
         customPromptAddendum: String? = null,
+        trigger: String = AiReviewTrigger.UNSPECIFIED,
         onStreamingSummary: (String) -> Unit = {}
+    ): CoachReportEntity? {
+        if (!AiReviewGuard.tryStart(setId)) return null
+        return try {
+            reanalyzeExistingSetUnguarded(
+                setId, mode, overrideModelId, overrideSamplingFps, overrideVideoResolution, overrideThinkingLevel,
+                overrideAgenticMode, customPromptAddendum, trigger, onStreamingSummary
+            )
+        } finally {
+            AiReviewGuard.finish(setId)
+        }
+    }
+
+    private suspend fun reanalyzeExistingSetUnguarded(
+        setId: Long,
+        mode: DebriefMode,
+        overrideModelId: String?,
+        overrideSamplingFps: Int?,
+        overrideVideoResolution: MediaResolution?,
+        overrideThinkingLevel: ThinkingLevel?,
+        overrideAgenticMode: Boolean?,
+        customPromptAddendum: String?,
+        trigger: String,
+        onStreamingSummary: (String) -> Unit
     ): CoachReportEntity? = withContext(Dispatchers.IO) {
         val dao = database.dao()
         val setEntity = dao.getSetById(setId) ?: return@withContext null
@@ -1112,7 +1176,10 @@ class OfflinePosePass(
                     cachedTokens = resp.usageMetadata.cachedContentTokenCount,
                     costUsd = actualCost,
                     timeToSummaryMs = resp.timeToSummaryMs,
-                    latencyMs = resp.totalLatencyMs
+                    latencyMs = resp.totalLatencyMs,
+                    trigger = trigger,
+                    attempts = resp.retryCount + 1,
+                    attemptMs = resp.attemptDurationsMs
                 ),
                 calibratedMultiplier = estimator.currentCalibrationMultiplier()
             )
@@ -1737,7 +1804,7 @@ class OfflinePosePass(
                 )
             }
             if (allowAiReanalysis && finalReps.any { it.counted && !it.isFailedRep } && geminiClient != null) {
-                runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP) }
+                runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP, trigger = AiReviewTrigger.RECHECK) }
             }
         } else if (finalReps.any { it.counted && !it.isFailedRep }) {
             // Reconcile existing AI report's measured issues with repaired rep count & rule evaluation.

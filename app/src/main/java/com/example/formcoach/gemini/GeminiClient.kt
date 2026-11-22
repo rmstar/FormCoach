@@ -104,7 +104,9 @@ data class GeminiDebriefResponse(
     val usageMetadata: UsageMetadata,
     val validationErrors: List<String> = emptyList(),
     val retryCount: Int = 0,
-    val schemaFailedRawOutput: String? = null
+    val schemaFailedRawOutput: String? = null,
+    /** GEM-8: how long each request attempt took, in order; a stalled attempt shows as one long entry. */
+    val attemptDurationsMs: List<Long> = emptyList()
 )
 
 /**
@@ -741,9 +743,14 @@ class RealGeminiClient(
         var repairNote: String? = null
         var lastFailedCandidateText: String? = null
         val maxNonTransientAttempts = 2
+        val attemptDurationsMs = mutableListOf<Long>()
+        var attemptStartedAtMs = startMs
 
         try {
             while (nonTransientAttempts < maxNonTransientAttempts) {
+                val attemptNowMs = clock.nowMs()
+                if (totalCalls > 0) attemptDurationsMs += attemptNowMs - attemptStartedAtMs
+                attemptStartedAtMs = attemptNowMs
                 totalCalls += 1
                 val summaryExtractor = StreamingSummaryExtractor()
                 summaryEmittedAtMs = null
@@ -860,7 +867,8 @@ class RealGeminiClient(
                                 timeToSummaryMs = summaryEmittedAtMs,
                                 totalLatencyMs = totalMs,
                                 usageMetadata = usage,
-                                retryCount = totalCalls - 1
+                                retryCount = totalCalls - 1,
+                                attemptDurationsMs = attemptDurationsMs + (clock.nowMs() - attemptStartedAtMs)
                             )
                             recordInspectorSnapshot(request, resp, clock.nowMs())
                             return@withContext resp
@@ -909,7 +917,8 @@ class RealGeminiClient(
             totalLatencyMs = clock.nowMs() - startMs,
             usageMetadata = UsageMetadata(0, 0),
             retryCount = totalCalls,
-            schemaFailedRawOutput = lastFailedCandidateText
+            schemaFailedRawOutput = lastFailedCandidateText,
+            attemptDurationsMs = if (totalCalls > 0) attemptDurationsMs + (clock.nowMs() - attemptStartedAtMs) else emptyList()
         )
         recordInspectorSnapshot(request, fallbackResp, clock.nowMs())
         fallbackResp

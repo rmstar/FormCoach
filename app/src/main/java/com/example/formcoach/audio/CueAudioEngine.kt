@@ -1,5 +1,6 @@
 package com.example.formcoach.audio
 
+import com.example.formcoach.core.cues.SpokenText
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -232,7 +233,7 @@ class AndroidCueAudioEngine(
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, clampedVol)
                 }
-                activeTts.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "live_cue_${clock.nowMs()}")
+                activeTts.speak(SpokenText.forSpeech(clean), TextToSpeech.QUEUE_FLUSH, params, "live_cue_${clock.nowMs()}")
             }
         }
 
