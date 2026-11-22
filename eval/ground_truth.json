@@ -1,5 +1,5 @@
 {
-  "datasetVersion": "v2",
+  "datasetVersion": "v3",
   "sets": [
     {"setId": 1, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 0, "repsInStoredClip": 0, "failedReps": 0, "confirmedByLifter": true, "note": "Recording stops before any rep."},
     {"setId": 2, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 5, "failedReps": 0, "confirmedByLifter": true},
@@ -40,6 +40,11 @@
     {"setId": 43, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 1, "failedReps": 0, "confirmedByLifter": true},
     {"setId": 44, "lift": "BACK_SQUAT", "variant": "BOX_SSB", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true},
     {"setId": 45, "lift": "BACK_SQUAT", "variant": "BOX_SSB", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true, "note": "Another person in the foreground; the tracker followed the wrong person."},
-    {"setId": 46, "lift": "BACK_SQUAT", "variant": "BOX_SSB", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true}
+    {"setId": 46, "lift": "BACK_SQUAT", "variant": "BOX_SSB", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true},
+    {"setId": 47, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "AI review counted 7 (most likely the re-rack)."},
+    {"setId": 48, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true},
+    {"setId": 49, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Recovered after an app crash and tracked from the video, not live."},
+    {"setId": 50, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Phone tracking missed the first reps; AI review counted 7."},
+    {"setId": 51, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Recovered after an app crash and tracked from the video, not live."}
   ]
 }

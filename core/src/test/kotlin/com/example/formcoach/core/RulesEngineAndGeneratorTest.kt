@@ -31,7 +31,8 @@ class RulesEngineAndGeneratorTest {
         velocityDecayLastRep: Double = 0.0,
         faults: List<FaultInjection> = emptyList(),
         baseline: PersonalBaseline? = null,
-        squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION
+        squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
+        thresholds: com.example.formcoach.core.config.ThresholdConfig = com.example.formcoach.core.config.ThresholdConfig.DEFAULTS
     ): Set<String> {
         val spec = SyntheticSetSpec(
             liftType = liftType,
@@ -53,7 +54,8 @@ class RulesEngineAndGeneratorTest {
             scalePxPerCm = localized.scalePxPerCm,
             profileHeightCm = anthropometry.heightCm,
             baseline = baseline,
-            squatDepthMode = squatDepthMode
+            squatDepthMode = squatDepthMode,
+            thresholds = thresholds
         )
         val repFaults = setEval.repEvaluations.flatMap { it.faults }.map { it.faultId }
         val setFaults = setEval.setLevelFaults.map { it.faultId }
@@ -178,13 +180,21 @@ class RulesEngineAndGeneratorTest {
             Triple("BP-7", 167.0, 152.0) // threshold 165.0 deg lockout elbow
         )
 
+        // BP-4 is switched off by default (owner decision 2026-11-22); its rule is still checked with it on.
+        val bp4On = com.example.formcoach.core.config.ThresholdConfig.DEFAULTS.withOverride("bp4HipRiseCheckEnabled", 1.0)
+        assertFalse(
+            "BP-4 must not fire with the default settings",
+            "BP-4" in runSetAndEvaluate(liftType = LiftType.BENCH_PRESS, repCount = 1, faults = listOf(FaultInjection("BP-4", 8.0)))
+        )
         for (anth in Anthropometry.entries) {
             for ((faultId, negBoundary, posBoundary) in cases) {
+                val th = if (faultId == "BP-4") bp4On else com.example.formcoach.core.config.ThresholdConfig.DEFAULTS
                 val negResult = runSetAndEvaluate(
                     liftType = LiftType.BENCH_PRESS,
                     anthropometry = anth,
                     repCount = 1,
-                    faults = listOf(FaultInjection(faultId, negBoundary))
+                    faults = listOf(FaultInjection(faultId, negBoundary)),
+                    thresholds = th
                 )
                 assertFalse("Expected $faultId NOT to trigger at $negBoundary ($anth), got $negResult", faultId in negResult)
 
@@ -192,7 +202,8 @@ class RulesEngineAndGeneratorTest {
                     liftType = LiftType.BENCH_PRESS,
                     anthropometry = anth,
                     repCount = 1,
-                    faults = listOf(FaultInjection(faultId, posBoundary))
+                    faults = listOf(FaultInjection(faultId, posBoundary)),
+                    thresholds = th
                 )
                 assertTrue("Expected $faultId TO trigger at $posBoundary ($anth), got $posResult", faultId in posResult)
             }

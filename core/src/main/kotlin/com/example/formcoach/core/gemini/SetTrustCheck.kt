@@ -53,29 +53,31 @@ object SetTrustCheck {
 
     /**
      * @param measuredRepCount reps the on-device pass measured, before any AI rep-count fixup.
+     * @param keptMeasuredRepCount measured reps still kept after the AI rep-count fixup (REP-AI-2).
      * @param lifterLost the on-device pass itself judged the lifter lost (count-only, or tracking lost in the reps).
      * @param lifterSeen a person was in the picture for at least part of the recording.
      * @param aiReviewed an AI review of the video succeeded.
      * @param aiObservedRepCount the reps the AI review counted; null when it did not say.
-     * @param aiCountMatchesMeasured the AI count equals the measured reps kept after its fixup (it agreed, or it
-     *   named exactly the reps to drop).
      * @param aiDetectedLift the lift the AI review saw; null when it did not say or said "other".
      */
     fun evaluate(
         selectedLift: LiftType,
         measuredRepCount: Int,
+        keptMeasuredRepCount: Int,
         lifterLost: Boolean,
         lifterSeen: Boolean,
         aiReviewed: Boolean,
         aiObservedRepCount: Int?,
-        aiCountMatchesMeasured: Boolean,
         aiDetectedLift: LiftType?
     ): SetTrustVerdict {
         val reason = when {
             aiReviewed && aiDetectedLift != null && aiDetectedLift != selectedLift -> SetAnalysisReason.DIFFERENT_LIFT
+            // Measured reps are shown: the set is measured, whatever the AI counted (its count is a note).
+            keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
             lifterLost -> SetAnalysisReason.LIFTER_LOST
             measuredRepCount == 0 && lifterSeen -> SetAnalysisReason.NO_REPS_FOUND
-            aiReviewed && aiObservedRepCount != null && !aiCountMatchesMeasured -> SetAnalysisReason.AI_COUNT_DIFFERS
+            // The phone measured reps but the AI's count replaced them (it saw reps the phone missed).
+            measuredRepCount > 0 -> SetAnalysisReason.AI_COUNT_DIFFERS
             else -> SetAnalysisReason.NONE
         }
         val source = when {

@@ -117,13 +117,13 @@ class GeminiFallbackContractTest {
     private fun trust(
         selected: LiftType = LiftType.BACK_SQUAT,
         measured: Int = 8,
+        kept: Int = measured,
         lost: Boolean = false,
         seen: Boolean = true,
         reviewed: Boolean = true,
         aiCount: Int? = 8,
-        matches: Boolean = true,
         aiLift: LiftType? = LiftType.BACK_SQUAT
-    ) = SetTrustCheck.evaluate(selected, measured, lost, seen, reviewed, aiCount, matches, aiLift)
+    ) = SetTrustCheck.evaluate(selected, measured, kept, lost, seen, reviewed, aiCount, aiLift)
 
     @Test
     fun `one rule for every lift decides whether the on-device analysis stands`() {
@@ -133,9 +133,13 @@ class GeminiFallbackContractTest {
             assertEquals(SetAnalysisReason.NONE, ok.reason)
             // No AI review at all: a set that was measured stands.
             assertTrue(trust(selected = lift, reviewed = false, aiCount = null, aiLift = null).measuredOnDevice)
+            // The AI counted 7 but the phone's 6 measured reps were kept (today's 1:07 PM bench): measured.
+            assertTrue(trust(selected = lift, measured = 6, kept = 6, aiCount = 7, aiLift = lift).measuredOnDevice)
+            // The AI named a false rep and it was dropped: still measured.
+            assertTrue(trust(selected = lift, measured = 2, kept = 1, aiCount = 1, aiLift = lift).measuredOnDevice)
 
             // Another person in the picture: nothing found on the phone, the AI saw 8 (7:46 PM box squat).
-            val wrongPerson = trust(selected = lift, measured = 0, aiCount = 8, matches = false, aiLift = lift)
+            val wrongPerson = trust(selected = lift, measured = 0, aiCount = 8, aiLift = lift)
             assertEquals(SetAnalysisSource.AI_ESTIMATE, wrongPerson.source)
             assertEquals(SetAnalysisReason.NO_REPS_FOUND, wrongPerson.reason)
             // The same set before its AI review has run.
@@ -144,17 +148,17 @@ class GeminiFallbackContractTest {
             assertEquals(SetAnalysisReason.NO_REPS_FOUND, pending.reason)
 
             // Lifter lost behind the plates (6:31 PM close-grip bench: 3 counted, 8 done).
-            val lostSet = trust(selected = lift, measured = 0, lost = true, aiCount = 8, matches = false, aiLift = lift)
+            val lostSet = trust(selected = lift, measured = 0, lost = true, aiCount = 8, aiLift = lift)
             assertEquals(SetAnalysisSource.AI_ESTIMATE, lostSet.source)
             assertEquals(SetAnalysisReason.LIFTER_LOST, lostSet.reason)
 
-            // The AI counted differently and could not say which reps were wrong.
-            val differs = trust(selected = lift, measured = 8, aiCount = 7, matches = false, aiLift = lift)
-            assertEquals(SetAnalysisSource.AI_ESTIMATE, differs.source)
-            assertEquals(SetAnalysisReason.AI_COUNT_DIFFERS, differs.reason)
+            // The phone missed part of the set, so the AI's count replaced its 3 reps (today's 1:18 PM bench).
+            val replaced = trust(selected = lift, measured = 3, kept = 0, aiCount = 7, aiLift = lift)
+            assertEquals(SetAnalysisSource.AI_ESTIMATE, replaced.source)
+            assertEquals(SetAnalysisReason.AI_COUNT_DIFFERS, replaced.reason)
         }
         // Filmed as a squat, the AI saw a deadlift (6:41 PM): not settled here, the set is re-run as a deadlift.
-        val wrongLift = trust(selected = LiftType.BACK_SQUAT, measured = 6, aiCount = 7, matches = false, aiLift = LiftType.DEADLIFT)
+        val wrongLift = trust(selected = LiftType.BACK_SQUAT, measured = 6, aiCount = 7, aiLift = LiftType.DEADLIFT)
         assertEquals(SetAnalysisReason.DIFFERENT_LIFT, wrongLift.reason)
         assertEquals(SetAnalysisSource.NOT_ANALYZED, wrongLift.source)
         // An empty recording with nobody in it is not a failed analysis.

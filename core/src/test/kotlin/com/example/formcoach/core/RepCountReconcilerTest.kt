@@ -216,24 +216,70 @@ class RepCountReconcilerTest {
         assertEquals(listOf(1, 3), remapped.single().reps)
     }
 
-    @Test
-    fun `reconciler converts whole set to count-only when AI sees more reps (owner option b)`() {
-        val reps = (1..2).map { fakeRep(it) }
-        val result = RepCountReconciler.reconcile(
-            segmentedReps = reps,
+    // fakeRep(n) covers recording time (n - 1) * 3000 + 500 .. + 2500 ms.
+    private fun aiMore(phoneReps: Int, aiCount: Int, aiTimes: List<Pair<Long, Long>>, note: String? = null) =
+        RepCountReconciler.reconcile(
+            segmentedReps = (1..phoneReps).map { fakeRep(it) },
             existingCountOnlyReps = 0,
-            feedback = AiRepCountFeedback(
-                observedRepCount = 8,
-                falseRepIndices = emptyList(),
-                repCountNote = "Camera missed 6 reps behind the plates."
-            )
+            feedback = AiRepCountFeedback(observedRepCount = aiCount, falseRepIndices = emptyList(), repCountNote = note),
+            aiRepTimesRawMs = aiTimes
         )
-        assertEquals(RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY, result.outcome)
-        assertTrue(result.wasAdjusted)
-        assertTrue(result.keptMeasuredReps.isEmpty())
-        assertEquals(8, result.countOnlyReps)
-        assertEquals(8, result.finalRepCount)
-        assertEquals("Camera missed 6 reps behind the plates.", result.note)
+
+    @Test
+    fun `REP-AI-2 the AI's higher count replaces the phone's reps only when it places reps outside the stretch they cover`() {
+        // The phone saw 2 reps (0.5-6.0 s); the AI saw 8 and puts six of them after that stretch: the phone
+        // missed part of the set, so the set becomes the AI's count.
+        val missedPart = aiMore(
+            phoneReps = 2,
+            aiCount = 8,
+            aiTimes = (0 until 8).map { 500L + it * 3000L to 3000L + it * 3000L },
+            note = "Camera missed 6 reps behind the plates."
+        )
+        assertEquals(RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY, missedPart.outcome)
+        assertTrue(missedPart.wasAdjusted)
+        assertTrue(missedPart.keptMeasuredReps.isEmpty())
+        assertEquals(8, missedPart.countOnlyReps)
+        assertEquals(8, missedPart.finalRepCount)
+        assertEquals("Camera missed 6 reps behind the plates.", missedPart.note)
+
+        // 2026-11-22 1:18 PM bench: the phone found 3 reps late in the set, the AI 7 with four before them.
+        val lateReps = RepCountReconciler.reconcile(
+            segmentedReps = (5..7).map { fakeRep(it) }, // 12.5-21.0 s
+            existingCountOnlyReps = 0,
+            feedback = AiRepCountFeedback(observedRepCount = 7, falseRepIndices = emptyList(), repCountNote = null),
+            aiRepTimesRawMs = (0 until 7).map { 500L + it * 3000L to 3000L + it * 3000L }
+        )
+        assertEquals(RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY, lateReps.outcome)
+        assertEquals(7, lateReps.countOnlyReps)
+    }
+
+    @Test
+    fun `REP-AI-2 the phone's measured reps are kept when the AI just counts one more`() {
+        // 2026-11-22 1:07 PM bench: six measured reps (0.5-18.0 s); the AI counted seven, its seventh being
+        // the re-rack right at the end. One rep outside the stretch is not enough to discard six measured reps.
+        val reRackCounted = aiMore(
+            phoneReps = 6,
+            aiCount = 7,
+            aiTimes = (0 until 6).map { 500L + it * 3000L to 3000L + it * 3000L } + (18_200L to 20_500L)
+        )
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, reRackCounted.outcome)
+        assertFalse(reRackCounted.wasAdjusted)
+        assertEquals(6, reRackCounted.keptMeasuredReps.count { it.counted })
+        assertEquals(0, reRackCounted.countOnlyReps)
+        assertEquals(6, reRackCounted.finalRepCount)
+
+        // The extra rep overlapping the phone's last rep is not outside at all.
+        assertEquals(
+            RepCountReconciliationOutcome.UNCHANGED,
+            aiMore(6, 7, (0 until 6).map { 500L + it * 3000L to 3000L + it * 3000L } + (17_500L to 20_500L)).outcome
+        )
+        // With no rep times from the AI nothing shows that the phone missed part of the set.
+        val noTimes = aiMore(phoneReps = 2, aiCount = 8, aiTimes = emptyList())
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, noTimes.outcome)
+        assertEquals(2, noTimes.finalRepCount)
+        // The number of reps outside that it takes is a named setting.
+        assertEquals(2.0, ThresholdConfig.DEFAULTS.gemAiMinRepsOutsidePhoneSpan, 1e-9)
+        assertTrue(ThresholdConfig.DESCRIPTORS.any { it.key == "gemAiMinRepsOutsidePhoneSpan" })
     }
 
     @Test

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -304,6 +305,8 @@ class CountOnlyBenchRobolectricTest {
         }
         composeRule.onNodeWithTag("review_count_only_reps", useUnmergedTree = true).assertTextEquals("5")
         composeRule.onNodeWithTag("review_set_status").assertTextEquals("Rep Count Only")
+        // The card is one line until tapped
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
         composeRule.onNodeWithTag("review_count_only_reason", useUnmergedTree = true)
             .assertTextContains("lost sight of your arm", substring = true)
         composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)

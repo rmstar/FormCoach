@@ -457,16 +457,25 @@ class SquatRepairRobolectricTest {
     }
 
     @Test
-    fun `FB-5 FB-7 FB-8 when the AI counts differently the set is an AI estimate with its rep times in recording time`() {
-        val setId = seedSavedSquat(1_794_861_908_639L, LiftVariant.HIGH_BAR, pickedByLifter = true)
+    fun `FB-5 FB-7 FB-8 when the AI saw reps the phone missed the set is an AI estimate with its rep times in recording time`() {
+        // Three squats, then the lifter stays in view for 14 s more.
+        val squatSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, leadOutSec = 14.0)
+        val setId = seedSavedSet(
+            epoch = 1_794_861_908_639L,
+            frames = SyntheticLiftGenerator.generateRawFrames(squatSpec),
+            storedLift = LiftType.BACK_SQUAT,
+            storedVariant = LiftVariant.HIGH_BAR,
+            scalePxPerCm = squatSpec.scalePxPerCm
+        )
         awaitSettingsLoaded()
         val dao = database.dao()
-        // Trim starts 1.5 s into the recording, so clip second 2.0 is recording time 3.5 s.
+        // Trim starts 1.5 s into the recording, so clip second 16.0 is recording time 17.5 s.
         runBlocking { dao.updateSet(dao.getSetById(setId)!!.copy(trimmedStartMs = 1_500L)) }
         fakeGemini.simulatedDetectedLift = "BACK_SQUAT"
         fakeGemini.simulatedObservedRepCount = 5
+        // The AI places all five reps after the stretch the phone's three reps cover.
         fakeGemini.simulatedRepTimes = (0 until 5).map {
-            com.example.formcoach.core.gemini.IssueTimestampRangeDto(2.0 + it * 1.5, 3.0 + it * 1.5)
+            com.example.formcoach.core.gemini.IssueTimestampRangeDto(16.0 + it * 1.5, 17.0 + it * 1.5)
         }
         fakeGemini.simulatedLifterBox = com.example.formcoach.core.gemini.LifterBoxDto(0.25, 0.05, 0.75, 0.98)
 
@@ -491,9 +500,31 @@ class SquatRepairRobolectricTest {
             set.aiRepTimesJson!!
         )
         assertEquals(5, times.size)
-        assertEquals(com.example.formcoach.core.gemini.AiRepTime(3_500L, 4_500L), times.first())
+        assertEquals(com.example.formcoach.core.gemini.AiRepTime(17_500L, 18_500L), times.first())
         assertTrue(set.aiLifterBoxJson!!.contains("0.25"))
         assertEquals(1, fakeGemini.callCount)
+    }
+
+    @Test
+    fun `REP-AI-2 FB-7 when the AI just counts more the phone's measured reps are kept and the set stays measured`() {
+        val setId = seedSavedSquat(1_794_861_908_639L, LiftVariant.HIGH_BAR, pickedByLifter = true)
+        awaitSettingsLoaded()
+        val dao = database.dao()
+        fakeGemini.simulatedDetectedLift = "BACK_SQUAT"
+        // The AI says 4 where the phone measured 3, and gives no usable rep times.
+        fakeGemini.simulatedObservedRepCount = 4
+        onIo {
+            fallbackPass().reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+        val set = runBlocking { dao.getSetById(setId) }!!
+        assertEquals(3, runBlocking { dao.getRepsForSet(setId) }.count { it.counted })
+        assertEquals(0, set.countOnlyReps)
+        assertEquals("MEASURED", set.analysisSource)
+        assertEquals("NONE", set.analysisReason)
     }
 
     @Test

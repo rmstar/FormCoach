@@ -263,6 +263,12 @@ data class ReviewOverlayThresholds(
     val frmBenchStraightOnMaxTorsoXRatio: Double = 0.35,
     /** REP-AI-1: ignore AI-reported rep counts above this plausible single-set cap so a bad number never corrupts a set. */
     val gemAiRepCountMaxPlausibleReps: Double = 50.0,
+    /**
+     * REP-AI-2 (owner decision 2026-11-22): when the AI review counts more reps than the phone measured, the
+     * phone's reps are kept unless the AI places at least this many reps outside the stretch of the recording
+     * that the phone's reps cover (the phone then missed part of the set).
+     */
+    val gemAiMinRepsOutsidePhoneSpan: Double = 2.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0
 )
@@ -554,6 +560,12 @@ data class ThresholdConfig(
     val bp2MaxForearmAngleFromVerticalDeg: Double = 15.0,
     val bp3MinCranialTravelCm: Double = 3.0,
     val bp4MaxHipRiseCm: Double = 3.0,
+    /**
+     * BP-4 switch (owner decision 2026-11-22): 0 = the hips-off-the-bench check is off, 1 = on. Off by default:
+     * it fired on 7 of 8 measured bench sets although the glutes stayed on the pad; the hip point is hidden by
+     * the bench and plates, and an arch moves it. To be revisited with camera framing guidance.
+     */
+    val bp4HipRiseCheckEnabled: Double = 0.0,
     val bp5MinTouchDwellMs: Double = 80.0,
     val bp5MaxReversalAccelCmPerS2: Double = 260.0,
     val bp6MaxWristExtensionDeg: Double = 30.0,
@@ -670,6 +682,7 @@ data class ThresholdConfig(
         "bp2MaxForearmAngleFromVerticalDeg" to bp2MaxForearmAngleFromVerticalDeg,
         "bp3MinCranialTravelCm" to bp3MinCranialTravelCm,
         "bp4MaxHipRiseCm" to bp4MaxHipRiseCm,
+        "bp4HipRiseCheckEnabled" to bp4HipRiseCheckEnabled,
         "bp5MinTouchDwellMs" to bp5MinTouchDwellMs,
         "bp5MaxReversalAccelCmPerS2" to bp5MaxReversalAccelCmPerS2,
         "bp6MaxWristExtensionDeg" to bp6MaxWristExtensionDeg,
@@ -739,6 +752,7 @@ data class ThresholdConfig(
         "frmBenchStraightOnMinShoulderTorsoRatio" to frmBenchStraightOnMinShoulderTorsoRatio,
         "frmBenchStraightOnMaxTorsoXRatio" to frmBenchStraightOnMaxTorsoXRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
+        "gemAiMinRepsOutsidePhoneSpan" to gemAiMinRepsOutsidePhoneSpan,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
@@ -823,6 +837,7 @@ data class ThresholdConfig(
     val frmBenchStraightOnMinShoulderTorsoRatio: Double get() = reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio
     val frmBenchStraightOnMaxTorsoXRatio: Double get() = reviewOverlay.frmBenchStraightOnMaxTorsoXRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
+    val gemAiMinRepsOutsidePhoneSpan: Double get() = reviewOverlay.gemAiMinRepsOutsidePhoneSpan
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
@@ -987,6 +1002,7 @@ data class ThresholdConfig(
                 bp2MaxForearmAngleFromVerticalDeg = map["bp2MaxForearmAngleFromVerticalDeg"] ?: d.bp2MaxForearmAngleFromVerticalDeg,
                 bp3MinCranialTravelCm = map["bp3MinCranialTravelCm"] ?: d.bp3MinCranialTravelCm,
                 bp4MaxHipRiseCm = map["bp4MaxHipRiseCm"] ?: d.bp4MaxHipRiseCm,
+                bp4HipRiseCheckEnabled = map["bp4HipRiseCheckEnabled"] ?: d.bp4HipRiseCheckEnabled,
                 bp5MinTouchDwellMs = map["bp5MinTouchDwellMs"] ?: d.bp5MinTouchDwellMs,
                 bp5MaxReversalAccelCmPerS2 = map["bp5MaxReversalAccelCmPerS2"] ?: d.bp5MaxReversalAccelCmPerS2,
                 bp6MaxWristExtensionDeg = map["bp6MaxWristExtensionDeg"] ?: d.bp6MaxWristExtensionDeg,
@@ -1034,6 +1050,8 @@ data class ThresholdConfig(
                     frmBenchStraightOnMinShoulderTorsoRatio = map["frmBenchStraightOnMinShoulderTorsoRatio"] ?: d.reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio,
                     frmBenchStraightOnMaxTorsoXRatio = map["frmBenchStraightOnMaxTorsoXRatio"] ?: d.reviewOverlay.frmBenchStraightOnMaxTorsoXRatio,
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
+                    gemAiMinRepsOutsidePhoneSpan = map["gemAiMinRepsOutsidePhoneSpan"]
+                        ?: d.reviewOverlay.gemAiMinRepsOutsidePhoneSpan,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(

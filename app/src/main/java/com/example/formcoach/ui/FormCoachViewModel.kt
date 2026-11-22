@@ -1502,6 +1502,8 @@ class FormCoachController(
 
         // 1. Remove synthetic placeholder sets (24-byte dummy MP4s) on real device launch
         for (s in existingSets) {
+            // NFR-8: never re-check saved sets while a set is being filmed.
+            com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             val vidFile = s.videoUri?.let(::File)
             val isSyntheticPlaceholder = vidFile != null &&
                 vidFile.name.startsWith("set_") &&
@@ -1528,6 +1530,8 @@ class FormCoachController(
         // 2a. Low Bar is only kept when the lifter picked it: relabel earlier auto-detected Low Bar squats as High Bar
         // and re-run their on-device form checks (idempotent; no AI call).
         for (s in dao.getAllSets()) {
+            // NFR-8: never re-check saved sets while a set is being filmed.
+            com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             if (s.lift == LiftType.BACK_SQUAT.name && s.variant == LiftVariant.LOW_BAR.name && !s.variantUserSelected) {
                 dao.updateSetVariant(s.id, LiftVariant.HIGH_BAR.name, userSelected = false)
                 runCatching { pass.repairSetSegmentationFromLandmarks(s.id, allowAiReanalysis = false) }
@@ -1542,6 +1546,8 @@ class FormCoachController(
         )
         val repairPrefs = context.getSharedPreferences(HISTORY_REPAIR_PREFS, android.content.Context.MODE_PRIVATE)
         for (s in remainingSets) {
+            // NFR-8: never re-check saved sets while a set is being filmed.
+            com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             val reps = dao.getRepsForSet(s.id)
             val latestReport = dao.getLatestReportForSet(s.id)
             val lmFile = s.landmarkFileUri?.let(::File)
@@ -1800,7 +1806,7 @@ class FormCoachController(
          * v17: a pause in the start position at the bar no longer ends the set (SEG-4), and the trim window
          * covers every moment the lifter is set up at the bar (REC-2/REC-3).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 19
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 20
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

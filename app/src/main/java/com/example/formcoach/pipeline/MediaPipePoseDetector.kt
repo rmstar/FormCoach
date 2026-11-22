@@ -86,7 +86,7 @@ class MediaPipePoseDetector(
         for (delegate in listOf(Delegate.GPU, Delegate.CPU)) {
             try {
                 val baseOptions = BaseOptions.builder()
-                    .setModelAssetPath(assetName)
+                    .setModelAssetBuffer(PoseModelBuffers.get(assetName) { context.assets.open(assetName) })
                     .setDelegate(delegate)
                     .build()
                 val optionsBuilder = PoseLandmarker.PoseLandmarkerOptions.builder()

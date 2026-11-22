@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -209,6 +210,11 @@ class AiRepCountFixupRobolectricTest {
         val rawVideo = File(tempDir, "deadlift_partial_3of8.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
 
         fakeGemini.simulatedObservedRepCount = 8
+        // REP-AI-2 (2026-11-22): the AI's count replaces the phone's reps only when it places reps outside
+        // the stretch they cover; here it sees eight reps starting right at the beginning of the clip.
+        fakeGemini.simulatedRepTimes = (0 until 8).map {
+            com.example.formcoach.core.gemini.IssueTimestampRangeDto(0.02 + it * 0.1, 0.10 + it * 0.1)
+        }
         fakeGemini.simulatedFalseRepIndices = emptyList()
         fakeGemini.simulatedRepCountNote = "Camera missed 5 reps behind the plates; 8 completed reps visible."
 
@@ -254,6 +260,9 @@ class AiRepCountFixupRobolectricTest {
             composeRule.onAllNodesWithTag("review_count_only_card").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("review_count_only_reps", useUnmergedTree = true).assertTextEquals("8")
+        // The card is one line until tapped
+        assertTrue(composeRule.onAllNodesWithTag("review_ai_rep_count_note", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
         composeRule.onNodeWithTag("review_ai_rep_count_note", useUnmergedTree = true)
             .assertTextContains("missed 5 reps", substring = true)
         assertTrue(composeRule.onAllNodesWithTag("tile_review_avg_speed").fetchSemanticsNodes().isEmpty())

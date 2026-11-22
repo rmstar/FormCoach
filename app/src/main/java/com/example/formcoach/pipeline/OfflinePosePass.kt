@@ -726,7 +726,8 @@ class OfflinePosePass(
                 segmentedReps = segmentedReps,
                 existingCountOnlyReps = effectiveCountOnlyReps,
                 feedback = RepCountReconciler.extractFeedback(effectiveReportDto),
-                thresholds = request.thresholds
+                thresholds = request.thresholds,
+                aiRepTimesRawMs = aiRepTimesRawMs(rawReportJson, timeMapping)
             )
             if (repReconciled.wasAdjusted) {
                 effectiveReps = repReconciled.keptMeasuredReps
@@ -932,6 +933,13 @@ class OfflinePosePass(
         return result
     }
 
+    /** REP-AI-2: the AI review's rep times in raw recording time; empty unless it gave one per counted rep. */
+    private fun aiRepTimesRawMs(reportRawJson: String?, timeMapping: RecordingTimeMapping): List<Pair<Long, Long>> {
+        if (reportRawJson.isNullOrBlank()) return emptyList()
+        return GeminiContract.validateAndParseReport(reportRawJson, timeMapping).repTimes
+            .map { it.rawStartMs to it.rawEndMs }
+    }
+
     /**
      * FB-1, FB-7, FB-8: after reps and reports are stored, records how the set was analyzed and why, and keeps
      * the latest AI review's labels (lift seen, rep times in raw recording time, lifter box) with the set.
@@ -955,11 +963,11 @@ class OfflinePosePass(
         val verdict = SetTrustCheck.evaluate(
             selectedLift = selectedLift,
             measuredRepCount = onDeviceMeasuredReps,
+            keptMeasuredRepCount = keptMeasuredReps,
             lifterLost = onDeviceLifterLost,
             lifterSeen = lifterSeen,
             aiReviewed = aiReport != null,
             aiObservedRepCount = aiCount,
-            aiCountMatchesMeasured = aiCount == null || aiCount == keptMeasuredReps,
             aiDetectedLift = if (liftSettled) null else ai?.detectedLift
         )
         dao.updateSet(
@@ -1312,7 +1320,8 @@ class OfflinePosePass(
                 segmentedReps = segmentedReps,
                 existingCountOnlyReps = effectiveCountOnlyReps,
                 feedback = RepCountReconciler.extractFeedback(effectiveReport),
-                thresholds = thresholds
+                thresholds = thresholds,
+                aiRepTimesRawMs = aiRepTimesRawMs(effectiveRawJson, timeMapping)
             )
             val existingMeasuredCount = dao.getRepsForSet(setId).count { it.counted }
             val targetMeasuredCount = repReconciled.keptMeasuredReps.count { it.counted && !it.isFailedRep }
@@ -1781,7 +1790,8 @@ class OfflinePosePass(
             segmentedReps = segmentedReps,
             existingCountOnlyReps = localized.countOnlyReps?.repCount ?: 0,
             feedback = priorAiRepFeedback,
-            thresholds = thresholds
+            thresholds = thresholds,
+            aiRepTimesRawMs = if (hasRealAiReport) aiRepTimesRawMs(existingReport?.rawJson, timeMapping) else emptyList()
         )
         val finalReps = repReconciled.keptMeasuredReps
         val finalCountOnlyReps = repReconciled.countOnlyReps

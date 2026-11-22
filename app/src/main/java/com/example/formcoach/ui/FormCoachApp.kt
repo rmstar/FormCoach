@@ -90,6 +90,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -1911,6 +1912,8 @@ fun FramingAndActiveSetScreen(
                 runningMode = RunningMode.LIVE_STREAM,
                 thresholds = thresholds
             )
+            // NFR-8: the re-check of saved sets waits while the live camera is running.
+            com.example.formcoach.pipeline.LiveCaptureState.cameraStarted()
             val source = CameraXFrameSource(
                 context = context,
                 lifecycleOwner = lifecycleOwner,
@@ -1991,6 +1994,7 @@ fun FramingAndActiveSetScreen(
         onDispose {
             activeCameraSourceRef = null
             camSource?.close()
+            if (detector != null) com.example.formcoach.pipeline.LiveCaptureState.cameraStopped()
             detector?.close()
         }
     }
@@ -2762,6 +2766,9 @@ fun PostSetReviewScreen(
     onGoToHistory: () -> Unit
 ) {
     var selectedTab by rememberSaveable(reviewState.setEntity?.id, initialTab) { mutableIntStateOf(initialTab) }
+    // Full-screen video: the header, notices and bottom buttons make room for a taller picture.
+    var videoFullscreenRequested by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
+    val fullscreenVideo = videoFullscreenRequested && selectedTab == 2
     var showWhyDialog by rememberSaveable { mutableStateOf(false) }
     var submittedReportThumbs by rememberSaveable { mutableStateOf<String?>(null) }
     var showRawSchemaOutput by rememberSaveable { mutableStateOf(false) }
@@ -3164,7 +3171,7 @@ fun PostSetReviewScreen(
         }
 
         // Set-at-a-glance header: timestamp + weight chip, one-line variant subtitle, and 3 big stat tiles a lifter can read in 1 second
-        reviewState.setEntity?.let { se ->
+        reviewState.setEntity?.takeIf { !fullscreenVideo }?.let { se ->
             val firstVel = countedReps.firstOrNull()?.meanVelocityMpS ?: 0.0
             val lastVel = countedReps.lastOrNull()?.meanVelocityMpS ?: 0.0
             val tsFormatted = formatWorkoutTimestamp(se.createdAt)
@@ -3184,10 +3191,17 @@ fun PostSetReviewScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp).testTag("review_metrics_header")
             )
-            val aiRepCountNote = remember(reviewState.report?.rawJson, reviewState.report?.mode) {
-                reviewState.report
+            val aiRepCountNote = remember(reviewState.report?.rawJson, reviewState.report?.mode, countedReps.size) {
+                val feedback = reviewState.report
                     ?.takeIf { it.mode != "rules_only" }
-                    ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson)?.repCountNote }
+                    ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson) }
+                val aiReps = feedback?.observedRepCount
+                if (countedReps.isNotEmpty() && aiReps != null && aiReps != countedReps.size) {
+                    // REP-AI-2: the phone's measured reps were kept; the AI's own note would contradict them.
+                    SetAnalysisNotices.aiCountDiffersNote(aiReps, countedReps.size)
+                } else {
+                    feedback?.repCountNote
+                }
             }
             val aiCameraFeedback = remember(reviewState.report?.cameraFeedback, reviewState.report?.mode) {
                 reviewState.report
@@ -3301,7 +3315,10 @@ fun PostSetReviewScreen(
                     liftType = reviewLiftType,
                     aiRepCountNote = aiRepCountNote,
                     cameraFeedback = aiCameraFeedback,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    modifier = Modifier.padding(bottom = 8.dp),
+                    // With an AI estimate the card says where the count came from; a count the phone made
+                    // itself keeps its lift-specific wording.
+                    analysisSentence = SetAnalysisNotices.analysisSentence(se).takeIf { se.analysisSource == "AI_ESTIMATE" }
                 )
             } else if (!aiRepCountNote.isNullOrBlank()) {
                 Surface(
@@ -3322,7 +3339,7 @@ fun PostSetReviewScreen(
             }
         }
 
-        if (reviewState.report?.safetyFlag == true) {
+        if (reviewState.report?.safetyFlag == true && !fullscreenVideo) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFB71C1C)),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("banner_safety_flag")
@@ -3337,11 +3354,13 @@ fun PostSetReviewScreen(
         }
 
         // FB-4, FB-7: how the set was analyzed, when it was not simply measured on the phone.
-        reviewState.setEntity?.let { analyzedSet ->
+        reviewState.setEntity?.takeIf { !fullscreenVideo }?.let { analyzedSet ->
             SetAnalysisNoticeCard(
                 set = analyzedSet,
                 onUndoRelabel = { onUndoLiftRelabel(analyzedSet.id) },
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 8.dp),
+                // The count card already says why nothing was measured.
+                showAnalysisSentence = countOnlyReps == 0
             )
         }
 
@@ -4855,6 +4874,12 @@ fun PostSetReviewScreen(
                     (clipEndTsMs - clipStartTsMs).coerceAtLeast(0L)
                 } else null
 
+                OutlinedButton(
+                    onClick = { videoFullscreenRequested = !videoFullscreenRequested },
+                    modifier = Modifier.testTag("btn_video_fullscreen")
+                ) {
+                    Text(if (fullscreenVideo) "Exit full screen" else "⛶ Full screen", maxLines = 1, softWrap = false)
+                }
                 SnippetVideoPlayer(
                     videoFile = activeSnippetFile,
                     currentFrame = curFrame,
@@ -4892,7 +4917,11 @@ fun PostSetReviewScreen(
                         issueAutoPaused = false
                         isPlaying = !isPlaying
                     },
-                    videoHeight = 320.dp,
+                    videoHeight = if (fullscreenVideo) {
+                        (LocalConfiguration.current.screenHeightDp - 250).coerceAtLeast(320).dp
+                    } else {
+                        320.dp
+                    },
                     onPlaybackPositionRawMs = { rawMs ->
                         if (displayedPlaybackFrames.isNotEmpty()) {
                             val bestIdx = displayedPlaybackFrames.indices.minByOrNull { i ->
@@ -5074,7 +5103,7 @@ fun PostSetReviewScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!fullscreenVideo) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
                 onClick = onBackToHome,
                 modifier = Modifier.weight(1f).testTag("btn_review_done_home")

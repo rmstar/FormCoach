@@ -2,11 +2,17 @@ package com.example.formcoach.core.gemini
 
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.state.SegmentedRep
+import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
  * REP-AI-1..3: Reconciles on-device rep segmentation with the AI video review's visual rep count.
+ *
+ * Owner decision 2026-11-22 (PRD REP-AI-2, docs/REP_COUNT_RULE.md): when the AI counts MORE reps than the phone
+ * measured and names no phone rep as false, the phone's measured reps are kept; the AI's count is used only
+ * when it places at least `gemAiMinRepsOutsidePhoneSpan` reps outside the stretch the phone's reps cover.
+ * This replaces "the AI's higher count always wins" below.
  *
  * Policy (owner decisions 2026-11-17):
  * - If the AI saw FEWER reps and identified the exact non-bar/phantom rep(s) in `false_rep_indices`,
@@ -89,7 +95,9 @@ object RepCountReconciler {
         segmentedReps: List<SegmentedRep>,
         existingCountOnlyReps: Int,
         feedback: AiRepCountFeedback?,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        /** The AI review's rep times in raw recording time (start to end), when it gave one per counted rep. */
+        aiRepTimesRawMs: List<Pair<Long, Long>> = emptyList()
     ): RepCountReconciliationResult {
         val countedMeasured = segmentedReps.filter { it.counted && !it.isFailedRep }
         val measuredCount = countedMeasured.size
@@ -213,19 +221,34 @@ object RepCountReconciler {
             )
         }
 
-        // Case 4: AI says MORE reps (owner decision (b): phone missed occluded reps) ->
-        // convert whole set to count-only at the AI's rep count so partial/misaligned per-rep speeds aren't shown.
+        // Case 4: the AI counted MORE reps than the phone measured and named no phone rep as false.
+        // Owner decision 2026-11-22 (replaces "the AI's count always wins"): on the owner's sets the phone's
+        // measured reps were right in every plain disagreement of this kind, so they are kept, with their
+        // speeds and bar path. The AI's count is used only when it places reps outside the stretch of the
+        // recording that the phone's reps cover: the phone then missed part of the set.
+        val phoneSpanStartMs = countedMeasured.minOf { it.phaseTimestamps.repStartMs }
+        val phoneSpanEndMs = countedMeasured.maxOf { it.phaseTimestamps.repEndMs }
+        val aiRepsOutsidePhoneSpan = aiRepTimesRawMs.count { (startMs, endMs) ->
+            endMs <= phoneSpanStartMs || startMs >= phoneSpanEndMs
+        }
+        val minOutside = thresholds.gemAiMinRepsOutsidePhoneSpan.roundToInt().coerceAtLeast(1)
+        if (aiRepsOutsidePhoneSpan < minOutside) {
+            return RepCountReconciliationResult(
+                outcome = RepCountReconciliationOutcome.UNCHANGED,
+                keptMeasuredReps = segmentedReps,
+                countOnlyReps = 0,
+                onDeviceRepCount = onDeviceCount,
+                finalRepCount = measuredCount
+            )
+        }
         return RepCountReconciliationResult(
             outcome = RepCountReconciliationOutcome.CONVERTED_TO_COUNT_ONLY,
             keptMeasuredReps = emptyList(),
             countOnlyReps = observed,
             onDeviceRepCount = onDeviceCount,
             finalRepCount = observed,
-            note = feedback.repCountNote ?: if (observed > measuredCount) {
-                "AI video review counted $observed reps (camera only tracked $measuredCount)."
-            } else {
-                "AI video review counted $observed reps (camera tracked $measuredCount)."
-            }
+            note = feedback.repCountNote
+                ?: "AI video review counted $observed reps (camera only tracked $measuredCount)."
         )
     }
 

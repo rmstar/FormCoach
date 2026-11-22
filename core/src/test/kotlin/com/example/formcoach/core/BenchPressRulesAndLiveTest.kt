@@ -408,7 +408,9 @@ class BenchPressRulesAndLiveTest {
             liftType = LiftType.BENCH_PRESS,
             cueTimingMode = CueTimingMode.MODE_B,
             initialScalePxPerCm = null, // exercises live lying benchScalePxPerCm calibration!
-            requireGreenFramingForAutoArm = false
+            requireGreenFramingForAutoArm = false,
+            // BP-4 is switched off by default (owner decision 2026-11-22); the cue path is checked with it on.
+            thresholds = com.example.formcoach.core.config.ThresholdConfig.DEFAULTS.withOverride("bp4HipRiseCheckEnabled", 1.0)
         )
         var sawBp6Ghost = false
         val spoken = mutableListOf<String>()

@@ -1370,7 +1370,10 @@ object RulesEngine {
         val touchHipYs = touchWindow.mapNotNull {
             Geometry.effectiveJoint2D(it, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)?.pointPx?.y
         }
-        if (touchHipYs.isEmpty()) {
+        if (thresholds.bp4HipRiseCheckEnabled < 0.5) {
+            // Owner decision 2026-11-22: the check is off (CUE-7); see bp4HipRiseCheckEnabled.
+            notEval += NotEvaluatedReason("BP-4", "check_switched_off")
+        } else if (touchHipYs.isEmpty()) {
             notEval += NotEvaluatedReason("BP-4", "occlusion")
         } else {
             val touchHipY = median(touchHipYs)

@@ -155,8 +155,15 @@ class BenchBugsUiAndHistoryRobolectricTest {
                 onGoToHistory = {}
             )
         }
-        composeRule.onNodeWithTag("text_set_analysis", useUnmergedTree = true)
+        // One compact line by default; the reason is one tap away and is said once, in the count card.
+        assertTrue(composeRule.onAllNodesWithTag("text_set_analysis", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("review_count_only_reason", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
+        composeRule.onNodeWithTag("review_count_only_reason", useUnmergedTree = true)
             .assertTextContains("AI estimate. The phone could not find your reps in this recording", substring = true)
+        // Tapping again folds it away
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
+        assertTrue(composeRule.onAllNodesWithTag("review_count_only_reason", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         // No model name in what the lifter reads
         assertTrue(composeRule.onAllNodesWithText("gemini", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("text_not_measured_bar_speed", useUnmergedTree = true)
@@ -189,6 +196,37 @@ class BenchBugsUiAndHistoryRobolectricTest {
         }
         composeRule.onNodeWithTag("text_not_measured_bar_path", useUnmergedTree = true)
             .assertTextContains("Bar path is not shown for this set: nothing was measured on the phone", substring = true)
+    }
+
+    @Test
+    fun `the video can be shown full screen, which hides the header cards and the bottom buttons`() {
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(setEntity = aiEstimatedSet(), report = reportEntity(setId = 45L, mode = "deep")),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                initialTab = 2,
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("review_count_only_card").assertExists()
+        composeRule.onNodeWithTag("btn_review_go_history").assertExists()
+        composeRule.onNodeWithTag("btn_video_fullscreen").assertTextContains("Full screen", substring = true)
+
+        composeRule.onNodeWithTag("btn_video_fullscreen").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("review_count_only_card").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("btn_review_go_history").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("btn_video_fullscreen").assertTextContains("Exit full screen")
+
+        composeRule.onNodeWithTag("btn_video_fullscreen").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("review_count_only_card").assertExists()
+        composeRule.onNodeWithTag("btn_review_go_history").assertExists()
     }
 
     @Test
@@ -248,6 +286,7 @@ class BenchBugsUiAndHistoryRobolectricTest {
                 liftType = LiftType.BENCH_PRESS
             )
         }
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
         composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
             .assertTextContains("35°–55°", substring = true)
         composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
@@ -277,6 +316,7 @@ class BenchBugsUiAndHistoryRobolectricTest {
                 onGoToHistory = {}
             )
         }
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
         composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
             .assertTextContains(geminiCameraTip, substring = true)
     }

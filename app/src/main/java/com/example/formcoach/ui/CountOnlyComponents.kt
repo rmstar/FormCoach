@@ -1,5 +1,8 @@
 package com.example.formcoach.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.clickable
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -79,12 +82,17 @@ fun CountOnlyRepsCard(
     liftType: LiftType,
     aiRepCountNote: String? = null,
     cameraFeedback: String? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** FB-7: one sentence on why nothing was measured; replaces the generic sentence when given. */
+    analysisSentence: String? = null,
+    /** Collapsed, the card is one line (count and how it was counted); tapping it shows the rest. */
+    initiallyExpanded: Boolean = false
 ) {
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     Surface(
         color = Color(0xFF16202C),
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth().testTag("review_count_only_card")
+        modifier = modifier.fillMaxWidth().clickable { expanded = !expanded }.testTag("review_count_only_card")
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -120,7 +128,15 @@ fun CountOnlyRepsCard(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = if (expanded) "Hide ▴" else "Why ▾",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 4.dp).testTag("review_count_only_toggle")
+                )
             }
+            if (!expanded) return@Column
             if (!aiRepCountNote.isNullOrBlank()) {
                 Text(
                     text = aiRepCountNote,
@@ -130,7 +146,8 @@ fun CountOnlyRepsCard(
                     modifier = Modifier.testTag("review_ai_rep_count_note")
                 )
                 Text(
-                    text = "Bar speed and per-rep pose metrics are hidden because the camera did not track every rep.",
+                    text = analysisSentence
+                        ?: "Bar speed and per-rep pose metrics are hidden because the camera did not track every rep.",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
@@ -138,7 +155,7 @@ fun CountOnlyRepsCard(
                 )
             } else {
                 Text(
-                    text = CountOnlyLabels.whatHappened(liftType),
+                    text = analysisSentence ?: CountOnlyLabels.whatHappened(liftType),
                     color = Color(0xFFFFCA28),
                     fontSize = 13.sp,
                     lineHeight = 18.sp,

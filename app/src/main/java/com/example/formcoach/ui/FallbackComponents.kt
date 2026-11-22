@@ -66,6 +66,11 @@ object SetAnalysisNotices {
         }
     }
 
+    /** REP-AI-2: shown with a measured set when the AI review counted a different number of reps. */
+    fun aiCountDiffersNote(aiReps: Int, measuredReps: Int): String =
+        "The AI review counted $aiReps ${if (aiReps == 1) "rep" else "reps"}; the phone measured $measuredReps. " +
+            "The phone's measurements are shown."
+
     fun notMeasuredSentence(what: String): String =
         "$what is not shown for this set: nothing was measured on the phone, and it is never estimated."
 
@@ -88,10 +93,12 @@ object SetAnalysisNotices {
 fun SetAnalysisNoticeCard(
     set: SetEntity,
     onUndoRelabel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** False when the count card above already carries the sentence, so it is not said twice. */
+    showAnalysisSentence: Boolean = true
 ) {
     val relabel = SetAnalysisNotices.relabelSentence(set)
-    val analysis = SetAnalysisNotices.analysisSentence(set)
+    val analysis = if (showAnalysisSentence) SetAnalysisNotices.analysisSentence(set) else null
     if (relabel == null && analysis == null) return
     Surface(
         color = Color(0xFF14253A),

@@ -80,3 +80,8 @@ A dataset version is write-once. A new capture goes to a new version folder, and
 1. Capture the new sets into a new version folder in the bucket.
 2. Add them to `eval/ground_truth.json` with counts confirmed by the lifter (`confirmedByLifter: true`).
 3. Run with `-PwriteBaseline` and commit the ground truth and baseline together.
+
+## Phone count vs AI count
+
+Which count a set shows when the phone and the AI review disagree, and the data behind that rule, is in
+`docs/REP_COUNT_RULE.md`. Rerun that comparison when the dataset grows or the model changes.
