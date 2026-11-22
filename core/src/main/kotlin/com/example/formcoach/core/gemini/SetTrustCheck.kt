@@ -34,6 +34,10 @@ enum class SetAnalysisReason {
     DIFFERENT_LIFT
 }
 
+/** FB-5/FB-8: one rep the AI review counted, in raw recording time (REC-4). */
+@Serializable
+data class AiRepTime(val startMs: Long, val endMs: Long)
+
 data class SetTrustVerdict(
     val source: SetAnalysisSource,
     val reason: SetAnalysisReason
@@ -48,12 +52,13 @@ data class SetTrustVerdict(
 object SetTrustCheck {
 
     /**
-     * @param measuredRepCount reps measured on the phone that are still kept (after any AI rep-count fixup).
+     * @param measuredRepCount reps the on-device pass measured, before any AI rep-count fixup.
      * @param lifterLost the on-device pass itself judged the lifter lost (count-only, or tracking lost in the reps).
      * @param lifterSeen a person was in the picture for at least part of the recording.
      * @param aiReviewed an AI review of the video succeeded.
      * @param aiObservedRepCount the reps the AI review counted; null when it did not say.
-     * @param aiCountMatchesMeasured the AI count equals the measured reps kept, or it named exactly the reps to drop.
+     * @param aiCountMatchesMeasured the AI count equals the measured reps kept after its fixup (it agreed, or it
+     *   named exactly the reps to drop).
      * @param aiDetectedLift the lift the AI review saw; null when it did not say or said "other".
      */
     fun evaluate(

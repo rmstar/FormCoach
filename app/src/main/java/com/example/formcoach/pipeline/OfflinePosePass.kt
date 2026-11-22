@@ -25,6 +25,10 @@ import com.example.formcoach.core.gemini.CoachReportIssueDto
 import com.example.formcoach.core.gemini.CostEstimate
 import com.example.formcoach.core.gemini.CostEstimator
 import com.example.formcoach.core.gemini.GeminiContract
+import com.example.formcoach.core.gemini.SetTrustCheck
+import com.example.formcoach.core.gemini.SetAnalysisReason
+import com.example.formcoach.core.gemini.LifterBoxDto
+import com.example.formcoach.core.gemini.AiRepTime
 import com.example.formcoach.core.gemini.KeyAnglesAtInstants
 import com.example.formcoach.core.gemini.KinematicJsonBuilder
 import com.example.formcoach.core.gemini.KinematicRepDurationsSec
@@ -167,6 +171,7 @@ object AiReviewTrigger {
     const val APP_START_RECENT_SETS = "app_start_recent_sets"
     const val QUEUED_UPLOAD = "queued_upload"
     const val RECHECK = "recheck"
+    const val LIFT_CORRECTED = "lift_corrected"
     const val DEV_EXPORT = "dev_export"
     const val UNSPECIFIED = "unspecified"
 }
@@ -845,6 +850,14 @@ class OfflinePosePass(
             )
         )
 
+        recordAnalysisOutcome(
+            setId = setId,
+            onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
+            onDeviceLifterLost = localized.countOnlyReps != null,
+            lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
+            timeMapping = timeMapping
+        )
+
         // 10. Cut 3-6s feedback snippets from stored trimmed clip via TimeBase & compute OVL-7 specs
         val persistedSnippets = cutAndPersistIssueSnippets(
             reportId = reportId,
@@ -906,7 +919,7 @@ class OfflinePosePass(
         onStreamingSummary: (String) -> Unit = {}
     ): CoachReportEntity? {
         if (!AiReviewGuard.tryStart(setId)) return null
-        return try {
+        val result = try {
             reanalyzeExistingSetUnguarded(
                 setId, mode, overrideModelId, overrideSamplingFps, overrideVideoResolution, overrideThinkingLevel,
                 overrideAgenticMode, customPromptAddendum, trigger, onStreamingSummary
@@ -914,6 +927,104 @@ class OfflinePosePass(
         } finally {
             AiReviewGuard.finish(setId)
         }
+        // FB-4: the review saw a different lift; the set is re-run and reviewed again as that lift.
+        if (result != null && correctLiftIfPending(setId)) return database.dao().getLatestReportForSet(setId)
+        return result
+    }
+
+    /**
+     * FB-1, FB-7, FB-8: after reps and reports are stored, records how the set was analyzed and why, and keeps
+     * the latest AI review's labels (lift seen, rep times in raw recording time, lifter box) with the set.
+     */
+    private suspend fun recordAnalysisOutcome(
+        setId: Long,
+        onDeviceMeasuredReps: Int,
+        onDeviceLifterLost: Boolean,
+        lifterSeen: Boolean,
+        timeMapping: RecordingTimeMapping
+    ) {
+        val dao = database.dao()
+        val set = dao.getSetById(setId) ?: return
+        val selectedLift = runCatching { LiftType.valueOf(set.lift) }.getOrNull() ?: return
+        val aiReport = dao.getLatestAiReportForSet(setId)
+        val ai = aiReport?.let { GeminiContract.validateAndParseReport(it.rawJson, timeMapping) }
+        val aiCount = ai?.report?.observedRepCount
+        val keptMeasuredReps = dao.getRepsForSet(setId).count { it.counted }
+        // Once the lift was relabelled or the lifter undid a relabel, the lift is settled.
+        val liftSettled = set.filmedAsLift != null || set.liftRelabelUndone
+        val verdict = SetTrustCheck.evaluate(
+            selectedLift = selectedLift,
+            measuredRepCount = onDeviceMeasuredReps,
+            lifterLost = onDeviceLifterLost,
+            lifterSeen = lifterSeen,
+            aiReviewed = aiReport != null,
+            aiObservedRepCount = aiCount,
+            aiCountMatchesMeasured = aiCount == null || aiCount == keptMeasuredReps,
+            aiDetectedLift = if (liftSettled) null else ai?.detectedLift
+        )
+        dao.updateSet(
+            set.copy(
+                analysisSource = verdict.source.name,
+                analysisReason = verdict.reason.name,
+                aiDetectedLift = ai?.detectedLift?.name,
+                aiRepTimesJson = ai?.repTimes?.takeIf { it.isNotEmpty() }?.let { times ->
+                    json.encodeToString(
+                        ListSerializer(AiRepTime.serializer()),
+                        times.map { AiRepTime(startMs = it.rawStartMs, endMs = it.rawEndMs) }
+                    )
+                },
+                aiLifterBoxJson = ai?.lifterBox?.let { json.encodeToString(LifterBoxDto.serializer(), it) }
+            )
+        )
+    }
+
+    /**
+     * FB-4: when the latest AI review saw a different lift from the one the set was filmed as, relabels the set,
+     * re-runs the on-device analysis as that lift from the saved landmarks (no upload) and requests one new AI
+     * review for it. Done at most once per set, and never after the lifter undid a relabel. Returns whether
+     * the set was relabelled.
+     */
+    suspend fun correctLiftIfPending(setId: Long): Boolean {
+        val dao = database.dao()
+        val set = dao.getSetById(setId) ?: return false
+        if (set.analysisReason != SetAnalysisReason.DIFFERENT_LIFT.name) return false
+        if (set.filmedAsLift != null || set.liftRelabelUndone) return false
+        val detected = set.aiDetectedLift?.let { runCatching { LiftType.valueOf(it) }.getOrNull() } ?: return false
+        if (detected.name == set.lift) return false
+        dao.updateSet(
+            set.copy(
+                lift = detected.name,
+                variant = SetProcessingRequest.defaultVariantFor(detected).name,
+                variantUserSelected = false,
+                filmedAsLift = set.lift,
+                countOnlyReps = 0
+            )
+        )
+        runCatching { repairSetSegmentationFromLandmarks(setId, allowAiReanalysis = false) }
+        runCatching { reanalyzeExistingSet(setId, mode = DebriefMode.DEEP, trigger = AiReviewTrigger.LIFT_CORRECTED) }
+        return true
+    }
+
+    /**
+     * FB-4: puts back the lift the set was filmed as and re-runs the on-device analysis for it. The lift is not
+     * changed again afterwards. Returns false when the set was never relabelled.
+     */
+    suspend fun undoLiftRelabel(setId: Long): Boolean {
+        val dao = database.dao()
+        val set = dao.getSetById(setId) ?: return false
+        val original = set.filmedAsLift?.let { runCatching { LiftType.valueOf(it) }.getOrNull() } ?: return false
+        dao.updateSet(
+            set.copy(
+                lift = original.name,
+                variant = SetProcessingRequest.defaultVariantFor(original).name,
+                variantUserSelected = false,
+                filmedAsLift = null,
+                liftRelabelUndone = true,
+                countOnlyReps = 0
+            )
+        )
+        runCatching { repairSetSegmentationFromLandmarks(setId, allowAiReanalysis = false) }
+        return true
     }
 
     private suspend fun reanalyzeExistingSetUnguarded(
@@ -1310,6 +1421,13 @@ class OfflinePosePass(
             createdAt = nowMs
         )
         val reportId = dao.insertCoachReport(newReport)
+        recordAnalysisOutcome(
+            setId = setId,
+            onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
+            onDeviceLifterLost = localized.countOnlyReps != null,
+            lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
+            timeMapping = timeMapping
+        )
         cutAndPersistIssueSnippets(
             reportId = reportId,
             validatedIssues = effectiveValidatedIssues,
@@ -1837,6 +1955,13 @@ class OfflinePosePass(
                 )
             }
         }
+        recordAnalysisOutcome(
+            setId = setId,
+            onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
+            onDeviceLifterLost = localized.countOnlyReps != null,
+            lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
+            timeMapping = timeMapping
+        )
         true
     }
 

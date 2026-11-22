@@ -735,7 +735,10 @@ class AskAiRobolectricTest {
         helper.close()
 
         // The app registers every migration, so an upgrade never falls back to wiping the database
-        assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7), FormCoachDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion })
+        assertEquals(
+            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8),
+            FormCoachDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
+        )
     }
 
     // ---- The real REST client, with the network replaced by a canned reply ----

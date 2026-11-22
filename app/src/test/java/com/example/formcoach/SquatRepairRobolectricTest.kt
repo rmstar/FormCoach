@@ -320,6 +320,247 @@ class SquatRepairRobolectricTest {
         assertTrue(ledger.all { it.trigger == "button" && it.attempts == 1 })
     }
 
+    /** A saved set whose landmark stream holds [frames], stored in the app as [storedLift]. */
+    private fun seedSavedSet(
+        epoch: Long,
+        frames: List<PoseFrame>,
+        storedLift: LiftType,
+        storedVariant: LiftVariant,
+        scalePxPerCm: Double
+    ): Long {
+        val smoother = PoseFrameSmoother()
+        val setsDir = File(context.filesDir, "sets").apply { mkdirs() }
+        val tag = storedLift.name.lowercase()
+        val video = File(setsDir, "live_set_${epoch}_${tag}_trimmed.mp4").apply { writeBytes(ByteArray(8_192) { 0x42 }) }
+        val landmarks = File(setsDir, "live_set_${epoch}_${tag}_landmarks.json")
+        landmarks.writeText(
+            LandmarkStreamFile.toJsonString(
+                LandmarkStreamFile(
+                    liftType = storedLift,
+                    variant = storedVariant,
+                    nearSide = BodySide.LEFT,
+                    scalePxPerCm = scalePxPerCm,
+                    profileHeightCm = 175.0,
+                    recordingFps = 30,
+                    frames = frames.map { raw ->
+                        val smoothed = smoother.smooth(raw)
+                        RecordedLandmarkFrame(raw, smoothed, FramingEvaluator.evaluate(smoothed, storedLift))
+                    }
+                )
+            )
+        )
+        val dao = database.dao()
+        val sessionId = runBlocking { dao.insertSession(SessionEntity(lifterId = 1L, startedAt = epoch, endedAt = epoch)) }
+        return runBlocking {
+            dao.insertSet(
+                SetEntity(
+                    sessionId = sessionId,
+                    lift = storedLift.name,
+                    variant = storedVariant.name,
+                    load = 205.0,
+                    units = "lb",
+                    targetReps = null,
+                    cueMode = "MODE_A",
+                    cameraFacing = "REAR",
+                    nearSide = "LEFT",
+                    framingStatus = "GREEN",
+                    scalePxPerCm = scalePxPerCm,
+                    videoUri = video.absolutePath,
+                    landmarkFileUri = landmarks.absolutePath,
+                    videoDurationMs = frames.last().timestampMs,
+                    trimmedStartMs = 0L,
+                    trimmedEndMs = frames.last().timestampMs,
+                    recordingFps = 30,
+                    poseFpsStatsJson = """{"mean_fps":30.0,"min_fps":27.0}""",
+                    status = "rules_only",
+                    createdAt = epoch
+                )
+            )
+        }
+    }
+
+    private fun <T> onIo(block: suspend () -> T): T {
+        val job = dsScope.async { block() }
+        val deadline = System.currentTimeMillis() + 30_000L
+        while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        assertTrue("finished in time", job.isCompleted)
+        return runBlocking { job.await() }
+    }
+
+    private fun fallbackPass() = com.example.formcoach.pipeline.OfflinePosePass(
+        context = context,
+        database = database,
+        geminiClient = fakeGemini,
+        settingsRepository = settingsRepository,
+        clock = FakeClock(1_794_861_908_639L)
+    )
+
+    @Test
+    fun `FB-4 a deadlift filmed as a squat is relabelled re-run as a deadlift and reviewed again, and Undo sticks`() {
+        val deadliftSpec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3)
+        val setId = seedSavedSet(
+            epoch = 1_795_315_264_282L,
+            frames = SyntheticLiftGenerator.generateRawFrames(deadliftSpec),
+            storedLift = LiftType.BACK_SQUAT,
+            storedVariant = LiftVariant.HIGH_BAR,
+            scalePxPerCm = deadliftSpec.scalePxPerCm
+        )
+        awaitSettingsLoaded()
+        val dao = database.dao()
+        fakeGemini.simulatedDetectedLift = "DEADLIFT"
+        fakeGemini.simulatedObservedRepCount = 3
+        val pass = fallbackPass()
+
+        val report = onIo {
+            pass.reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+        assertTrue(report != null)
+
+        val relabelled = runBlocking { dao.getSetById(setId) }!!
+        assertEquals("DEADLIFT", relabelled.lift)
+        assertEquals(LiftVariant.CONVENTIONAL.name, relabelled.variant)
+        assertEquals("BACK_SQUAT", relabelled.filmedAsLift)
+        assertEquals("the three pulls are measured as deadlifts", 3, runBlocking { dao.getRepsForSet(setId) }.count { it.counted })
+        assertEquals("MEASURED", relabelled.analysisSource)
+        assertEquals("NONE", relabelled.analysisReason)
+        // One review as filmed, one for the corrected lift; no third.
+        assertEquals(2, fakeGemini.callCount)
+        assertEquals(listOf(LiftType.BACK_SQUAT, LiftType.DEADLIFT), fakeGemini.recordedRequests.map { it.liftType })
+        val triggers = runBlocking { settingsRepository.usageLedgerFlow.first() }.filter { it.setId == setId }.map { it.trigger }.toSet()
+        assertEquals(setOf("button", "lift_corrected"), triggers)
+
+        // Undo: back to the lift it was filmed as, and a later review never relabels it again.
+        assertTrue(onIo { pass.undoLiftRelabel(setId) })
+        val undone = runBlocking { dao.getSetById(setId) }!!
+        assertEquals("BACK_SQUAT", undone.lift)
+        assertEquals(null, undone.filmedAsLift)
+        assertTrue(undone.liftRelabelUndone)
+        onIo {
+            pass.reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+        assertEquals(3, fakeGemini.callCount)
+        val after = runBlocking { dao.getSetById(setId) }!!
+        assertEquals("BACK_SQUAT", after.lift)
+        assertEquals(null, after.filmedAsLift)
+        assertTrue("nothing to undo a second time", !onIo { pass.undoLiftRelabel(setId) })
+    }
+
+    @Test
+    fun `FB-5 FB-7 FB-8 when the AI counts differently the set is an AI estimate with its rep times in recording time`() {
+        val setId = seedSavedSquat(1_794_861_908_639L, LiftVariant.HIGH_BAR, pickedByLifter = true)
+        awaitSettingsLoaded()
+        val dao = database.dao()
+        // Trim starts 1.5 s into the recording, so clip second 2.0 is recording time 3.5 s.
+        runBlocking { dao.updateSet(dao.getSetById(setId)!!.copy(trimmedStartMs = 1_500L)) }
+        fakeGemini.simulatedDetectedLift = "BACK_SQUAT"
+        fakeGemini.simulatedObservedRepCount = 5
+        fakeGemini.simulatedRepTimes = (0 until 5).map {
+            com.example.formcoach.core.gemini.IssueTimestampRangeDto(2.0 + it * 1.5, 3.0 + it * 1.5)
+        }
+        fakeGemini.simulatedLifterBox = com.example.formcoach.core.gemini.LifterBoxDto(0.25, 0.05, 0.75, 0.98)
+
+        onIo {
+            fallbackPass().reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+
+        val set = runBlocking { dao.getSetById(setId) }!!
+        assertEquals("BACK_SQUAT", set.lift)
+        assertEquals(null, set.filmedAsLift)
+        assertEquals(5, set.countOnlyReps)
+        assertEquals(0, runBlocking { dao.getRepsForSet(setId) }.count { it.counted })
+        assertEquals("AI_ESTIMATE", set.analysisSource)
+        assertEquals("AI_COUNT_DIFFERS", set.analysisReason)
+        assertEquals("BACK_SQUAT", set.aiDetectedLift)
+        val times = kotlinx.serialization.json.Json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(com.example.formcoach.core.gemini.AiRepTime.serializer()),
+            set.aiRepTimesJson!!
+        )
+        assertEquals(5, times.size)
+        assertEquals(com.example.formcoach.core.gemini.AiRepTime(3_500L, 4_500L), times.first())
+        assertTrue(set.aiLifterBoxJson!!.contains("0.25"))
+        assertEquals(1, fakeGemini.callCount)
+    }
+
+    @Test
+    fun `FB-7 a set measured on the phone that the AI agrees with stays measured`() {
+        val setId = seedSavedSquat(1_794_861_908_639L, LiftVariant.HIGH_BAR, pickedByLifter = true)
+        awaitSettingsLoaded()
+        fakeGemini.simulatedDetectedLift = "BACK_SQUAT"
+        fakeGemini.simulatedObservedRepCount = 3
+        onIo {
+            fallbackPass().reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+        val set = runBlocking { database.dao().getSetById(setId) }!!
+        assertEquals("MEASURED", set.analysisSource)
+        assertEquals("NONE", set.analysisReason)
+        assertEquals(3, runBlocking { database.dao().getRepsForSet(setId) }.count { it.counted })
+        assertEquals(1, fakeGemini.callCount)
+    }
+
+    @Test
+    fun `Room MIGRATION_7_8 adds how a set was analyzed and keeps existing sets`() {
+        val dbFile = File(tempDir, "migration_v7_to_v8.db")
+        val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbFile.absolutePath)
+            .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `sets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `lift` TEXT NOT NULL, " +
+                            "`count_only_reps` INTEGER NOT NULL DEFAULT 0, `created_at` INTEGER NOT NULL)"
+                    )
+                    db.execSQL("INSERT INTO `sets` VALUES (41, 'DEADLIFT', 0, 1795316764919)")
+                    db.execSQL("INSERT INTO `sets` VALUES (45, 'BACK_SQUAT', 8, 1795319194840)")
+                }
+
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+        val db = helper.writableDatabase
+        com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_7_8.migrate(db)
+        // Running it twice is harmless
+        com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_7_8.migrate(db)
+
+        db.query(
+            "SELECT id, lift, count_only_reps, analysis_source, analysis_reason, filmed_as_lift, lift_relabel_undone, " +
+                "ai_detected_lift, ai_rep_times_json, ai_lifter_box_json FROM sets ORDER BY id"
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(41, c.getInt(0))
+            assertEquals("DEADLIFT", c.getString(1))
+            assertEquals("MEASURED", c.getString(3))
+            assertEquals("NONE", c.getString(4))
+            assertTrue(c.isNull(5))
+            assertEquals(0, c.getInt(6))
+            assertTrue(c.isNull(7) && c.isNull(8) && c.isNull(9))
+            assertTrue(c.moveToNext())
+            assertEquals(45, c.getInt(0))
+            assertEquals(8, c.getInt(2))
+            assertTrue(!c.moveToNext())
+        }
+        assertTrue(com.example.formcoach.data.db.FormCoachDatabase.ALL_MIGRATIONS.contains(com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_7_8))
+        helper.close()
+    }
+
     @Test
     fun `squat set the camera kept losing is saved as count-only, says so, and starts the AI review`() {
         // Five squats; the lifter is lost for 1.2 s on the way up in every rep (a rack post in the way).

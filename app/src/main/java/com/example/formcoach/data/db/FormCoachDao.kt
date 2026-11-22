@@ -136,6 +136,10 @@ interface FormCoachDao {
     @Query("SELECT * FROM coach_reports WHERE set_id = :setId ORDER BY created_at DESC, id DESC LIMIT 1")
     suspend fun getLatestReportForSet(setId: Long): CoachReportEntity?
 
+    /** FB-1: the most recent review of this set that the AI actually produced; null when there is none. */
+    @Query("SELECT * FROM coach_reports WHERE set_id = :setId AND mode != 'rules_only' ORDER BY id DESC LIMIT 1")
+    suspend fun getLatestAiReportForSet(setId: Long): CoachReportEntity?
+
     /**
      * GEM-4: why the most recent AI review of this set failed, when no AI review has succeeded since.
      * Null when the set never had a failed AI review or a later one succeeded.

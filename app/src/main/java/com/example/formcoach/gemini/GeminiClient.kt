@@ -1345,6 +1345,11 @@ class FakeGeminiClient(
     private val json = Json { prettyPrint = false; encodeDefaults = true }
     val recordedRequests = mutableListOf<DebriefRequest>()
     val recordedRequestJsons = mutableListOf<JsonObject>()
+
+    // FB-3: the extra answers of the AI review (lift seen, rep times in clip seconds, where the lifter is).
+    var simulatedDetectedLift: String? = null
+    var simulatedRepTimes: List<com.example.formcoach.core.gemini.IssueTimestampRangeDto> = emptyList()
+    var simulatedLifterBox: com.example.formcoach.core.gemini.LifterBoxDto? = null
     val recordedEnrichmentRequests = mutableListOf<PostRepEnrichmentRequest>()
     var simulatedEnrichmentLatencyMs: Long = 850L
     var simulatedEnrichmentOverrideJson: String? = null
@@ -1397,7 +1402,10 @@ class FakeGeminiClient(
         ).copy(
             observedRepCount = simulatedObservedRepCount,
             falseRepIndices = simulatedFalseRepIndices,
-            repCountNote = simulatedRepCountNote
+            repCountNote = simulatedRepCountNote,
+            detectedLift = simulatedDetectedLift,
+            repTimes = simulatedRepTimes,
+            lifterBox = simulatedLifterBox
         )
 
         return when (behavior) {

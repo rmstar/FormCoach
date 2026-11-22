@@ -457,7 +457,9 @@ class FormCoachController(
             }
         )
 
-        loadSetReview(bundle.setId, bundle)
+        // FB-4: the AI review saw a different lift; the set is re-run and reviewed again as that lift.
+        val liftCorrected = runCatching { pass.correctLiftIfPending(bundle.setId) }.getOrDefault(false)
+        if (liftCorrected) loadSetReview(bundle.setId) else loadSetReview(bundle.setId, bundle)
         return bundle
     }
 
@@ -531,7 +533,9 @@ class FormCoachController(
                 }
             }
         )
-        loadSetReview(bundle.setId, bundle)
+        // FB-4: the AI review saw a different lift; the set is re-run and reviewed again as that lift.
+        val liftCorrected = runCatching { pass.correctLiftIfPending(bundle.setId) }.getOrDefault(false)
+        if (liftCorrected) loadSetReview(bundle.setId) else loadSetReview(bundle.setId, bundle)
         return bundle
     }
 
@@ -582,6 +586,19 @@ class FormCoachController(
         )
         loadSetReview(setId, _reviewDetailState.value.processedBundle)
         return updatedReport
+    }
+
+    /** FB-4: puts back the lift the set was filmed as after the app relabelled it. */
+    suspend fun undoLiftRelabel(setId: Long) {
+        OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = geminiClient,
+            settingsRepository = settingsRepository,
+            networkStatusProvider = networkStatusProvider,
+            clock = clock
+        ).undoLiftRelabel(setId)
+        loadSetReview(setId)
     }
 
     /**
@@ -1783,7 +1800,7 @@ class FormCoachController(
          * v17: a pause in the start position at the bar no longer ends the set (SEG-4), and the trim window
          * covers every moment the lifter is set up at the bar (REC-2/REC-3).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 18
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 19
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

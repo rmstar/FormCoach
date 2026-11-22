@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SetEvalRatingEntity::class,
         IssueQuestionEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -154,8 +154,31 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /** v8 (FB-1, FB-4, FB-5, FB-7, FB-8): how each set was analyzed, a relabelled lift, and the AI review's labels. */
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val existing = mutableSetOf<String>()
+                db.query("PRAGMA table_info(`sets`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) existing += c.getString(nameIdx)
+                }
+                fun add(column: String, definition: String) {
+                    if (column !in existing) db.execSQL("ALTER TABLE sets ADD COLUMN $column $definition")
+                }
+                add("analysis_source", "TEXT NOT NULL DEFAULT 'MEASURED'")
+                add("analysis_reason", "TEXT NOT NULL DEFAULT 'NONE'")
+                add("filmed_as_lift", "TEXT")
+                add("lift_relabel_undone", "INTEGER NOT NULL DEFAULT 0")
+                add("ai_detected_lift", "TEXT")
+                add("ai_rep_times_json", "TEXT")
+                add("ai_lifter_box_json", "TEXT")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration>
-            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            get() = arrayOf(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+            )
 
         @Volatile
         private var instance: FormCoachDatabase? = null

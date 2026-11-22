@@ -91,7 +91,21 @@ data class SetEntity(
      * SEG-2 count-only fallback: reps counted when the camera could not follow the arms through each rep
      * (0 = not used). These reps have no rows in `reps`, so they never reach bar speed, effort or trends.
      */
-    @ColumnInfo(name = "count_only_reps", defaultValue = "0") val countOnlyReps: Int = 0
+    @ColumnInfo(name = "count_only_reps", defaultValue = "0") val countOnlyReps: Int = 0,
+    /** FB-7: how the set's reps were arrived at (a SetAnalysisSource name). */
+    @ColumnInfo(name = "analysis_source", defaultValue = "MEASURED") val analysisSource: String = "MEASURED",
+    /** FB-1: why the set was not measured on the phone (a SetAnalysisReason name). */
+    @ColumnInfo(name = "analysis_reason", defaultValue = "NONE") val analysisReason: String = "NONE",
+    /** FB-4: the lift the set was filmed as, when the app relabelled it after the AI review saw another lift. */
+    @ColumnInfo(name = "filmed_as_lift") val filmedAsLift: String? = null,
+    /** FB-4: the lifter undid a relabel; the lift is never changed again. */
+    @ColumnInfo(name = "lift_relabel_undone", defaultValue = "0") val liftRelabelUndone: Boolean = false,
+    /** FB-8: the lift the latest AI review saw (a LiftType name), kept as a label. */
+    @ColumnInfo(name = "ai_detected_lift") val aiDetectedLift: String? = null,
+    /** FB-5/FB-8: the reps the latest AI review counted, as a JSON list of AiRepTime in raw recording time. */
+    @ColumnInfo(name = "ai_rep_times_json") val aiRepTimesJson: String? = null,
+    /** FB-8: where the latest AI review saw the lifter (LifterBoxDto JSON). */
+    @ColumnInfo(name = "ai_lifter_box_json") val aiLifterBoxJson: String? = null
 )
 
 @Entity(
