@@ -1521,14 +1521,13 @@ class LiftStateMachine(
             }
         }
 
-        if (idleSec >= thresholds.autoEndIdleSec) {
-            val notInSetup = !isLiftStartPosture(frame)
-            val barStatic = abs(barVelCmPerS) <= thresholds.autoArmStaticVelocityCmPerS * 1.5
-            if (notInSetup || barStatic) {
-                finalizeTrailingPause(lastEnd)
-                currentState = SetState.SET_END
-                currentSubPhase = RepPhase.NONE
-            }
+        // SEG-4: no rep for autoEndIdleSec ends the set only once the lifter is no longer set up at the bar
+        // (standing, walking away, bar racked). A lifter who stays in the start position is resting or adjusting
+        // the grip between reps, however long the bar is still; the hard cap still bounds the set.
+        if (idleSec >= thresholds.autoEndIdleSec && !isLiftStartPosture(frame)) {
+            finalizeTrailingPause(lastEnd)
+            currentState = SetState.SET_END
+            currentSubPhase = RepPhase.NONE
         }
     }
 

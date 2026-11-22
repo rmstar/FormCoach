@@ -693,4 +693,64 @@ class RobustnessAndStorageTest {
         assertTrue("Pinned Personal Baseline set video must be retained", pinnedVideo.exists())
         assertNotNull(dao.getSetById(pinnedSetId)?.videoUri)
     }
+
+    @Test
+    fun `REC-6 the untrimmed recording is kept beside the clip for a day and then deleted`() = runBlocking {
+        assertEquals(24, com.example.formcoach.core.config.ModelAndAppSettings().retainUntrimmedRecordingHours)
+        val dao = database.dao()
+        val recDir = File(tempDir, "rec6_untrimmed").apply { deleteRecursively(); mkdirs() }
+        val nowMs = 1_800_000_000_000L
+        val hourMs = 3_600_000L
+        val clock = FakeClock(nowMs)
+        val sessionId = dao.insertSession(SessionEntity(lifterId = 1L, startedAt = nowMs, endedAt = nowMs))
+        suspend fun addSet(name: String, ageHours: Long, withTrimmed: Boolean = true): Triple<Long, File, File> {
+            val raw = File(recDir, "$name.mp4").apply { writeBytes(ByteArray(256) { 1 }) }
+            val trimmed = File(recDir, "${name}_trimmed.mp4")
+            if (withTrimmed) trimmed.writeBytes(ByteArray(128) { 2 })
+            val id = dao.insertSet(
+                com.example.formcoach.data.db.SetEntity(
+                    sessionId = sessionId, lift = "DEADLIFT", variant = "CONVENTIONAL",
+                    load = 100.0, units = "kg", targetReps = 5, cueMode = "MODE_A", cameraFacing = "REAR",
+                    nearSide = "LEFT", framingStatus = "GREEN", scalePxPerCm = 3.5,
+                    videoUri = trimmed.absolutePath, videoDurationMs = 30_000L, trimmedStartMs = 0L, trimmedEndMs = 20_000L,
+                    recordingFps = 30, poseFpsStatsJson = "{}", status = "analyzed", createdAt = nowMs - ageHours * hourMs
+                )
+            )
+            return Triple(id, raw, trimmed)
+        }
+        val (_, freshRaw, freshTrimmed) = addSet("live_set_fresh", ageHours = 2)
+        val (oldId, oldRaw, oldTrimmed) = addSet("live_set_old", ageHours = 30)
+        val (_, orphanRaw, _) = addSet("live_set_no_clip", ageHours = 30, withTrimmed = false)
+
+        val manager = com.example.formcoach.data.StorageRetentionManager(
+            context = context, database = database, clock = clock, freeBytesProvider = { 10L * 1024 * 1024 * 1024 }
+        )
+        val status = manager.enforceRetentionAndEvaluateStorage(com.example.formcoach.core.config.ModelAndAppSettings())
+
+        assertEquals(1, status.deletedUntrimmedRecordingsCount)
+        assertTrue("Within 24 h the untrimmed recording is kept", freshRaw.exists())
+        assertTrue(freshTrimmed.exists())
+        assertFalse("After 24 h the untrimmed recording is deleted", oldRaw.exists())
+        assertTrue("The stored clip is never touched", oldTrimmed.exists())
+        assertEquals(oldTrimmed.absolutePath, dao.getSetById(oldId)?.videoUri)
+        assertTrue("A recording whose clip is missing is the only video left and is kept", orphanRaw.exists())
+
+        // Retention switched off: the remaining untrimmed recording goes on the next pass.
+        val off = manager.enforceRetentionAndEvaluateStorage(
+            com.example.formcoach.core.config.ModelAndAppSettings(retainUntrimmedRecordingHours = 0)
+        )
+        assertEquals(1, off.deletedUntrimmedRecordingsCount)
+        assertFalse(freshRaw.exists())
+    }
+
+    @Test
+    fun `REC-6 a stored retention of 0 hours from an older install becomes 24 unless the lifter chose it`() = runBlocking {
+        settingsRepository.updateAppSettings { it.copy(retainUntrimmedRecordingHours = 0) }
+        assertEquals(24, settingsRepository.getAppSettings().retainUntrimmedRecordingHours)
+
+        settingsRepository.updateAppSettings {
+            it.copy(retainUntrimmedRecordingHours = 0, retainUntrimmedRecordingHoursUserSelected = true)
+        }
+        assertEquals(0, settingsRepository.getAppSettings().retainUntrimmedRecordingHours)
+    }
 }

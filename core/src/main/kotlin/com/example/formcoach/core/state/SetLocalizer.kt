@@ -155,8 +155,24 @@ object SetLocalizer {
         val leadInMs = (thresholds.leadInSecondsFor(liftType) * 1000.0).roundToLong()
         val leadOutMs = (thresholds.leadOutSec * 1000.0).roundToLong()
 
-        val requestedTrimStartRawMs = max(firstRecordingMs, setStartRawMs - leadInMs)
-        val requestedTrimEndRawMs = max(requestedTrimStartRawMs, min(lastRecordingMs, setEndRawMs + leadOutMs))
+        // REC-2 / REC-3 (owner decision 2026-11-21): the stored clip must not depend on how many reps were
+        // counted, because a rep the tracker misses at either end would be cut out of the video for good (and
+        // out of the AI review). The window therefore covers every moment the lifter is seen set up at the bar
+        // (start posture), from the first to the last, and never less than the counted reps. With no measured
+        // reps the whole recording is kept (above).
+        val atBarTimesMs = if (hasMeasuredReps) {
+            smoothedFrames.asSequence()
+                .filter { it.numPosesDetected >= 1 && stateMachine.isLiftStartPosture(it) }
+                .map { it.timestampMs }
+                .toList()
+        } else {
+            emptyList()
+        }
+        val trimAnchorStartMs = min(setStartRawMs, atBarTimesMs.firstOrNull() ?: setStartRawMs)
+        val trimAnchorEndMs = max(setEndRawMs, atBarTimesMs.lastOrNull() ?: setEndRawMs)
+
+        val requestedTrimStartRawMs = max(firstRecordingMs, trimAnchorStartMs - leadInMs)
+        val requestedTrimEndRawMs = max(requestedTrimStartRawMs, min(lastRecordingMs, trimAnchorEndMs + leadOutMs))
 
         val classifications = smoothedFrames.map { f ->
             when {

@@ -229,7 +229,8 @@ class PipelineIntegrationTest {
                     liftVariant = spec.variant,
                     rawVideoFile = rawVideo,
                     preRecordedFrames = frames,
-                    overrideScalePxPerCm = spec.scalePxPerCm
+                    overrideScalePxPerCm = spec.scalePxPerCm,
+                    appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 0)
                 )
             )
 
@@ -243,12 +244,37 @@ class PipelineIntegrationTest {
                 )
             }
 
-            // REC-6: Default retainUntrimmedRecordingHours == 0 deletes untrimmed raw video once trimmed clip exists
+            // REC-6: retainUntrimmedRecordingHours == 0 deletes untrimmed raw video once trimmed clip exists
             val savedSet = database.dao().getSetById(bundle.setId)
             assertNotNull(savedSet)
             assertEquals(bundle.trimmedVideoResult.trimmedFile.absolutePath, savedSet!!.videoUri)
             assertFalse("Untrimmed raw video should be deleted per REC-6", rawVideo.exists())
         }
+
+        // REC-6 default (24 h): the stored video is still the trimmed clip, and the untrimmed recording stays
+        // beside it so a wrongly cut clip can be recovered.
+        val keptSpec = specs.first()
+        val keptRaw = File(tempDir, "kept_untrimmed_raw.mp4")
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(keptRaw)
+        val keptBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = keptSpec.liftType,
+                liftVariant = keptSpec.variant,
+                rawVideoFile = keptRaw,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(keptSpec),
+                overrideScalePxPerCm = keptSpec.scalePxPerCm
+            )
+        )
+        assertEquals(
+            keptBundle.trimmedVideoResult.trimmedFile.absolutePath,
+            database.dao().getSetById(keptBundle.setId)!!.videoUri
+        )
+        assertTrue("Untrimmed recording is kept by default (REC-6)", keptRaw.exists())
+        assertEquals(
+            keptRaw.absolutePath,
+            com.example.formcoach.data.StorageRetentionManager
+                .untrimmedRecordingFor(keptBundle.trimmedVideoResult.trimmedFile.absolutePath)?.absolutePath
+        )
     }
 
     @Test

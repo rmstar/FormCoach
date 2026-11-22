@@ -232,10 +232,21 @@ class SettingsRepository(
                 migratedModel
             }
             // Pounds are the default until the lifter explicitly picks kg/lb (older installs stored "KG" implicitly).
-            if (!migratedDev.defaultUnitsUserSelected && migratedDev.defaultUnits != LoadUnits.LB) {
+            val migratedUnits = if (!migratedDev.defaultUnitsUserSelected && migratedDev.defaultUnits != LoadUnits.LB) {
                 migratedDev.copy(defaultUnits = LoadUnits.LB)
             } else {
                 migratedDev
+            }
+            // REC-6: the untrimmed recording is kept for a day unless the lifter picked another time (older
+            // installs stored the previous default of 0 hours implicitly).
+            if (!migratedUnits.retainUntrimmedRecordingHoursUserSelected &&
+                migratedUnits.retainUntrimmedRecordingHours != ModelAndAppSettings.DEFAULT_RETAIN_UNTRIMMED_RECORDING_HOURS
+            ) {
+                migratedUnits.copy(
+                    retainUntrimmedRecordingHours = ModelAndAppSettings.DEFAULT_RETAIN_UNTRIMMED_RECORDING_HOURS
+                )
+            } else {
+                migratedUnits
             }
         }
     }

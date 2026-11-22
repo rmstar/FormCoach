@@ -152,7 +152,13 @@ data class ModelAndAppSettings(
     /** True once the lifter explicitly picks kg/lb; until then the app default (lb) applies. */
     val defaultUnitsUserSelected: Boolean = false,
     val rawVideoRetentionDays: Int = 14,
-    val retainUntrimmedRecordingHours: Int = 0,
+    /**
+     * REC-6: hours the untrimmed recording is kept beside the stored clip, so a clip that was cut wrongly can
+     * still be recovered. 0 deletes it as soon as the clip exists.
+     */
+    val retainUntrimmedRecordingHours: Int = DEFAULT_RETAIN_UNTRIMMED_RECORDING_HOURS,
+    /** True once the lifter explicitly picks a retention time; until then the app default applies. */
+    val retainUntrimmedRecordingHoursUserSelected: Boolean = false,
     val developerModeEnabled: Boolean = false,
     val developerModeUserSelected: Boolean = false,
     val debugOverlayEnabled: Boolean = false,
@@ -189,6 +195,8 @@ data class ModelAndAppSettings(
         const val DEFAULT_ASK_AI_MODEL_ID = "gemini-4-hydrogen"
         const val DEFAULT_ASK_AI_MAX_SENTENCES = 4
         const val DEFAULT_ASK_AI_MAX_PRIOR_TURNS = 6
+        /** REC-6 (owner decision 2026-11-21): keep the untrimmed recording for a day by default. */
+        const val DEFAULT_RETAIN_UNTRIMMED_RECORDING_HOURS = 24
         const val DEFAULT_SAMPLING_FPS_SHORT = 8
         const val DEFAULT_SAMPLING_FPS_LONG = 5
         const val DEFAULT_EVAL_GCS_BUCKET_URI = "gs://cdf-project-261000-formcoach-eval"

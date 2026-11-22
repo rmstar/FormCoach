@@ -20,7 +20,7 @@
     {"setId": 22, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": null, "repsInStoredClip": 1, "confirmedByLifter": true, "note": "Stored clip cut off (17 s of 1:04); total reps not known, so the count is not scored."},
     {"setId": 23, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": 8, "confirmedByLifter": true, "note": "Romanian deadlift; knees not visible."},
     {"setId": 24, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": 8, "confirmedByLifter": true, "note": "Romanian deadlift; knees not visible."},
-    {"setId": 25, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": 7, "confirmedByLifter": true, "note": "Romanian deadlift; knees not visible."},
+    {"setId": 25, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": null, "repsInStoredClip": 7, "confirmedByLifter": true, "note": "Romanian deadlift; knees not visible. The stored clip shows 7 reps and ends at 40 s of a 50 s recording; the landmarks show an 8th pull after that. The lifter cannot confirm the total, so the count is not scored."},
     {"setId": 26, "lift": "BENCH_PRESS", "variant": "INCLINE_BENCH", "performedReps": 10, "confirmedByLifter": true},
     {"setId": 28, "lift": "BENCH_PRESS", "variant": "INCLINE_BENCH", "performedReps": 10, "confirmedByLifter": true, "note": "Filmed at a bad angle: flat vs incline is not clear from the video."},
     {"setId": 29, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 7, "confirmedByLifter": true},

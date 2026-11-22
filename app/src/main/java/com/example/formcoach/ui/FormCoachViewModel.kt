@@ -1778,10 +1778,10 @@ class FormCoachController(
          * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
          */
         /**
-         * v16: a weakly seen far wrist is no longer blended into the bar position (a 9-rep incline set was
-         * counted as 8).
+         * v17: a pause in the start position at the bar no longer ends the set (SEG-4), and the trim window
+         * covers every moment the lifter is set up at the bar (REC-2/REC-3).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 16
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 17
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

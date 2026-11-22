@@ -749,13 +749,15 @@ class OfflinePosePass(
             }
         }
 
-        // REC-6: Delete untrimmed raw video immediately once trimmed clip exists unless retention hours > 0
-        val storedVideoPath = if (
-            request.appSettings.retainUntrimmedRecordingHours <= 0 &&
-            trimResult.trimmedFile.exists() &&
+        // REC-6: the trimmed clip is always the set's stored video. The untrimmed recording is deleted at once
+        // only when retention is off; otherwise it stays beside the clip until StorageRetentionManager removes
+        // it after retainUntrimmedRecordingHours.
+        val trimmedClipExists = trimResult.trimmedFile.exists() &&
             trimResult.trimmedFile.absolutePath != request.rawVideoFile.absolutePath
-        ) {
+        if (trimmedClipExists && request.appSettings.retainUntrimmedRecordingHours <= 0) {
             runCatching { request.rawVideoFile.delete() }
+        }
+        val storedVideoPath = if (trimmedClipExists) {
             trimResult.trimmedFile.absolutePath
         } else {
             request.rawVideoFile.absolutePath

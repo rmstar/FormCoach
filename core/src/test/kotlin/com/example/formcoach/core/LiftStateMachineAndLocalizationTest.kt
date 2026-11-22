@@ -386,4 +386,68 @@ class LiftStateMachineAndLocalizationTest {
             localizedSsb.stateMachineSnapshot.repCount
         )
     }
+
+    @Test
+    fun `SEG-4 a long pause at the bar in the start position does not end the set`() {
+        // Real case (7-rep deadlift set counted as 5 and its clip cut short): after rep 5 the lifter stayed
+        // bent over the bar for ~10 s to adjust the grip, then did two more reps. SEG-4 ends a set after 8 s
+        // without a rep only when the lifter is standing or walking away, not while still set up at the bar.
+        val first = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.0)
+        )
+        val afterPause = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 2, setupHoldSec = 12.0)
+        )
+        val shift = first.last().timestampMs + 33L
+        val combined = first + afterPause.mapIndexed { idx, f ->
+            f.copy(frameIndex = first.size + idx, timestampMs = shift + f.timestampMs)
+        }
+        val localized = SetLocalizer.localizeAndSegment(combined, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals("Reps after the pause belong to the same set", 5, localized.stateMachineSnapshot.repCount)
+        val lastRepEnd = localized.stateMachineSnapshot.completedReps.last().phaseTimestamps.repEndMs
+        assertTrue(
+            "The trim window reaches past the last rep (it ended at $lastRepEnd, trim ends at ${localized.requestedTrimEndRawMs})",
+            localized.requestedTrimEndRawMs >= lastRepEnd
+        )
+    }
+
+    @Test
+    fun `REC-2 and REC-3 the trim window covers every moment the lifter is set up at the bar, not only counted reps`() {
+        // Real cases: clips were cut right after the last rep the tracker measured, so reps it missed were lost
+        // from the stored video (and from the AI review). Here the tracker loses the lifter for 4 s after rep 3
+        // (so nothing after it is counted) and then sees them set up at the bar again for 5 s.
+        val reps = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.0)
+        )
+        val setupFrame = reps.first()
+        val frames = reps.toMutableList()
+        fun append(seconds: Double, tracked: Boolean) {
+            repeat((seconds * 30).toInt()) {
+                frames += setupFrame.copy(
+                    frameIndex = frames.size,
+                    timestampMs = frames.last().timestampMs + 33L,
+                    numPosesDetected = if (tracked) 1 else 0
+                )
+            }
+        }
+        append(4.0, tracked = false)
+        append(5.0, tracked = true)
+        val lastAtBarMs = frames.last().timestampMs
+        append(3.0, tracked = false)
+
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals(3, localized.stateMachineSnapshot.repCount)
+        val lastRepEnd = localized.stateMachineSnapshot.completedReps.last().phaseTimestamps.repEndMs
+        assertTrue("Fixture: the lifter is at the bar well after the last counted rep", lastAtBarMs > lastRepEnd + 6_000L)
+        assertTrue(
+            "Trim must reach the last moment at the bar ($lastAtBarMs), got ${localized.requestedTrimEndRawMs}",
+            localized.requestedTrimEndRawMs >= lastAtBarMs
+        )
+        assertTrue(
+            "The untracked tail after the lifter left is still trimmed away",
+            localized.requestedTrimEndRawMs < frames.last().timestampMs
+        )
+        // The set itself (reps, SET classification) is unchanged: only the stored clip is wider.
+        assertEquals(lastRepEnd, localized.setEndRawMs)
+    }
 }
