@@ -590,22 +590,83 @@ class BenchCameraAndSegmentationHardeningTest {
         )
         assertEquals("0-rep sitting frames with hands below shoulders must not trigger INCLINE_BENCH", LiftVariant.FLAT_BENCH, sitCls.detectedVariant)
 
-        // 6. Plate-rim wrist dimming (visibility = 0.42 < 0.60) on BENCH_PRESS keeps barProxy & elbowAngle when shoulder >= 0.80
-        val plateDimmedLms = lockoutFrame.imageLandmarks.toMutableList()
-        val plateDimmedW3 = lockoutFrame.worldLandmarks.toMutableList()
-        for (idx in listOf(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST)) {
-            plateDimmedLms[idx.index] = plateDimmedLms[idx.index].copy(visibility = 0.42)
-            plateDimmedW3[idx.index] = plateDimmedW3[idx.index].copy(visibility = 0.42)
+    }
+
+    @Test
+    fun `SEG-2 and SEG-4 slow shallow bench unrack and re-rack at the edges of a set are not counted as reps`() {
+        // Real case (7-rep flat bench set): two slow shallow movements before the reps (unracking) and one slow
+        // partial lowering after them (re-racking) were counted, giving 10. They are not quick, so only their
+        // short bar travel separates them from real reps.
+        fun shallowSlowMovement(): List<PoseFrame> = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.FLAT_BENCH,
+                repCount = 1,
+                setupHoldSec = 0.5,
+                eccentricSec = 1.3,
+                concentricSec = 1.6,
+                lockoutHoldSec = 0.3,
+                leadOutSec = 0.2
+            )
+        ).map { f ->
+            val lms = f.imageLandmarks.toMutableList()
+            val topY = lms[LandmarkIndex.LEFT_SHOULDER.index].y - 0.25
+            for (idx in listOf(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST)) {
+                val cur = lms[idx.index]
+                lms[idx.index] = cur.copy(y = topY + (cur.y - topY) * 0.45)
+            }
+            f.copy(imageLandmarks = lms)
         }
-        val plateDimmedFrame = lockoutFrame.copy(imageLandmarks = plateDimmedLms, worldLandmarks = plateDimmedW3)
-        assertNotNull(
-            "Expected bench barProxy to retain plate-dimmed wrist (0.42 >= 0.38) when shoulder is >= 0.80",
-            Geometry.barProxy(plateDimmedFrame, BodySide.RIGHT, preferHigherWristOnDisagreement = true)
+        val realReps = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.FLAT_BENCH,
+                repCount = 5,
+                setupHoldSec = 0.4,
+                eccentricSec = 1.0,
+                concentricSec = 1.1
+            )
         )
-        assertNotNull(
-            "Expected elbowAngle to retain plate-dimmed wrist (0.42 >= 0.38) when shoulder is >= 0.80",
-            Geometry.elbowAngle(plateDimmedFrame, BodySide.RIGHT)
+        val combined = mutableListOf<PoseFrame>()
+        for (part in listOf(shallowSlowMovement(), shallowSlowMovement(), realReps, shallowSlowMovement())) {
+            val shift = if (combined.isEmpty()) 0L else combined.last().timestampMs + 33L
+            val base = combined.size
+            combined += part.mapIndexed { idx, f -> f.copy(frameIndex = base + idx, timestampMs = shift + f.timestampMs) }
+        }
+
+        // With the rule switched off the edge movements are counted: this is what the rule has to remove.
+        val ruleOff = ThresholdConfig.DEFAULTS.withOverride("segRackOutMaxRomFraction", 0.0)
+        val withoutRule = SetLocalizer.localizeAndSegment(
+            combined, LiftType.BENCH_PRESS, 175.0, overrideScalePxPerCm = 3.5, thresholds = ruleOff
+        ).stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep }
+        assertTrue("Fixture must reproduce the over-count without the rule, got $withoutRule", withoutRule > 5)
+
+        val localized = SetLocalizer.localizeAndSegment(combined, LiftType.BENCH_PRESS, 175.0, overrideScalePxPerCm = 3.5)
+        val counted = localized.stateMachineSnapshot.completedReps.filter { it.counted && !it.isFailedRep }
+        assertEquals("Only the 5 full-travel reps are counted", 5, counted.size)
+        assertEquals(listOf(1, 2, 3, 4, 5), counted.map { it.repNumber })
+        assertTrue(
+            "No leftover failed rep from the re-rack",
+            localized.stateMachineSnapshot.completedReps.none { it.isFailedRep }
         )
-        assertEquals(0.38, descriptors["segBenchPlateOccludedWristMinVisibility"]!!.defaultValue, 1e-9)
+
+        // Real case: the recording ended on frames with no pose (lifter out of the picture), which used to skip
+        // every end-of-set check. The edge movements must be dropped then too.
+        val lastTs = combined.last().timestampMs
+        val noPoseTail = (1..45).map { i ->
+            combined.last().copy(
+                frameIndex = combined.size + i - 1,
+                timestampMs = lastTs + 33L * i,
+                numPosesDetected = 0
+            )
+        }
+        val endsWithoutPose = SetLocalizer.localizeAndSegment(
+            combined + noPoseTail, LiftType.BENCH_PRESS, 175.0, overrideScalePxPerCm = 3.5
+        )
+        assertEquals(
+            "Edge movements are dropped when the recording ends without a pose",
+            5,
+            endsWithoutPose.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep }
+        )
     }
 }

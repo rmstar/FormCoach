@@ -1778,11 +1778,10 @@ class FormCoachController(
          * bench barProxy vertical-outlier guard, glitch-filter lying-torso floor, and 0-rep/count-only trim guard).
          */
         /**
-         * v13: convert MediaMetadataRetriever HARDWARE bitmaps to ARGB_8888 before subject-ROI cropping &
-         * MediaPipe BitmapImageBuilder, and use 3D metric grip-width ratio whenever 2D shoulder span is
-         * foreshortened below 45% of 2D torso length.
+         * v15: bench edge movements (unrack / re-rack) dropped by bar travel, a video re-scan is only adopted
+         * when an independent rep count confirms it, and the plate-rim wrist visibility floor is removed.
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 14
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 15
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

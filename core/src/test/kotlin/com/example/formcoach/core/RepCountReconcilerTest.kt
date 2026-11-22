@@ -315,4 +315,18 @@ class RepCountReconcilerTest {
         assertNull(RepCountReconciler.extractFeedbackFromRawJson("not json"))
         assertNull(RepCountReconciler.extractFeedbackFromRawJson(null))
     }
+
+    @Test
+    fun `SEG-2 a video re-scan is adopted only when an independent rep count confirms it`() {
+        // Real case: the re-scan measured 10 "reps" on a 7-rep set whose count-only estimate was 7.
+        assertFalse(RepCountReconciler.isRecoveredRepCountCorroborated(10, aiObservedRepCount = null, countOnlyRepCount = 7))
+        // Real case: the re-scan measured 10 and the AI video review also saw 10.
+        assertTrue(RepCountReconciler.isRecoveredRepCountCorroborated(10, aiObservedRepCount = 10, countOnlyRepCount = null))
+        // Either independent count is enough.
+        assertTrue(RepCountReconciler.isRecoveredRepCountCorroborated(7, aiObservedRepCount = 8, countOnlyRepCount = 7))
+        // Nothing to check against, or nothing measured: never adopted.
+        assertFalse(RepCountReconciler.isRecoveredRepCountCorroborated(8, aiObservedRepCount = null, countOnlyRepCount = null))
+        assertFalse(RepCountReconciler.isRecoveredRepCountCorroborated(0, aiObservedRepCount = 0, countOnlyRepCount = 0))
+        assertFalse(RepCountReconciler.isRecoveredRepCountCorroborated(8, aiObservedRepCount = 0, countOnlyRepCount = 3))
+    }
 }

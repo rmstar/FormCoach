@@ -54,6 +54,22 @@ object RepCountReconciler {
         isLenient = true
     }
 
+    /**
+     * SEG-2 / CUE-7: a re-scan of the recorded video (offline pose recovery) may only replace the stored
+     * tracking when the number of reps it measures is confirmed by a count that did not come from that
+     * re-scan: the AI video review's observed count, or the on-device count-only estimate. With no such
+     * count, or when none of them equals the re-scan's count, the re-scan is discarded.
+     */
+    fun isRecoveredRepCountCorroborated(
+        recoveredMeasuredReps: Int,
+        aiObservedRepCount: Int?,
+        countOnlyRepCount: Int?
+    ): Boolean {
+        if (recoveredMeasuredReps <= 0) return false
+        return listOfNotNull(aiObservedRepCount, countOnlyRepCount)
+            .any { it > 0 && it == recoveredMeasuredReps }
+    }
+
     fun extractFeedback(report: CoachReportDto): AiRepCountFeedback = AiRepCountFeedback(
         observedRepCount = report.observedRepCount,
         falseRepIndices = report.falseRepIndices,

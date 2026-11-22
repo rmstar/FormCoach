@@ -391,13 +391,7 @@ data class SegmentationRefinementThresholds(
     /** POSE-1 / POSE-12: MediaPipe PoseLandmarker pose-presence confidence gate. */
     val poseMinPresenceConfidence: Double = 0.50,
     /** POSE-1 / POSE-12: MediaPipe PoseLandmarker ROI tracking confidence gate. */
-    val poseMinTrackingConfidence: Double = 0.50,
-    /**
-     * POSE-12 / SEG-2: minimum wrist visibility accepted on BENCH_PRESS when a 45/55 lb bumper plate rim
-     * partially dims the wrist at chest touch while the same-side shoulder remains high-confidence (>= 0.80)
-     * and the wrist stays within physical arm reach of the shoulder.
-     */
-    val segBenchPlateOccludedWristMinVisibility: Double = 0.38
+    val poseMinTrackingConfidence: Double = 0.50
 )
 
 @Serializable
@@ -757,7 +751,6 @@ data class ThresholdConfig(
         "poseMinDetectionConfidence" to poseMinDetectionConfidence,
         "poseMinPresenceConfidence" to poseMinPresenceConfidence,
         "poseMinTrackingConfidence" to poseMinTrackingConfidence,
-        "segBenchPlateOccludedWristMinVisibility" to segBenchPlateOccludedWristMinVisibility,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -840,7 +833,6 @@ data class ThresholdConfig(
     val poseMinDetectionConfidence: Double get() = segRefinement.poseMinDetectionConfidence
     val poseMinPresenceConfidence: Double get() = segRefinement.poseMinPresenceConfidence
     val poseMinTrackingConfidence: Double get() = segRefinement.poseMinTrackingConfidence
-    val segBenchPlateOccludedWristMinVisibility: Double get() = segRefinement.segBenchPlateOccludedWristMinVisibility
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -1041,7 +1033,6 @@ data class ThresholdConfig(
                     poseMinDetectionConfidence = map["poseMinDetectionConfidence"] ?: d.segRefinement.poseMinDetectionConfidence,
                     poseMinPresenceConfidence = map["poseMinPresenceConfidence"] ?: d.segRefinement.poseMinPresenceConfidence,
                     poseMinTrackingConfidence = map["poseMinTrackingConfidence"] ?: d.segRefinement.poseMinTrackingConfidence,
-                    segBenchPlateOccludedWristMinVisibility = map["segBenchPlateOccludedWristMinVisibility"] ?: d.segRefinement.segBenchPlateOccludedWristMinVisibility,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

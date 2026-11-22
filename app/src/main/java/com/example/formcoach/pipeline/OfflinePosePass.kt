@@ -216,7 +216,9 @@ class OfflinePosePass(
                 clipStartOffsetMs = 0L,
                 profileHeightCm = request.lifterHeightCm,
                 overrideScalePxPerCm = request.overrideScalePxPerCm,
-                thresholds = request.thresholds
+                thresholds = request.thresholds,
+                aiObservedRepCount = null,
+                countOnlyRepCount = localized.countOnlyReps?.repCount
             )?.let { (recoveredFrames, recoveredLoc) ->
                 rawFrames = recoveredFrames
                 localized = recoveredLoc
@@ -1491,7 +1493,11 @@ class OfflinePosePass(
                 clipStartOffsetMs = alreadyClippedStartMs,
                 profileHeightCm = heightCm,
                 overrideScalePxPerCm = null,
-                thresholds = thresholds
+                thresholds = thresholds,
+                aiObservedRepCount = dao.getLatestReportForSet(setId)
+                    ?.takeIf { it.mode != "rules_only" }
+                    ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson)?.observedRepCount },
+                countOnlyRepCount = localized.countOnlyReps?.repCount
             )?.let { (recoveredFrames, recoveredLoc) ->
                 if (recoveredFrames.size >= MIN_FRAMES_FOR_RAW_RECOVERY) {
                     rawStreamFrames = recoveredFrames
@@ -1913,8 +1919,18 @@ class OfflinePosePass(
         clipStartOffsetMs: Long,
         profileHeightCm: Double,
         overrideScalePxPerCm: Double?,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        aiObservedRepCount: Int?,
+        countOnlyRepCount: Int?
     ): Pair<List<PoseFrame>, LocalizedSetResult>? {
+        // A re-scan is only adopted when an independent count confirms its rep count; without one there is
+        // nothing to check it against, so the (slow) re-scan is not attempted at all.
+        if ((aiObservedRepCount ?: 0) <= 0 && (countOnlyRepCount ?: 0) <= 0) return null
+        fun corroborated(loc: LocalizedSetResult): Boolean = RepCountReconciler.isRecoveredRepCountCorroborated(
+            recoveredMeasuredReps = loc.stateMachineSnapshot.repCount,
+            aiObservedRepCount = aiObservedRepCount,
+            countOnlyRepCount = countOnlyRepCount
+        )
         val subjectCrop = computeSubjectCropRect(existingFrames)
         val cropThresholds = thresholds.copy(
             segRefinement = thresholds.segRefinement.copy(
@@ -1950,7 +1966,7 @@ class OfflinePosePass(
                 "OfflinePosePass",
                 "recoverHorizontalBench(${videoFile.name}, mode=$mode, crop=[${"%.2f".format(subjectCrop.left)}..${"%.2f".format(subjectCrop.right)}]): poses=$poseCnt/${decoded.size}, reps=${loc.stateMachineSnapshot.repCount}, failed=${loc.stateMachineSnapshot.failedRepCount}, co=${loc.countOnlyReps?.repCount}"
             )
-            if (loc.stateMachineSnapshot.repCount > 0) {
+            if (corroborated(loc)) {
                 return decoded to loc
             }
         }
@@ -1998,7 +2014,7 @@ class OfflinePosePass(
                 "OfflinePosePass",
                 "recoverHorizontalBench(${videoFile.name}, mode=VIDEO, rot=$rotDeg): poses=$poseCnt/${decoded.size}, reps=${loc.stateMachineSnapshot.repCount}, failed=${loc.stateMachineSnapshot.failedRepCount}, co=${loc.countOnlyReps?.repCount}"
             )
-            if (loc.stateMachineSnapshot.repCount > 0) {
+            if (corroborated(loc)) {
                 return decoded to loc
             }
         }

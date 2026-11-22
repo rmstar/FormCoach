@@ -317,31 +317,7 @@ object Geometry {
             farIndexB = eFar,
             farIndexC = wFar,
             thresholds = thresholds
-        ) ?: run {
-            val nearSh = frame.imageLandmark(sNear)
-            val farSh = frame.imageLandmark(sFar)
-            val nearEl = frame.imageLandmark(eNear)
-            val farEl = frame.imageLandmark(eFar)
-            val nearWr = frame.imageLandmark(wNear)
-            val farWr = frame.imageLandmark(wFar)
-            val nearArmConnected = nearSh.visibility >= 0.80 &&
-                hypot(nearWr.x - nearSh.x, nearWr.y - nearSh.y) <= 0.45 &&
-                hypot(nearEl.x - nearSh.x, nearEl.y - nearSh.y) <= 0.35
-            val farArmConnected = farSh.visibility >= 0.80 &&
-                hypot(farWr.x - farSh.x, farWr.y - farSh.y) <= 0.45 &&
-                hypot(farEl.x - farSh.x, farEl.y - farSh.y) <= 0.35
-            if (nearArmConnected || farArmConnected) {
-                val relaxed = thresholds.copy(
-                    minLandmarkVisibility = minOf(
-                        thresholds.minLandmarkVisibility,
-                        thresholds.segBenchPlateOccludedWristMinVisibility
-                    )
-                )
-                jointAngle(frame, sNear, eNear, wNear, sFar, eFar, wFar, relaxed)
-            } else {
-                null
-            }
-        } ?: return null
+        ) ?: return null
 
         if (!base.usedImageFallback) {
             val deg2D = jointAngle2D(frame, sNear, eNear, wNear, sFar, eFar, wFar, thresholds)
@@ -628,35 +604,6 @@ object Geometry {
                     confidence = farW.visibility,
                     usedFallback = true
                 )
-            }
-            preferHigherWristOnDisagreement -> {
-                // POSE-12 / SEG-2: on bench press, a 45/55 lb plate rim can dim wrist visibility into 0.38..0.59
-                // right at chest touch while the shoulder stays rock-solid (>= 0.80) and the wrist remains within
-                // physical arm reach (<= 0.45 normalized distance).
-                val plateFloor = thresholds.segBenchPlateOccludedWristMinVisibility
-                val nearSh = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
-                val farSh = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide.opposite()))
-                val nearPlateOk = nearW.visibility >= plateFloor &&
-                    nearSh.visibility >= 0.80 &&
-                    hypot(nearW.x - nearSh.x, nearW.y - nearSh.y) <= 0.45
-                val farPlateOk = farW.visibility >= plateFloor &&
-                    farSh.visibility >= 0.80 &&
-                    hypot(farW.x - farSh.x, farW.y - farSh.y) <= 0.45
-                when {
-                    nearPlateOk && (!farPlateOk || nearW.visibility >= farW.visibility) -> PointMeasurement2D(
-                        pointPx = Point2D(nearW.x * frame.frameWidthPx, nearW.y * frame.frameHeightPx),
-                        normalizedPoint = Point2D(nearW.x, nearW.y),
-                        confidence = nearW.visibility,
-                        usedFallback = true
-                    )
-                    farPlateOk -> PointMeasurement2D(
-                        pointPx = Point2D(farW.x * frame.frameWidthPx, farW.y * frame.frameHeightPx),
-                        normalizedPoint = Point2D(farW.x, farW.y),
-                        confidence = farW.visibility,
-                        usedFallback = true
-                    )
-                    else -> null
-                }
             }
             else -> null
         }
