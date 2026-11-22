@@ -1707,6 +1707,9 @@ class OfflinePosePass(
                     requestTokenEstimate = 0,
                     latencyMs = 0L,
                     rawJson = rawReportJson,
+                    // GEM-4: a re-check must not hide that the AI review of this set failed (the retry notice
+                    // and the retry on next launch both read this from the newest report).
+                    schemaFailedRawOutput = dao.getUnresolvedAiReviewFailureForSet(setId),
                     summary = fallback.summary,
                     issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), fallback.issues),
                     positivesJson = json.encodeToString(ListSerializer(String.serializer()), fallback.positives),

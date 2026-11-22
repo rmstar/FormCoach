@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -210,6 +211,47 @@ class SquatRepairRobolectricTest {
         runBlocking { dao.updateSet(guessed.copy(variant = LiftVariant.SSB.name)) }
         runBlocking { controller.reconcileAndRepairRealWorkoutHistory() }
         assertEquals(LiftVariant.SSB.name, runBlocking { dao.getSetById(guessedId) }!!.variant)
+    }
+
+    @Test
+    fun `GEM-4 re-checking a saved set keeps the reason its AI review failed so the retry notice stays`() {
+        val dao = database.dao()
+        val setId = seedSavedSquat(1_794_861_908_639L, LiftVariant.HIGH_BAR, pickedByLifter = true)
+        runBlocking {
+            dao.insertCoachReport(
+                com.example.formcoach.data.db.CoachReportEntity(
+                    setId = setId,
+                    model = "rules-only",
+                    mode = "rules_only",
+                    requestTokenEstimate = 0,
+                    latencyMs = 0L,
+                    timeToSummaryMs = 0L,
+                    rawJson = "{}",
+                    schemaFailedRawOutput = "SocketTimeoutException: timeout",
+                    summary = "Counted 3 squats.",
+                    issuesJson = "[]",
+                    positivesJson = "[]",
+                    nextSetFocus = "Keep your chest up.",
+                    safetyFlag = false,
+                    disagreementNotes = null,
+                    cameraFeedback = null,
+                    createdAt = 1L
+                )
+            )
+        }
+        val prefs = context.getSharedPreferences("formcoach_history_repair", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putInt("repair_logic_version_set_$setId", FormCoachController.HISTORY_REPAIR_LOGIC_VERSION - 1)
+            .commit()
+
+        awaitSettingsLoaded()
+        runBlocking { controller.reconcileAndRepairRealWorkoutHistory() }
+
+        val reports = runBlocking { dao.observeAllCoachReports().first() }.filter { it.setId == setId }
+        assertTrue("the re-check wrote a new report", reports.size >= 2)
+        val newest = reports.maxByOrNull { it.id }!!
+        assertEquals("rules_only", newest.mode)
+        assertEquals("SocketTimeoutException: timeout", newest.schemaFailedRawOutput)
     }
 
     @Test

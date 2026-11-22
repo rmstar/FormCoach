@@ -877,6 +877,14 @@ data class ThresholdConfig(
     companion object {
         const val DEFAULT_SHORT_CLIP_MAX_SEC = 60.0
         const val DEFAULT_MAX_UPLOAD_CLIP_SEC = 90.0
+        /** GEM-4/GEM-18: AI review network timeouts (internal; not a lifter setting). */
+        const val GEMINI_CONNECT_TIMEOUT_SEC = 20L
+        const val GEMINI_WRITE_TIMEOUT_SEC = 120L
+        /**
+         * Longest silence allowed while waiting for the review to start or continue streaming. Was 120 s; reviews
+         * of real sets have taken longer than that to produce their first text.
+         */
+        const val GEMINI_READ_TIMEOUT_SEC = 240L
 
         val DEFAULTS = ThresholdConfig()
 

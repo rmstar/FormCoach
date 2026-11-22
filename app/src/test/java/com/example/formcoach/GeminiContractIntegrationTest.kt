@@ -365,6 +365,42 @@ class GeminiContractIntegrationTest {
     }
 
     @Test
+    fun `GEM-4 a review whose text ran a little long is kept on the first attempt with no second request`() = runBlocking {
+        val req = buildSampleDebriefRequest()
+        // 242 characters: the length that got the real review of a 7-rep deadlift set rejected twice.
+        val longProgress = "Arm tension improved and lockouts looked tall. ".repeat(8).take(241) + "."
+        val dto = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            req.liftType,
+            req.ruleEvaluation,
+            req.segmentedReps,
+            req.timeMapping
+        ).copy(progressVsPrevious = longProgress)
+        var calls = 0
+        val http = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                calls += 1
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        wrapCandidateEnvelope(json.encodeToString(CoachReportDto.serializer(), dto))
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            })
+            .build()
+        val client = RealGeminiClient({ "key_123" }, FakeClock(), http, "https://example.invalid/v1beta")
+        val resp = client.generateDebrief(req)
+        assertTrue(resp.usedGemini)
+        assertEquals(1, calls)
+        assertEquals(0, resp.retryCount)
+        assertEquals(longProgress, resp.report.progressVsPrevious)
+        assertEquals(null, resp.schemaFailedRawOutput)
+    }
+
+    @Test
     fun `FakeGeminiClient exercises all schema and streaming failure modes deterministically`() = runBlocking {
         val req = buildSampleDebriefRequest()
         val fake = FakeGeminiClient(clock = FakeClock(5000L))

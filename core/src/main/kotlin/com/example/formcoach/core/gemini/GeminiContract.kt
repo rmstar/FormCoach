@@ -84,8 +84,33 @@ data class CoachReportValidationResult(
     val report: CoachReportDto? = null,
     val validatedIssues: List<ValidatedIssue> = emptyList(),
     val errors: List<String> = emptyList(),
-    val hadClampedTimestamps: Boolean = false
+    val hadClampedTimestamps: Boolean = false,
+    /** GEM-4: text fields that ran past their Appendix C length (kept, or cut when far past it). Never an error. */
+    val lengthNotes: List<String> = emptyList()
 )
+
+/**
+ * PRD Appendix C lengths. The model is asked to stay within them; a review is never rejected for running over
+ * (GEM-4, owner-approved 2026-11-21). Text is shown as written up to [PROSE_HARD_CAP_MULTIPLIER] times the
+ * length and cut at a word boundary beyond that.
+ */
+object CoachReportLimits {
+    const val SUMMARY_MAX_CHARS = 240
+    const val MAX_ISSUES = 3
+    const val MAX_POSITIVES = 3
+    const val POSITIVE_MAX_CHARS = 100
+    const val NEXT_SET_FOCUS_MAX_CHARS = 200
+    const val PROGRESS_VS_PREVIOUS_MAX_CHARS = 200
+    const val DISAGREEMENT_MAX_CHARS = 240
+    const val CAMERA_FEEDBACK_MAX_CHARS = 160
+    const val REP_COUNT_NOTE_MAX_CHARS = 200
+    const val ISSUE_TITLE_MAX_CHARS = 60
+    const val WHAT_I_SEE_MAX_CHARS = 240
+    const val WHY_IT_MATTERS_MAX_CHARS = 240
+    const val DRILL_MAX_CHARS = 120
+    const val CORRECTION_CUE_MAX_WORDS = 12
+    const val PROSE_HARD_CAP_MULTIPLIER = 2
+}
 
 object GeminiContract {
 
@@ -113,32 +138,28 @@ object GeminiContract {
         }
 
         val errors = mutableListOf<String>()
+        val lengthNotes = mutableListOf<String>()
+        val hardCap = CoachReportLimits.PROSE_HARD_CAP_MULTIPLIER
 
-        if (dto.summary.isBlank() || dto.summary.length > 240) {
-            errors += "summary must be non-blank and <= 240 characters (got ${dto.summary.length})"
-        }
-        if (dto.issues.size > 3) {
-            errors += "issues must have at most 3 items (got ${dto.issues.size})"
-        }
-        if (dto.positives.size > 3) {
-            errors += "positives must have at most 3 items (got ${dto.positives.size})"
-        }
-        dto.positives.forEachIndexed { idx, p ->
-            if (p.length > 100) {
-                errors += "positives[$idx] exceeds 100 characters"
+        // GEM-4: running over a length is noted, never an error. Text far past its length is cut between words.
+        fun fit(field: String, text: String, maxChars: Int): String {
+            if (text.length <= maxChars) return text
+            val fitted = cutAtWordBoundary(text, maxChars * hardCap)
+            lengthNotes += if (fitted.length == text.length) {
+                "$field is ${text.length} characters (asked for <= $maxChars)"
+            } else {
+                "$field was ${text.length} characters (asked for <= $maxChars); cut to ${fitted.length}"
             }
+            return fitted
         }
-        if (dto.nextSetFocus.isBlank() || dto.nextSetFocus.length > 200) {
-            errors += "next_set_focus must be non-blank and <= 200 characters"
+
+        fun fitNullable(field: String, text: String?, maxChars: Int): String? = text?.let { fit(field, it, maxChars) }
+
+        if (dto.summary.isBlank()) {
+            errors += "summary must be non-blank"
         }
-        if (dto.progressVsPrevious != null && dto.progressVsPrevious.length > 200) {
-            errors += "progress_vs_previous exceeds 200 characters"
-        }
-        if (dto.disagreementWithMeasurements != null && dto.disagreementWithMeasurements.length > 240) {
-            errors += "disagreement_with_measurements exceeds 240 characters"
-        }
-        if (dto.cameraFeedback != null && dto.cameraFeedback.length > 160) {
-            errors += "camera_feedback exceeds 160 characters"
+        if (dto.nextSetFocus.isBlank()) {
+            errors += "next_set_focus must be non-blank"
         }
         if (dto.safetyFlag && dto.safetyReason.isNullOrBlank()) {
             errors += "safety_reason is required when safety_flag is true"
@@ -149,14 +170,16 @@ object GeminiContract {
         if (dto.falseRepIndices.any { it < 1 }) {
             errors += "false_rep_indices must contain 1-based rep indices"
         }
-        if (dto.repCountNote != null && dto.repCountNote.length > 200) {
-            errors += "rep_count_note exceeds 200 characters"
+        if (dto.issues.size > CoachReportLimits.MAX_ISSUES) {
+            lengthNotes += "issues had ${dto.issues.size} items; kept the first ${CoachReportLimits.MAX_ISSUES}"
+        }
+        if (dto.positives.size > CoachReportLimits.MAX_POSITIVES) {
+            lengthNotes += "positives had ${dto.positives.size} items; kept the first ${CoachReportLimits.MAX_POSITIVES}"
         }
 
-        var anyClamped = false
-        val validatedIssues = dto.issues.mapIndexed { idx, issue ->
-            if (issue.title.isBlank() || issue.title.length > 60) {
-                errors += "issues[$idx].title must be 1..60 characters"
+        val normalizedIssues = dto.issues.take(CoachReportLimits.MAX_ISSUES).mapIndexed { idx, issue ->
+            if (issue.title.isBlank()) {
+                errors += "issues[$idx].title must be non-blank"
             }
             if (issue.severity !in 1..3) {
                 errors += "issues[$idx].severity must be 1..3 (got ${issue.severity})"
@@ -170,20 +193,59 @@ object GeminiContract {
             if (issue.timestamps.isEmpty()) {
                 errors += "issues[$idx].timestamps must contain at least one range"
             }
-            if (issue.whatISee.isBlank() || issue.whatISee.length > 240) {
-                errors += "issues[$idx].what_i_see must be 1..240 characters"
+            if (issue.whatISee.isBlank()) {
+                errors += "issues[$idx].what_i_see must be non-blank"
             }
-            if (issue.whyItMatters.isBlank() || issue.whyItMatters.length > 240) {
-                errors += "issues[$idx].why_it_matters must be 1..240 characters"
+            if (issue.whyItMatters.isBlank()) {
+                errors += "issues[$idx].why_it_matters must be non-blank"
+            }
+            if (issue.correctionCue.isBlank()) {
+                errors += "issues[$idx].correction_cue must be non-blank"
+            }
+            if (issue.drill.isBlank()) {
+                errors += "issues[$idx].drill must be non-blank"
             }
             val cueWords = CueLibrary.countWords(issue.correctionCue)
-            if (issue.correctionCue.isBlank() || cueWords > 12) {
-                errors += "issues[$idx].correction_cue must be <= 12 words (got $cueWords)"
+            val maxCueWords = CoachReportLimits.CORRECTION_CUE_MAX_WORDS
+            val fittedCue = when {
+                cueWords <= maxCueWords -> issue.correctionCue
+                cueWords <= maxCueWords * hardCap -> {
+                    lengthNotes += "issues[$idx].correction_cue is $cueWords words (asked for <= $maxCueWords)"
+                    issue.correctionCue
+                }
+                else -> {
+                    lengthNotes += "issues[$idx].correction_cue was $cueWords words (asked for <= $maxCueWords); cut"
+                    issue.correctionCue.trim().split(Regex("\\s+")).take(maxCueWords * hardCap).joinToString(" ") + "…"
+                }
             }
-            if (issue.drill.isBlank() || issue.drill.length > 120) {
-                errors += "issues[$idx].drill must be 1..120 characters"
-            }
+            issue.copy(
+                title = fit("issues[$idx].title", issue.title, CoachReportLimits.ISSUE_TITLE_MAX_CHARS),
+                whatISee = fit("issues[$idx].what_i_see", issue.whatISee, CoachReportLimits.WHAT_I_SEE_MAX_CHARS),
+                whyItMatters = fit("issues[$idx].why_it_matters", issue.whyItMatters, CoachReportLimits.WHY_IT_MATTERS_MAX_CHARS),
+                correctionCue = fittedCue,
+                drill = fit("issues[$idx].drill", issue.drill, CoachReportLimits.DRILL_MAX_CHARS)
+            )
+        }
 
+        val normalized = dto.copy(
+            summary = fit("summary", dto.summary, CoachReportLimits.SUMMARY_MAX_CHARS),
+            issues = normalizedIssues,
+            positives = dto.positives.take(CoachReportLimits.MAX_POSITIVES).mapIndexed { idx, p ->
+                fit("positives[$idx]", p, CoachReportLimits.POSITIVE_MAX_CHARS)
+            },
+            nextSetFocus = fit("next_set_focus", dto.nextSetFocus, CoachReportLimits.NEXT_SET_FOCUS_MAX_CHARS),
+            progressVsPrevious = fitNullable(
+                "progress_vs_previous", dto.progressVsPrevious, CoachReportLimits.PROGRESS_VS_PREVIOUS_MAX_CHARS
+            ),
+            disagreementWithMeasurements = fitNullable(
+                "disagreement_with_measurements", dto.disagreementWithMeasurements, CoachReportLimits.DISAGREEMENT_MAX_CHARS
+            ),
+            cameraFeedback = fitNullable("camera_feedback", dto.cameraFeedback, CoachReportLimits.CAMERA_FEEDBACK_MAX_CHARS),
+            repCountNote = fitNullable("rep_count_note", dto.repCountNote, CoachReportLimits.REP_COUNT_NOTE_MAX_CHARS)
+        )
+
+        var anyClamped = false
+        val validatedIssues = normalizedIssues.map { issue ->
             val convertedRanges = issue.timestamps.map { range ->
                 val converted = timeMapping.validateAndConvertGeminiRange(range.startSec, range.endSec)
                 if (converted.wasOutOfRange) {
@@ -204,23 +266,23 @@ object GeminiContract {
             )
         }
 
-        return if (errors.isEmpty()) {
-            CoachReportValidationResult(
-                isValid = true,
-                report = dto,
-                validatedIssues = validatedIssues,
-                errors = emptyList(),
-                hadClampedTimestamps = anyClamped
-            )
-        } else {
-            CoachReportValidationResult(
-                isValid = false,
-                report = dto,
-                validatedIssues = validatedIssues,
-                errors = errors,
-                hadClampedTimestamps = anyClamped
-            )
-        }
+        return CoachReportValidationResult(
+            isValid = errors.isEmpty(),
+            report = normalized,
+            validatedIssues = validatedIssues,
+            errors = errors,
+            hadClampedTimestamps = anyClamped,
+            lengthNotes = lengthNotes
+        )
+    }
+
+    /** Text longer than [maxChars] is cut after the last whole word that fits and ends with an ellipsis. */
+    internal fun cutAtWordBoundary(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        val head = text.take(maxChars - 1)
+        val lastSpace = head.lastIndexOf(' ')
+        val kept = if (lastSpace >= maxChars / 2) head.take(lastSpace) else head
+        return kept.trimEnd() + "…"
     }
 
     /**
@@ -408,6 +470,22 @@ object GeminiContract {
         sb.appendLine("POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. When prior debriefs are provided, state whether previously flagged issues improved, persisted, or worsened in `progress_vs_previous`.")
         sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot').")
         sb.appendLine("SAFETY & LANGUAGE RULES: Phrase every `correction_cue` as an imperative external action cue telling the lifter WHAT TO DO — never describing what went wrong (e.g., say 'Keep the bar close to your legs' instead of 'Bar drifted away from legs', 'Push the floor away so chest and hips rise together' instead of 'Hips shot up early'), at most 12 words. Provide one concrete drill per issue (<= 120 characters). Never give medical diagnoses, never tell the lifter to 'push through' pain or fatigue, and never issue a mid-rep 'stop' command. If anything looks acutely unsafe (e.g., severe lumbar flexion under load), set `safety_flag = true`, populate `safety_reason`, and recommend reducing load and/or consulting a qualified coach.")
+        sb.appendLine(
+            "LENGTH RULE: Keep every text field short. These are character counts including spaces; write one or two short sentences and stop: " +
+                "`summary` <= ${CoachReportLimits.SUMMARY_MAX_CHARS}; " +
+                "`title` <= ${CoachReportLimits.ISSUE_TITLE_MAX_CHARS}; " +
+                "`what_i_see` <= ${CoachReportLimits.WHAT_I_SEE_MAX_CHARS}; " +
+                "`why_it_matters` <= ${CoachReportLimits.WHY_IT_MATTERS_MAX_CHARS}; " +
+                "`drill` <= ${CoachReportLimits.DRILL_MAX_CHARS}; " +
+                "each `positives` item <= ${CoachReportLimits.POSITIVE_MAX_CHARS}; " +
+                "`next_set_focus` <= ${CoachReportLimits.NEXT_SET_FOCUS_MAX_CHARS}; " +
+                "`progress_vs_previous` <= ${CoachReportLimits.PROGRESS_VS_PREVIOUS_MAX_CHARS}; " +
+                "`disagreement_with_measurements` <= ${CoachReportLimits.DISAGREEMENT_MAX_CHARS}; " +
+                "`camera_feedback` <= ${CoachReportLimits.CAMERA_FEEDBACK_MAX_CHARS}; " +
+                "`rep_count_note` <= ${CoachReportLimits.REP_COUNT_NOTE_MAX_CHARS}; " +
+                "`correction_cue` <= ${CoachReportLimits.CORRECTION_CUE_MAX_WORDS} words. " +
+                "At most ${CoachReportLimits.MAX_ISSUES} issues and ${CoachReportLimits.MAX_POSITIVES} positives."
+        )
         sb.appendLine("OUTPUT FORMAT: Output strictly valid JSON conforming to the attached response schema, with `summary` as the very first field (<= 2 sentences, <= 240 characters).")
         sb.appendLine()
         sb.appendLine("=== SECTION 1: AUTHORITATIVE FAULT CATALOG, BIOMECHANICAL DEFINITIONS & CUE VOCABULARY ===")

@@ -143,11 +143,19 @@ class RepCountReconcilerTest {
         val badZeroIndex = json.encodeToString(CoachReportDto.serializer(), sampleReport(falseRepIndices = listOf(0)))
         assertFalse(GeminiContract.validateAndParseReport(badZeroIndex, mapping).isValid)
 
-        val badLongNote = json.encodeToString(
+        // GEM-4 (2026-11-21): a note that runs long is kept, and cut only when far past its length.
+        val longNote = json.encodeToString(
             CoachReportDto.serializer(),
             sampleReport(repCountNote = "x".repeat(201))
         )
-        assertFalse(GeminiContract.validateAndParseReport(badLongNote, mapping).isValid)
+        val longNoteResult = GeminiContract.validateAndParseReport(longNote, mapping)
+        assertTrue(longNoteResult.isValid)
+        assertEquals(201, longNoteResult.report?.repCountNote?.length)
+        val runawayNote = json.encodeToString(
+            CoachReportDto.serializer(),
+            sampleReport(repCountNote = "x".repeat(900))
+        )
+        assertEquals(400, GeminiContract.validateAndParseReport(runawayNote, mapping).report?.repCountNote?.length)
     }
 
     @Test

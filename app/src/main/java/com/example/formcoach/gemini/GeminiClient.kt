@@ -661,9 +661,9 @@ class RealGeminiClient(
     private val apiKeyProvider: () -> String,
     private val clock: Clock = SystemClock,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(ThresholdConfig.GEMINI_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .writeTimeout(ThresholdConfig.GEMINI_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(ThresholdConfig.GEMINI_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
         .build(),
     private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
     private val filesApiPollDelayMs: Long = 1_500L,
