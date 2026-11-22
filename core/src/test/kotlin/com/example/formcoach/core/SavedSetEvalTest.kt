@@ -114,6 +114,58 @@ class SavedSetEvalTest {
     }
 
     @Test
+    fun `FB-9 the latest stored AI review is scored against the reps in the clip and the lift`() {
+        val stored = SavedSetEval.parseStoredAiReports(
+            """
+            {"set_id": 42, "reports": [
+              {"report_id": 130, "model": "rules-only", "mode": "rules_only", "created_at_ms": 1, "summary": "x", "raw": "{}"},
+              {"report_id": 140, "model": "model-a", "mode": "deep", "created_at_ms": 2, "summary": "x", "raw": "{\"summary\":\"s\",\"observed_rep_count\":7}"},
+              {"report_id": 156, "model": "model-b", "mode": "deep", "created_at_ms": 3, "summary": "x", "raw": "{\"summary\":\"s\",\"observed_rep_count\":5,\"detected_lift\":\"DEADLIFT\"}"},
+              {"report_id": 160, "model": "rules-only", "mode": "rules_only", "created_at_ms": 4, "summary": "x", "raw": "{}"}
+            ]}
+            """.trimIndent()
+        )
+        // 7 reps were done, 5 are in the stored clip: the review is right when it says 5.
+        val truth = SavedSetGroundTruth(42L, LiftType.DEADLIFT, performedReps = 7, repsInStoredClip = 5, confirmedByLifter = true)
+        val row = SavedSetEval.evaluateStoredAiAnswers(truth, stored)!!
+        assertEquals("model-b", row.model)
+        assertEquals(5, row.aiReps)
+        assertEquals(true, row.repsCorrect)
+        assertEquals(LiftType.DEADLIFT, row.aiLift)
+        assertEquals(true, row.liftCorrect)
+
+        // Filmed as a squat in the app but a deadlift in truth: the review naming a squat is a lift miss.
+        val squatSeen = SavedSetEval.evaluateStoredAiAnswers(
+            truth,
+            SavedSetEval.parseStoredAiReports("""{"set_id":42,"reports":[{"report_id":1,"model":"m","mode":"deep","raw":"{\"observed_rep_count\":6,\"detected_lift\":\"BACK_SQUAT\"}"}]}""")
+        )!!
+        assertEquals(false, squatSeen.repsCorrect)
+        assertEquals(false, squatSeen.liftCorrect)
+
+        // Older reviews say nothing about the lift, and a set with no AI review has no row.
+        val noLift = SavedSetEval.evaluateStoredAiAnswers(
+            truth,
+            SavedSetEval.parseStoredAiReports("""{"set_id":42,"reports":[{"report_id":1,"model":"m","mode":"deep","raw":"{\"observed_rep_count\":5}"}]}""")
+        )!!
+        assertNull(noLift.liftCorrect)
+        assertNull(
+            SavedSetEval.evaluateStoredAiAnswers(
+                truth,
+                SavedSetEval.parseStoredAiReports("""{"set_id":42,"reports":[{"report_id":1,"model":"rules-only","mode":"rules_only","raw":"{}"}]}""")
+            )
+        )
+        // Dataset v1 stored the review as a JSON object rather than as text.
+        val objectForm = SavedSetEval.evaluateStoredAiAnswers(
+            truth,
+            SavedSetEval.parseStoredAiReports("""{"set_id":42,"reports":[{"report_id":1,"model":"m","mode":"deep","raw":{"summary":"s","observed_rep_count":5}}]}""")
+        )!!
+        assertEquals(5, objectForm.aiReps)
+        assertEquals(true, objectForm.repsCorrect)
+        val table = SavedSetEval.formatAiTable(listOf(row, squatSeen, noLift))
+        assertTrue(table, table.contains("AI rep count: 2/3 right; AI lift: 1/2 right; 3 sets with an AI review"))
+    }
+
+    @Test
     fun `DEV-12 only sets that got worse than the baseline are regressions`() {
         val baseline = SavedSetBaseline(
             datasetVersion = "v1",

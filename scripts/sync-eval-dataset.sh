@@ -32,9 +32,11 @@ DST="${ROOT}/eval/dataset/${VERSION}"
 mkdir -p "${DST}/landmarks"
 gcloud storage cp "${SRC}/manifest.jsonl" "${DST}/manifest.jsonl"
 gcloud storage rsync -r "${SRC}/landmarks" "${DST}/landmarks"
+# Stored AI reviews are small and are scored by the runner (FB-9).
+mkdir -p "${DST}/reports"
+gcloud storage rsync -r "${SRC}/reports" "${DST}/reports"
 if [[ "${1:-}" == "--with-videos" ]]; then
-  mkdir -p "${DST}/videos" "${DST}/reports"
+  mkdir -p "${DST}/videos"
   gcloud storage rsync -r "${SRC}/videos" "${DST}/videos"
-  gcloud storage rsync -r "${SRC}/reports" "${DST}/reports"
 fi
 echo "Dataset ${VERSION} synced to ${DST}"

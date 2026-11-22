@@ -57,6 +57,11 @@ separately in the `failedOk` column. A set whose missed reps were right in the b
 a regression, so a movement that is not a rep cannot start showing as a failed rep unnoticed. Leave
 `failedReps` out when the lifter does not know.
 
+AI review answers (FB-9): when `reports/` is synced, the runner also prints, for each set's latest stored AI
+review, its rep count against the reps visible in the stored clip (`repsInStoredClip`, else `performedReps`)
+and the lift it named, when it named one. This part is reported only; it is not in the baseline. Comparing
+models on the saved videos, with a gate, is separate work.
+
 ## Bucket layout
 
 ```

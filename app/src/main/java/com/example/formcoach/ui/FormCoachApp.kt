@@ -676,6 +676,7 @@ fun FormCoachApp(
                         onAnalyzeNow = { setId ->
                             scope.launch { controller.reanalyzeSet(setId, mode = DebriefMode.DEEP) }
                         },
+                        onUndoLiftRelabel = { setId -> scope.launch { controller.undoLiftRelabel(setId) } },
                         onQuickFlashDebrief = { setId ->
                             scope.launch { controller.reanalyzeSet(setId, mode = DebriefMode.FLASH) }
                         },
@@ -2738,6 +2739,7 @@ fun PostSetReviewScreen(
     onFeedback: (Long, String) -> Unit,
     onIssueFeedback: (Long, Int, String, String) -> Unit = { _, _, _, _ -> },
     onAnalyzeNow: (Long) -> Unit = {},
+    onUndoLiftRelabel: (Long) -> Unit = {},
     onQuickFlashDebrief: (Long) -> Unit = {},
     onReanalyzeDeep: (Long) -> Unit = {},
     onSaveNotes: (String) -> Unit = {},
@@ -3067,6 +3069,14 @@ fun PostSetReviewScreen(
     // SEG-2 count-only fallback: reps were counted but nothing about them was measured
     val countOnlyReps = if (countedReps.isEmpty()) reviewState.setEntity?.countOnlyReps ?: 0 else 0
     val hasAiReview = reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only"
+    // FB-5: reps the AI review counted, listed when nothing was measured on the phone.
+    val aiRepTimes = remember(reviewState.setEntity?.aiRepTimesJson) {
+        SetAnalysisNotices.decodeRepTimes(reviewState.setEntity?.aiRepTimesJson)
+    }
+    val notMeasuredOnPhone = countedReps.isEmpty() &&
+        reviewState.setEntity?.let { it.analysisSource != "MEASURED" } == true
+    val showAiRepList = notMeasuredOnPhone && aiRepTimes.isNotEmpty() &&
+        reviewState.setEntity?.analysisSource == "AI_ESTIMATE"
     val friendlyStatusLabel = remember(
         reviewState.setEntity?.status,
         reviewState.report?.mode,
@@ -3324,6 +3334,15 @@ fun PostSetReviewScreen(
                     modifier = Modifier.padding(12.dp)
                 )
             }
+        }
+
+        // FB-4, FB-7: how the set was analyzed, when it was not simply measured on the phone.
+        reviewState.setEntity?.let { analyzedSet ->
+            SetAnalysisNoticeCard(
+                set = analyzedSet,
+                onUndoRelabel = { onUndoLiftRelabel(analyzedSet.id) },
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
         }
 
         // Simplified 3-tab IA: Coach (actionable) | Video | Details (rep stats + bar path for power users).
@@ -4422,6 +4441,32 @@ fun PostSetReviewScreen(
                     modifier = Modifier.weight(1f).testTag("reps_lazy_list"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (notMeasuredOnPhone) {
+                        item { NotMeasuredNote("Bar speed") }
+                    }
+                    if (showAiRepList) {
+                        val clipStartMs = reviewState.setEntity?.trimmedStartMs ?: 0L
+                        items(aiRepTimes.size) { idx ->
+                            val aiRep = aiRepTimes[idx]
+                            AiEstimatedRepRow(
+                                number = idx + 1,
+                                startInClipMs = aiRep.startMs - clipStartMs,
+                                endInClipMs = aiRep.endMs - clipStartMs,
+                                onWatch = {
+                                    activeSnippetStartRawMs = (aiRep.startMs - 300L).coerceAtLeast(0L)
+                                    activeSnippetEndRawMs = aiRep.endMs + 300L
+                                    selectedRepClipNumber = idx + 1
+                                    playingIssueSnippetMode = false
+                                    videoSelectionNonce += 1
+                                    currentFrameIdx = 0
+                                    playbackSpeed = 1.0f
+                                    loopEnabled = true
+                                    isPlaying = !isRobolectricTest
+                                    selectedTab = 2
+                                }
+                            )
+                        }
+                    }
                     items(reviewState.reps) { rep ->
                         val durations = runCatching {
                             json.decodeFromString(KinematicRepDurationsSec.serializer(), rep.durationsJson)
@@ -5017,7 +5062,9 @@ fun PostSetReviewScreen(
                 )
             }
 
-            3 -> BarPathComparisonTab(
+            3 -> if (notMeasuredOnPhone) {
+                NotMeasuredNote("Bar path", modifier = Modifier.weight(1f))
+            } else BarPathComparisonTab(
                 reps = reviewState.reps,
                 referenceStillJpeg = reviewState.processedBundle?.phaseStills?.firstOrNull()?.jpegBytes,
                 liftType = runCatching { LiftType.valueOf(reviewState.setEntity?.lift ?: "") }.getOrNull(),
@@ -5447,7 +5494,7 @@ fun HistoryScreen(
                     // SEG-2 count-only fallback: reps counted without measurements
                     val countOnlyReps = if (repCount == 0) set.countOnlyReps else 0
                     val repLabel = if (countOnlyReps > 0) {
-                        CountOnlyLabels.repLabel(countOnlyReps)
+                        SetAnalysisNotices.historyRepLabel(set, countOnlyReps) ?: CountOnlyLabels.repLabel(countOnlyReps)
                     } else {
                         "$repCount ${if (repCount == 1) "rep" else "reps"}"
                     }

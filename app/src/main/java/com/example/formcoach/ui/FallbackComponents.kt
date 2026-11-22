@@ -1,0 +1,161 @@
+package com.example.formcoach.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.gemini.AiRepTime
+import com.example.formcoach.core.gemini.SetAnalysisReason
+import com.example.formcoach.core.gemini.SetAnalysisSource
+import com.example.formcoach.data.db.SetEntity
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+
+/** FB-5, FB-7: the words the lifter reads about how a set was analyzed. Plain text, no model names. */
+object SetAnalysisNotices {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun decodeRepTimes(raw: String?): List<AiRepTime> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString(ListSerializer(AiRepTime.serializer()), raw) }.getOrDefault(emptyList())
+    }
+
+    fun liftName(raw: String?): String =
+        raw?.let { runCatching { LiftType.valueOf(it).displayName }.getOrNull() } ?: "another lift"
+
+    /** "Filmed as Back Squat, analyzed as Deadlift. ..." when the app relabelled the set; null otherwise. */
+    fun relabelSentence(set: SetEntity): String? {
+        val filmedAs = set.filmedAsLift ?: return null
+        val analyzedAs = liftName(set.lift)
+        return "Filmed as ${liftName(filmedAs)}, analyzed as $analyzedAs. The AI review saw a $analyzedAs in the video."
+    }
+
+    /** One sentence on why the set was not measured on the phone; null when it was. */
+    fun analysisSentence(set: SetEntity): String? {
+        val source = runCatching { SetAnalysisSource.valueOf(set.analysisSource) }.getOrDefault(SetAnalysisSource.MEASURED)
+        val reason = runCatching { SetAnalysisReason.valueOf(set.analysisReason) }.getOrDefault(SetAnalysisReason.NONE)
+        if (source == SetAnalysisSource.MEASURED) return null
+        val why = when (reason) {
+            SetAnalysisReason.NO_REPS_FOUND -> "The phone could not find your reps in this recording"
+            SetAnalysisReason.LIFTER_LOST -> "The camera lost sight of you during the set"
+            SetAnalysisReason.AI_COUNT_DIFFERS -> "The AI review counted a different number of reps than the phone measured"
+            SetAnalysisReason.DIFFERENT_LIFT -> "The AI review saw a different lift in this video"
+            SetAnalysisReason.NONE -> "The phone could not measure this set"
+        }
+        return if (source == SetAnalysisSource.AI_ESTIMATE) {
+            "AI estimate. $why, so the rep count comes from the AI review of the video and nothing was measured."
+        } else {
+            "Not measured. $why, and no AI review of the video has finished yet."
+        }
+    }
+
+    fun notMeasuredSentence(what: String): String =
+        "$what is not shown for this set: nothing was measured on the phone, and it is never estimated."
+
+    /** Position in the stored clip as m:ss. */
+    fun clipTime(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L) + 500L) / 1000L
+        return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
+    }
+
+    fun historyRepLabel(set: SetEntity, countOnlyReps: Int): String? =
+        if (countOnlyReps > 0 && set.analysisSource == SetAnalysisSource.AI_ESTIMATE.name) {
+            "$countOnlyReps ${if (countOnlyReps == 1) "rep" else "reps"} (AI estimate)"
+        } else {
+            null
+        }
+}
+
+/** FB-4, FB-7: says how the set was analyzed when it was not simply measured on the phone, with Undo for a relabel. */
+@Composable
+fun SetAnalysisNoticeCard(
+    set: SetEntity,
+    onUndoRelabel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val relabel = SetAnalysisNotices.relabelSentence(set)
+    val analysis = SetAnalysisNotices.analysisSentence(set)
+    if (relabel == null && analysis == null) return
+    Surface(
+        color = Color(0xFF14253A),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth().testTag("card_set_analysis_notice")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (relabel != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = relabel,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f).testTag("text_lift_relabel")
+                    )
+                    OutlinedButton(onClick = onUndoRelabel, modifier = Modifier.testTag("btn_undo_lift_relabel")) {
+                        Text("Undo", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            if (analysis != null) {
+                Text(text = analysis, color = Color(0xFFCBD5E1), fontSize = 13.sp, modifier = Modifier.testTag("text_set_analysis"))
+            }
+        }
+    }
+}
+
+/** FB-5: one rep the AI review counted, with where it is in the clip. Tapping it plays that rep. */
+@Composable
+fun AiEstimatedRepRow(
+    number: Int,
+    startInClipMs: Long,
+    endInClipMs: Long,
+    onWatch: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onWatch).testTag("ai_rep_row_$number")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Rep $number", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    text = "${SetAnalysisNotices.clipTime(startInClipMs)} – ${SetAnalysisNotices.clipTime(endInClipMs)} · AI estimate",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp
+                )
+            }
+            Text("▶ Watch", color = Color(0xFF00E5FF), fontSize = 13.sp)
+        }
+    }
+}
+
+/** FB-5: says why a measurement view is empty instead of leaving it blank. */
+@Composable
+fun NotMeasuredNote(what: String, modifier: Modifier = Modifier) {
+    Text(
+        text = SetAnalysisNotices.notMeasuredSentence(what),
+        color = Color(0xFF94A3B8),
+        fontSize = 13.sp,
+        modifier = modifier.fillMaxWidth().padding(12.dp).testTag("text_not_measured_${what.lowercase().replace(' ', '_')}")
+    )
+}

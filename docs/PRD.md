@@ -326,7 +326,7 @@ Per set: lift, variant, load/units, camera side (near side L/R), framing status,
     FB-6	Re-scan on the lifter (second phase). When the tracker followed the wrong person or lost the lifter and the video is on the phone, the video is re-scanned cropped to lifter_box and the result is kept only when its rep count equals the AI's count. A confirmed re-scan yields measured reps, speeds and bar path; otherwise FB-5 applies.
     FB-7	Every set shows how it was analyzed: measured on the phone, measured after a re-scan, or AI estimate; when it is not the first, one sentence says why (lifter lost, no reps found, the AI counted differently, different lift).
     FB-8	The AI's count, rep times, lift and lifter box are stored with the set and exported with the dataset (DEV-7, DEV-12) as labels for the on-device model.
-    FB-9	Eval. The saved-set eval scores the AI side against the lifter's ground truth per set (rep count, lift, rep times where known), per model. A model or prompt change must not make any set worse. This gates the model switch.
+    FB-9	Eval. The saved-set eval scores the AI side against the lifter's ground truth per set (rep count, lift, rep times where known), per model. A model or prompt change must not make any set worse. This gates the model switch. Status 2026-11-22: the runner reports the stored reviews' rep count and lift per set; the per-model comparison on the saved videos and its gate are not built yet.
     FB-10	Model routing. The FB-3 answers ride on the review request that already watches the video; no separate pre-check request is made. Whether a cheaper model is accurate enough for count, lift and rep times is decided by FB-9.
 
 10. Overlays and playback

@@ -1,5 +1,6 @@
 package com.example.formcoach
 
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +16,8 @@ import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.ui.SetAnalysisNoticeCard
+import com.example.formcoach.ui.SetAnalysisNotices
 import com.example.formcoach.ui.CountOnlyRepsCard
 import com.example.formcoach.ui.HistoryScreen
 import com.example.formcoach.ui.PostSetReviewScreen
@@ -124,6 +127,116 @@ class BenchBugsUiAndHistoryRobolectricTest {
         composeRule.onNodeWithTag("btn_history_delete_26").performClick()
         composeRule.onNodeWithTag("btn_confirm_delete_set").performClick()
         assertEquals(listOf(26L), deletedIds)
+    }
+
+    private fun aiEstimatedSet(): SetEntity = benchSet(id = 45L, status = "analyzed", countOnlyReps = 8).copy(
+        trimmedStartMs = 2_000L,
+        analysisSource = "AI_ESTIMATE",
+        analysisReason = "NO_REPS_FOUND",
+        aiDetectedLift = LiftType.BENCH_PRESS.name,
+        // Raw recording time; the clip starts 2 s in, so the first rep is at 0:07-0:10 of the clip.
+        aiRepTimesJson = (0 until 8).joinToString(prefix = "[", postfix = "]") {
+            """{"startMs":${9_000 + it * 5_000},"endMs":${12_000 + it * 5_000}}"""
+        }
+    )
+
+    @Test
+    fun `FB-5 FB-7 an AI-estimated set says so, lists the reps the AI counted and plays one when tapped`() {
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(setEntity = aiEstimatedSet(), report = reportEntity(setId = 45L, mode = "deep")),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                initialTab = 1,
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("text_set_analysis", useUnmergedTree = true)
+            .assertTextContains("AI estimate. The phone could not find your reps in this recording", substring = true)
+        // No model name in what the lifter reads
+        assertTrue(composeRule.onAllNodesWithText("gemini", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("text_not_measured_bar_speed", useUnmergedTree = true)
+            .assertTextContains("Bar speed is not shown for this set", substring = true)
+        composeRule.onNodeWithTag("ai_rep_row_1").assertExists()
+        composeRule.onNodeWithText("0:07 – 0:10 · AI estimate", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("ai_rep_row_2").assertExists()
+        assertTrue(composeRule.onAllNodesWithTag("btn_undo_lift_relabel").fetchSemanticsNodes().isEmpty())
+
+        // Tapping a rep goes to the video
+        composeRule.onNodeWithTag("ai_rep_row_1").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("reps_lazy_list").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `FB-5 the bar path view of a set that was not measured says why instead of being blank`() {
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(setEntity = aiEstimatedSet(), report = reportEntity(setId = 45L, mode = "deep")),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                initialTab = 3,
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("text_not_measured_bar_path", useUnmergedTree = true)
+            .assertTextContains("Bar path is not shown for this set: nothing was measured on the phone", substring = true)
+    }
+
+    @Test
+    fun `FB-4 a relabelled set says what it was filmed as and Undo reports the set`() {
+        val undone = mutableListOf<Long>()
+        val relabelled = benchSet(id = 38L, status = "analyzed", countOnlyReps = 0).copy(
+            lift = LiftType.DEADLIFT.name,
+            variant = LiftVariant.CONVENTIONAL.name,
+            filmedAsLift = LiftType.BACK_SQUAT.name
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(setEntity = relabelled, report = reportEntity(setId = 38L, mode = "deep")),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onFeedback = { _, _ -> },
+                onUndoLiftRelabel = { undone += it },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("text_lift_relabel", useUnmergedTree = true).assertTextContains(
+            "Filmed as ${LiftType.BACK_SQUAT.displayName}, analyzed as ${LiftType.DEADLIFT.displayName}.",
+            substring = true
+        )
+        composeRule.onNodeWithTag("btn_undo_lift_relabel").performClick()
+        assertEquals(listOf(38L), undone)
+    }
+
+    @Test
+    fun `FB-7 a set measured on the phone shows no analysis notice and history labels an AI estimate`() {
+        composeRule.setContent {
+            androidx.compose.foundation.layout.Column {
+                SetAnalysisNoticeCard(set = benchSet(id = 26L, status = "analyzed", countOnlyReps = 0), onUndoRelabel = {})
+                androidx.compose.material3.Text(
+                    SetAnalysisNotices.historyRepLabel(aiEstimatedSet(), 8).orEmpty(),
+                    modifier = androidx.compose.ui.Modifier.testTag("label_under_test")
+                )
+            }
+        }
+        assertTrue(composeRule.onAllNodesWithTag("card_set_analysis_notice").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("label_under_test").assertTextContains("8 reps (AI estimate)")
+        // A count the phone made itself keeps its own label.
+        assertEquals(null, SetAnalysisNotices.historyRepLabel(benchSet(id = 16L, countOnlyReps = 7), 7))
+        assertEquals("0:07", SetAnalysisNotices.clipTime(7_000L))
+        assertEquals("1:15", SetAnalysisNotices.clipTime(75_400L))
     }
 
     @Test

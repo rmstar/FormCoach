@@ -4,10 +4,15 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.LandmarkStreamFile
+import com.example.formcoach.core.gemini.GeminiContract
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.SetLocalizer
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.Locale
 
@@ -78,6 +83,37 @@ data class SavedSetBaseline(
     val verdicts: Map<String, SavedSetVerdict>,
     val variantCorrect: Map<String, Boolean> = emptyMap(),
     val failedRepsCorrect: Map<String, Boolean> = emptyMap()
+)
+
+/** One stored AI review of a set, as kept in the dataset's `reports/set_<id>.json`. */
+@Serializable
+data class StoredAiReport(
+    @SerialName("report_id") val reportId: Long = 0L,
+    val model: String = "",
+    val mode: String = "",
+    /** The review as stored: either the JSON text or the JSON object itself (dataset v1 stored the object). */
+    val raw: kotlinx.serialization.json.JsonElement? = null
+)
+
+@Serializable
+data class StoredAiReportsFile(
+    @SerialName("set_id") val setId: Long,
+    val reports: List<StoredAiReport> = emptyList()
+)
+
+/**
+ * FB-9: what the latest stored AI review of a set said, against the lifter. The review watched the stored
+ * clip, so its rep count is compared with the reps visible in that clip.
+ */
+data class SavedSetAiRow(
+    val setId: Long,
+    val model: String,
+    val expectedRepsInClip: Int?,
+    val aiReps: Int?,
+    val repsCorrect: Boolean?,
+    val expectedLift: LiftType,
+    val aiLift: LiftType?,
+    val liftCorrect: Boolean?
 )
 
 object SavedSetEval {
@@ -234,6 +270,65 @@ object SavedSetEval {
         return sb.toString()
     }
 
+    fun parseStoredAiReports(text: String): StoredAiReportsFile =
+        json.decodeFromString(StoredAiReportsFile.serializer(), text)
+
+    /**
+     * FB-9: scores the latest stored AI review of a set (rep count, and the lift when the review named one).
+     * Null when the set has no AI review.
+     */
+    fun evaluateStoredAiAnswers(truth: SavedSetGroundTruth, stored: StoredAiReportsFile): SavedSetAiRow? {
+        fun reviewObject(report: StoredAiReport): kotlinx.serialization.json.JsonObject? = when (val raw = report.raw) {
+            is kotlinx.serialization.json.JsonObject -> raw
+            is kotlinx.serialization.json.JsonPrimitive ->
+                if (raw.isString) runCatching { json.parseToJsonElement(raw.content).jsonObject }.getOrNull() else null
+            else -> null
+        }
+        val latest = stored.reports
+            .filter { it.mode != "rules_only" && reviewObject(it) != null }
+            .maxByOrNull { it.reportId } ?: return null
+        val obj = reviewObject(latest) ?: return null
+        val aiReps = runCatching { obj["observed_rep_count"]?.jsonPrimitive?.intOrNull }.getOrNull()
+        val aiLift = runCatching { obj["detected_lift"]?.jsonPrimitive?.content }.getOrNull()
+            ?.let { GeminiContract.parseDetectedLift(it) }
+        val expectedReps = truth.repsInStoredClip ?: truth.performedReps
+        return SavedSetAiRow(
+            setId = truth.setId,
+            model = latest.model,
+            expectedRepsInClip = expectedReps,
+            aiReps = aiReps,
+            repsCorrect = if (expectedReps != null && aiReps != null) aiReps == expectedReps else null,
+            expectedLift = truth.lift,
+            aiLift = aiLift,
+            liftCorrect = aiLift?.let { it == truth.lift }
+        )
+    }
+
+    fun formatAiTable(rows: List<SavedSetAiRow>): String {
+        val sb = StringBuilder()
+        sb.append("AI review answers stored with the dataset (reported, not gated):\n")
+        sb.append(String.format(Locale.US, "%4s %-18s %8s %6s %7s %-15s %s%n", "set", "model", "inClip", "aiReps", "repsOk", "aiLift", "liftOk"))
+        for (r in rows) {
+            sb.append(
+                String.format(
+                    Locale.US, "%4d %-18s %8s %6s %7s %-15s %s%n",
+                    r.setId, r.model.take(18), r.expectedRepsInClip?.toString() ?: "-", r.aiReps?.toString() ?: "-",
+                    r.repsCorrect?.toString() ?: "-", r.aiLift?.name ?: "-", r.liftCorrect?.toString() ?: "-"
+                )
+            )
+        }
+        val repsScored = rows.filter { it.repsCorrect != null }
+        val liftScored = rows.filter { it.liftCorrect != null }
+        sb.append(
+            String.format(
+                Locale.US, "AI rep count: %d/%d right; AI lift: %d/%d right; %d sets with an AI review%n",
+                repsScored.count { it.repsCorrect == true }, repsScored.size,
+                liftScored.count { it.liftCorrect == true }, liftScored.size, rows.size
+            )
+        )
+        return sb.toString()
+    }
+
     /**
      * Runs the eval over `<datasetDir>/<datasetVersion>/landmarks/set_<id>.json` for every set in the ground
      * truth file. Returns [EXIT_OK], [EXIT_REGRESSION] or [EXIT_DATASET_MISSING].
@@ -260,6 +355,16 @@ object SavedSetEval {
             evaluateSet(set, stream)
         }
         out(formatTable(rows))
+        // FB-9: the AI side, when the dataset's stored reviews were synced.
+        val reportsDir = File(File(datasetDir, truth.datasetVersion), "reports")
+        if (reportsDir.isDirectory) {
+            val aiRows = truth.sets.mapNotNull { set ->
+                val file = File(reportsDir, "set_${set.setId}.json")
+                if (!file.exists()) return@mapNotNull null
+                runCatching { evaluateStoredAiAnswers(set, parseStoredAiReports(file.readText())) }.getOrNull()
+            }
+            if (aiRows.isNotEmpty()) out(formatAiTable(aiRows))
+        }
         if (writeBaseline) {
             baselineFile.writeText(encodeBaseline(baselineOf(truth.datasetVersion, rows)))
             out("Baseline written to ${baselineFile.path}")
