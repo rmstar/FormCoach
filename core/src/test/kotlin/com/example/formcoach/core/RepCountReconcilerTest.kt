@@ -254,6 +254,56 @@ class RepCountReconcilerTest {
     }
 
     @Test
+    fun `REP-AI-2 an AI count of zero removes measured reps only when it names them as false`() {
+        // 2026-11-20 6:41 PM close-grip bench: eight measured reps, the AI said 0 and named none.
+        val keptEight = RepCountReconciler.reconcile(
+            segmentedReps = (1..8).map { fakeRep(it) },
+            existingCountOnlyReps = 0,
+            feedback = AiRepCountFeedback(observedRepCount = 0, falseRepIndices = emptyList(), repCountNote = "No reps visible.")
+        )
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, keptEight.outcome)
+        assertEquals(8, keptEight.keptMeasuredReps.count { it.counted })
+        assertEquals(8, keptEight.finalRepCount)
+        assertEquals(0, keptEight.countOnlyReps)
+
+        // Naming only some of them does not make the count zero either: nothing is removed.
+        val namedOne = RepCountReconciler.reconcile(
+            segmentedReps = (1..3).map { fakeRep(it) },
+            existingCountOnlyReps = 0,
+            feedback = AiRepCountFeedback(observedRepCount = 0, falseRepIndices = listOf(2), repCountNote = null)
+        )
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, namedOne.outcome)
+        assertEquals(3, namedOne.finalRepCount)
+
+        // Naming every measured rep as false clears the set.
+        val namedAll = RepCountReconciler.reconcile(
+            segmentedReps = (1..2).map { fakeRep(it) },
+            existingCountOnlyReps = 0,
+            feedback = AiRepCountFeedback(observedRepCount = 0, falseRepIndices = listOf(1, 2), repCountNote = "Walking around, no lift.")
+        )
+        assertEquals(RepCountReconciliationOutcome.CLEARED_TO_ZERO, namedAll.outcome)
+        assertTrue(namedAll.keptMeasuredReps.none { it.counted })
+        assertEquals(0, namedAll.finalRepCount)
+
+        // The phone only had a count (it lost the lifter): the AI's zero stands.
+        val countOnly = RepCountReconciler.reconcile(
+            segmentedReps = emptyList(),
+            existingCountOnlyReps = 5,
+            feedback = AiRepCountFeedback(observedRepCount = 0, falseRepIndices = emptyList(), repCountNote = null)
+        )
+        assertEquals(RepCountReconciliationOutcome.CLEARED_TO_ZERO, countOnly.outcome)
+        assertEquals(0, countOnly.countOnlyReps)
+        // The phone found nothing and the AI saw nothing: nothing changes.
+        val nothing = RepCountReconciler.reconcile(
+            segmentedReps = emptyList(),
+            existingCountOnlyReps = 0,
+            feedback = AiRepCountFeedback(observedRepCount = 0, falseRepIndices = emptyList(), repCountNote = null)
+        )
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, nothing.outcome)
+        assertEquals(0, nothing.finalRepCount)
+    }
+
+    @Test
     fun `REP-AI-2 the phone's measured reps are kept when the AI just counts one more`() {
         // 2026-11-22 1:07 PM bench: six measured reps (0.5-18.0 s); the AI counted seven, its seventh being
         // the re-rack right at the end. One rep outside the stretch is not enough to discard six measured reps.

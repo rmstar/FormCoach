@@ -17,7 +17,8 @@ the stored clip. When both exist:
 | The phone measured reps and the AI counts more | The phone's reps and measurements, with the AI's count as a note, unless the next row applies |
 | ... and the AI places at least `gemAiMinRepsOutsidePhoneSpan` (default 2) reps outside the stretch of the recording covered by the phone's reps | The AI's count and rep times ("AI estimate"); nothing measured is shown, because the phone missed part of the set |
 | The phone lost the lifter or found no reps | The AI's count and rep times ("AI estimate") |
-| The AI counted 0 reps | 0 reps |
+| The AI counted 0 reps and the phone measured reps | Like any other lower AI count: the phone's reps are kept unless the AI names them as false; naming all of them clears the set |
+| The AI counted 0 reps and the phone measured none | 0 reps |
 
 "Outside the stretch" means the AI rep ends before the phone's first rep starts, or starts after the phone's
 last rep ends. Without usable rep times from the AI (older reviews, or a review whose rep times do not add up
@@ -47,6 +48,11 @@ Among the 23 sets where the phone measured reps:
 So in a plain disagreement, where the phone measured reps and the AI could not say which were wrong, the phone
 was right 3 times and the AI none. Before this rule, a higher AI count always replaced the phone's reps, which
 discarded six correctly measured reps on the 1:07 PM set.
+
+On 2026-11-22 the "AI counted 0" case was brought under the same rule. Until then a review that said 0 deleted
+every measured rep; it had wiped eight correctly measured reps of the Nov 20 6:41 PM close-grip bench. The older
+behaviour was meant for recordings with no lift in which the phone counted some movement; those reps are now
+removed only when the AI names them as false, which its instructions ask it to do. No such case is on record.
 
 ## Limits
 

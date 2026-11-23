@@ -128,8 +128,11 @@ object RepCountReconciler {
             )
         }
 
-        // Case 0: AI confirms zero actual barbell reps occurred in the clip
-        if (observed == 0) {
+        // Case 0: the AI saw no reps and the phone measured none (nothing, or only a count).
+        // Owner decision 2026-11-22: when the phone DID measure reps, "0" is treated like any other lower
+        // AI count: the reps go only if the AI names them as false (Case 2), otherwise they are kept (Case 3).
+        // A review that said 0 had wiped eight correctly measured reps of a close-grip bench set.
+        if (observed == 0 && measuredCount == 0) {
             val outcome = if (onDeviceCount == 0) {
                 RepCountReconciliationOutcome.UNCHANGED
             } else {
