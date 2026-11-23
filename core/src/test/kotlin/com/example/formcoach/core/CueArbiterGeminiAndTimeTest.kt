@@ -415,7 +415,6 @@ class CueArbiterGeminiAndTimeTest {
             load = 140.0,
             units = LoadUnits.KG,
             nearSide = localized.nearSide,
-            framingState = FramingOverallState.GREEN,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = PoseFpsStats(29.8, 27.5),
             segmentedReps = localized.stateMachineSnapshot.completedReps,

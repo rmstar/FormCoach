@@ -5,7 +5,9 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.pose.BodySide
-import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.FollowScore
+import com.example.formcoach.core.pose.FollowScoreCalculator
+import com.example.formcoach.core.pose.TrackedPart
 import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.DetectedFault
@@ -102,6 +104,18 @@ data class PoseFpsStats(
     @SerialName("min_fps") val minFps: Double
 )
 
+/**
+ * FRG-4: what the phone measured about how well the camera followed the set: the share of the set each body
+ * part the lift is counted from was seen, the lowest share, and its band (GOOD / FAIR / POOR).
+ */
+@Serializable
+data class CameraFollowPayload(
+    @SerialName("seen_share") val seenShare: Map<String, Double>,
+    val score: Double,
+    val band: String,
+    @SerialName("lifter_height_share") val lifterHeightShare: Double? = null
+)
+
 @Serializable
 data class KinematicSetPayload(
     val lift: String,
@@ -109,7 +123,7 @@ data class KinematicSetPayload(
     val load: Double?,
     val units: String,
     @SerialName("camera_side") val cameraSide: String,
-    @SerialName("framing_status") val framingStatus: String,
+    @SerialName("camera_follow") val cameraFollow: CameraFollowPayload? = null,
     @SerialName("scale_px_per_cm") val scalePxPerCm: Double,
     @SerialName("pose_fps_stats") val poseFpsStats: PoseFpsStats,
     @SerialName("rep_count") val repCount: Int,
@@ -136,13 +150,14 @@ object KinematicJsonBuilder {
         load: Double?,
         units: LoadUnits,
         nearSide: BodySide,
-        framingState: FramingOverallState,
         scalePxPerCm: Double,
         poseFpsStats: PoseFpsStats,
         segmentedReps: List<SegmentedRep>,
         ruleEvaluation: SetRuleEvaluation,
         timeMapping: RecordingTimeMapping,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        /** FRG-4: the set's follow score; replaces the framing status colour, which is no longer sent (FRG-8). */
+        cameraFollow: FollowScore? = null
     ): KinematicSetPayload {
         val countedReps = segmentedReps.filter { it.counted && !it.isFailedRep }
         val evalByRep = ruleEvaluation.repEvaluations.associateBy { it.repNumber }
@@ -169,7 +184,7 @@ object KinematicJsonBuilder {
             load = load?.let { round2(it) },
             units = units.symbol,
             cameraSide = if (nearSide == BodySide.LEFT) "L" else "R",
-            framingStatus = framingState.name,
+            cameraFollow = cameraFollow?.let { cameraFollowPayload(it, thresholds) },
             scalePxPerCm = round2(scalePxPerCm),
             poseFpsStats = PoseFpsStats(
                 meanFps = round2(poseFpsStats.meanFps),
@@ -181,6 +196,16 @@ object KinematicJsonBuilder {
             reps = repPayloads
         )
     }
+
+    fun cameraFollowPayload(score: FollowScore, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS): CameraFollowPayload =
+        CameraFollowPayload(
+            seenShare = score.seenByPart.entries.associate { (name, share) ->
+                (runCatching { TrackedPart.valueOf(name).spokenName }.getOrDefault(name.lowercase())) to round2(share)
+            },
+            score = round2(score.score),
+            band = FollowScoreCalculator.band(score, thresholds).name,
+            lifterHeightShare = score.lifterHeightFraction?.let(::round2)
+        )
 
     fun buildJsonString(payload: KinematicSetPayload): String =
         jsonFormat.encodeToString(KinematicSetPayload.serializer(), payload)

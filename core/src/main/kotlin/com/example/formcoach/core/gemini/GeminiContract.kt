@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.math.roundToInt
 
 @Serializable
 enum class OverallQuality {
@@ -653,7 +654,7 @@ object GeminiContract {
                  * `SQ-11` (Lateral Hip Shift Left or Right): Check whether the pelvis shifts noticeably toward the lifter's left or right leg at the bottom or early ascent (loading one side unevenly or tilting the bar). Always state clearly whether the hips shifted to their LEFT or RIGHT side!
                  * `SQ-9` (Butt Wink / Posterior Pelvic Tilt): Check for lumbar/pelvic tucking at peak depth.
                  * `SQ-12` (Upper-Back / Thoracic Folding): Especially common on SSB squats — check whether the upper back caves forward and elbows drop into the stomach as the lifter drives up, rather than driving the upper back into the pad/bar.
-                 * Camera note: If a pure 90-degree side view completely hides the far knee/hip so knee cave or lateral hip shift cannot be verified, mention in `camera_feedback` that a 30–45 degree front-oblique or front/rear view makes knee cave and hip shift visible.
+                 * If the far knee/hip is hidden so knee cave or lateral hip shift cannot be verified, do not flag `SQ-8` or `SQ-11`.
             3. Concentric Ascent & Lockout (`SQ-2`, `SQ-3`, `SQ-6`, `SQ-7`):
                - Driving out of the hole requires chest and hips to rise together (`SQ-2`). On Box Squats, also flag `SQ-2` if the lifter rocks backward on the box and whips the torso forward to generate momentum off the box.
                - Keep load centered over mid-foot (`SQ-3`, `SQ-7`) and stand all the way tall at the top (`SQ-6`).
@@ -688,7 +689,7 @@ object GeminiContract {
                - As the bar clears the chin and forehead, the lifter retracts the chin slightly so the bar travels straight up close to the face (horizontal drift <= 8 cm from midfoot/shoulder plumb line, `OP-2`) without excessive lumbar layback (trunk inclination behind vertical <= 15 deg, `OP-1`).
             4. Overhead Lockout & Visual Symmetry (`OP-3`, `OP-8`):
                - Once the bar clears the forehead, the lifter brings the head gently 'through the window' so the bar finishes stacked within 5 cm of the shoulder/midfoot vertical line with elbows fully extended (>= 165 deg, `OP-3`). State clearly whether `OP-3` was a forward unstacked bar or soft bent elbows!
-               - Visual Check (`OP-8` Bar Tilt / Uneven Lockout): Inspect the video and lockout stills for one hand/arm lagging lower than the other or uneven shoulder shrug, and state clearly whether the lifter's LEFT or RIGHT arm lagged! If a pure 90-degree side view hides the far arm, note in `camera_feedback` that a slight front-oblique or front view helps check arm symmetry.
+               - Visual Check (`OP-8` Bar Tilt / Uneven Lockout): Inspect the video and lockout stills for one hand/arm lagging lower than the other or uneven shoulder shrug, and state clearly whether the lifter's LEFT or RIGHT arm lagged! If the far arm is hidden, do not flag `OP-8`.
             """.trimIndent()
         )
         // Include detailed worked examples and diagnostic rubrics so the static coaching reference prefix
@@ -704,7 +705,7 @@ object GeminiContract {
             sb.appendLine("Step 1 (Verify Ground Truth): Inspect `reps[].fault_flags`, `reps[].key_angles`, `reps[].hip_vs_shoulder_rise_ratio`, `reps[].max_horizontal_bar_deviation_cm`, and `reps[].mean_concentric_velocity_m_s`.")
             sb.appendLine("Step 2 (Cross-Check Video & Phase Stills): Confirm whether visual-only faults (DL-12 lumbar flexion, SQ-8 knee valgus, SQ-9 butt wink, BP-8 uneven lockout, BP-9 foot movement) occur on specific reps and note their exact clip timestamp window [start_s, end_s].")
             sb.appendLine("Step 3 (Prioritize & Synthesize): Select at most 3 issues ordered by severity (3 = safety/injury risk, 2 = mechanical efficiency, 1 = technical polish). Tie every issue to 1-based rep indices and a 0.5–3.0 s clip timestamp bracket. Write a concise external `correction_cue` (<= 12 words) and a concrete `drill` (<= 120 chars). Ensure `summary` is <= 2 sentences and <= 240 chars so TTS can speak it immediately.")
-            sb.appendLine("Step 4 (Check Disagreements & Framing): If camera framing was amber or joints were listed in `not_evaluated`, mention the limitation in `camera_feedback` and never fabricate measurements for occluded joints.")
+            sb.appendLine("Step 4 (Check Disagreements & Camera): Never fabricate measurements for joints listed in `not_evaluated` or hidden in the video. Write `camera_feedback` only when the set context asks for it.")
             sb.appendLine()
         }
         sb.toString()
@@ -794,7 +795,8 @@ data class GeminiDynamicPromptParams(
     val lifterHeightCm: Double,
     val experienceLevel: String,
     val coachNotes: String,
-    val framingStatus: String,
+    /** FRG-4: the phone's measurement of how well the camera followed the set; null when not known. */
+    val cameraFollow: CameraFollowPayload? = null,
     val sentClipDurationSec: Double,
     val wasClipCappedTo90Sec: Boolean,
     val sampledFps: Int,
@@ -804,6 +806,9 @@ data class GeminiDynamicPromptParams(
 )
 
 object GeminiDynamicPromptBuilder {
+    /** The band name (FollowBand.POOR) for which the AI is asked for camera feedback (FRG-4). */
+    const val CAMERA_FOLLOW_POOR = "POOR"
+
     /**
      * GEM-2 & GEM-3: Builds the dynamic per-set context prompt ordered AFTER the static coaching prefix (GEM-19).
      */
@@ -816,7 +821,23 @@ object GeminiDynamicPromptBuilder {
         if (params.coachNotes.isNotBlank()) {
             appendLine("Lifter injury/coach notes (respect strictly): ${params.coachNotes.trim()}")
         }
-        appendLine("Camera framing status: ${params.framingStatus}")
+        // FRG-4: measured shares instead of a framing colour; camera advice is asked for only on a poor score.
+        val follow = params.cameraFollow
+        if (follow != null) {
+            val shares = follow.seenShare.entries.joinToString(", ") { "${it.key} ${(it.value * 100.0).roundToInt()}%" }
+            appendLine(
+                "Camera (measured on the phone; share of the set each body part was seen): $shares; " +
+                    "lowest ${(follow.score * 100.0).roundToInt()}% (${follow.band.lowercase()})"
+            )
+        }
+        if (follow?.band == CAMERA_FOLLOW_POOR) {
+            appendLine(
+                "The camera followed this set poorly. In `camera_feedback`, say in one sentence what in the video hides " +
+                    "the lifter (for example plates, a rack post or another person). Do not recommend a camera angle or height."
+            )
+        } else {
+            appendLine("Set `camera_feedback` to null and do not comment on camera placement or framing anywhere in the report.")
+        }
         appendLine(
             "Uploaded video clip duration: ${params.sentClipDurationSec} s (sampled at ${params.sampledFps} fps)" +
                 if (params.wasClipCappedTo90Sec) " [NOTE: clip capped to 90.0 s maximum per GEM-3]" else ""

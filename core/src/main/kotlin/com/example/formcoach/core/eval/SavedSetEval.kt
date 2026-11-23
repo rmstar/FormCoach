@@ -5,6 +5,7 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.gemini.GeminiContract
+import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.SetLocalizer
 import kotlinx.serialization.SerialName
@@ -74,7 +75,13 @@ data class SavedSetEvalRow(
     val variantCorrect: Boolean?,
     val expectedFailedReps: Int? = null,
     /** Whether the number of missed reps logged matches the lifter's; null when the lifter's number is not known. */
-    val failedRepsCorrect: Boolean? = null
+    val failedRepsCorrect: Boolean? = null,
+    /** FRG-9: share of the set in which the least-seen needed part was seen; null when it could not be computed. */
+    val followScore: Double? = null,
+    val leastSeenPart: String? = null,
+    /** FRG-9: the lifter's median height in the picture as a share of the picture height. */
+    val lifterHeightFraction: Double? = null,
+    val followBand: String? = null
 )
 
 @Serializable
@@ -162,6 +169,14 @@ object SavedSetEval {
         } else {
             null
         }
+        val allReps = snap.completedReps
+        val follow = FollowScoreCalculator.compute(
+            frames = raw,
+            liftType = truth.lift,
+            firstRepStartMs = allReps.minOfOrNull { it.phaseTimestamps.repStartMs },
+            lastRepEndMs = allReps.maxOfOrNull { it.phaseTimestamps.repEndMs },
+            thresholds = thresholds
+        )
         val expected = truth.performedReps
         val verdict = when {
             expected == null -> SavedSetVerdict.NOT_SCORED
@@ -183,7 +198,11 @@ object SavedSetEval {
             verdict = verdict,
             variantCorrect = if (detectedVariant != null && truth.variant != null) detectedVariant == truth.variant else null,
             expectedFailedReps = truth.failedReps,
-            failedRepsCorrect = truth.failedReps?.let { snap.failedRepCount == it }
+            failedRepsCorrect = truth.failedReps?.let { snap.failedRepCount == it },
+            followScore = follow?.score,
+            leastSeenPart = follow?.leastSeenPart,
+            lifterHeightFraction = follow?.lifterHeightFraction,
+            followBand = follow?.let { FollowScoreCalculator.band(it, thresholds).name }
         )
     }
 
@@ -231,18 +250,22 @@ object SavedSetEval {
         val sb = StringBuilder()
         sb.append(
             String.format(
-                Locale.US, "%4s %-15s %8s %8s %6s %8s %9s %5s %-18s %-18s %s%n",
-                "set", "lift", "expected", "measured", "failed", "failedOk", "countOnly", "pose", "verdict", "variant", "variantOk"
+                Locale.US, "%4s %-15s %8s %8s %6s %8s %9s %5s %-18s %-18s %-9s %6s %-9s %-5s %s%n",
+                "set", "lift", "expected", "measured", "failed", "failedOk", "countOnly", "pose", "verdict", "variant", "variantOk",
+                "follow", "least", "band", "size"
             )
         )
         for (r in rows) {
             sb.append(
                 String.format(
-                    Locale.US, "%4d %-15s %8s %8d %6d %8s %9s %5.2f %-18s %-18s %s%n",
+                    Locale.US, "%4d %-15s %8s %8d %6d %8s %9s %5.2f %-18s %-18s %-9s %6s %-9s %-5s %s%n",
                     r.setId, r.lift.name, r.expectedReps?.toString() ?: "-", r.measuredReps, r.failedReps,
                     r.failedRepsCorrect?.toString() ?: "-",
                     r.countOnlyReps?.toString() ?: "-", r.poseFraction, r.verdict.name,
-                    r.detectedVariant?.name ?: "-", r.variantCorrect?.toString() ?: "-"
+                    r.detectedVariant?.name ?: "-", r.variantCorrect?.toString() ?: "-",
+                    r.followScore?.let { String.format(Locale.US, "%.2f", it) } ?: "-",
+                    r.leastSeenPart?.lowercase(Locale.US) ?: "-", r.followBand?.lowercase(Locale.US) ?: "-",
+                    r.lifterHeightFraction?.let { String.format(Locale.US, "%.2f", it) } ?: "-"
                 )
             )
         }

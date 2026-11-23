@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SetEvalRatingEntity::class,
         IssueQuestionEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -175,9 +175,22 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /** v9 (FRG-1): how much of each set the camera followed; existing sets get it on their next re-check. */
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var present = false
+                db.query("PRAGMA table_info(`sets`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) if (c.getString(nameIdx) == "follow_score_json") present = true
+                }
+                if (!present) db.execSQL("ALTER TABLE sets ADD COLUMN follow_score_json TEXT")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration>
             get() = arrayOf(
-                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                MIGRATION_8_9
             )
 
         @Volatile

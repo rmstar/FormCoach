@@ -309,8 +309,8 @@ class CountOnlyBenchRobolectricTest {
         composeRule.onNodeWithTag("review_count_only_card").performClick()
         composeRule.onNodeWithTag("review_count_only_reason", useUnmergedTree = true)
             .assertTextContains("lost sight of your arm", substring = true)
-        composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
-            .assertTextContains("bench-pad height", substring = true)
+        // FRG-3/FRG-6: no static camera recipe on the card.
+        assertTrue(composeRule.onAllNodesWithTag("review_count_only_fix", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("review_count_only_card").assertIsDisplayed()
         // No speed, slowdown or effort is shown for a count-only set.
         listOf("tile_review_reps", "tile_review_avg_speed", "tile_review_slowdown", "tile_review_effort", "chip_post_set_rpe").forEach { tag ->
@@ -422,6 +422,11 @@ class CountOnlyBenchRobolectricTest {
         assertEquals(listOf(2, 3, 4), keptIssues.single().reps)
         assertEquals("the re-check never calls the AI", 0, fakeGemini.callCount)
         assertTrue(prefs.getBoolean("count_only_checked_set_$setId", false))
+        // FRG-1: the re-check stores how much of the set the camera followed.
+        val follow = com.example.formcoach.core.pose.FollowScoreCalculator.decode(repaired.followScoreJson)!!
+        assertEquals(LiftType.BENCH_PRESS.name, follow.lift)
+        assertEquals(setOf("SHOULDERS", "ELBOWS", "HANDS"), follow.seenByPart.keys)
+        assertTrue("the arms were hidden through the reps of this set", follow.score < 0.80)
 
         // History shows the count and where it came from.
         composeRule.setContent {

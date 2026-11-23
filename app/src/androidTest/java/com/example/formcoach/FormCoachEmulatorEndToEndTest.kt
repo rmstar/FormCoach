@@ -74,7 +74,7 @@ class FormCoachEmulatorEndToEndTest {
         // 3. Home -> Direct Deadlift Camera Launch -> Quiet Framing -> Simplified Options Sheet -> Record -> Stop
         composeRule.onNodeWithTag("btn_start_deadlift").performScrollTo().performClick()
         composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
-        composeRule.onNodeWithTag("framing_checklist_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_camera_angle_guide").assertIsDisplayed()
         composeRule.onNodeWithTag("skeleton_overlay").assertIsDisplayed()
         composeRule.onNodeWithTag("hud_last_cue").assertDoesNotExist()
         composeRule.onNodeWithTag("badge_recording_active").assertDoesNotExist()

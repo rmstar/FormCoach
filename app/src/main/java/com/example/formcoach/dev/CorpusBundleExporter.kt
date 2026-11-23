@@ -22,7 +22,7 @@ import com.example.formcoach.core.gemini.CoachReportDto
 import com.example.formcoach.core.gemini.KinematicJsonBuilder
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.pose.CameraViewAngle
-import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.time.Clock
@@ -166,8 +166,6 @@ object CorpusBundleExporter {
             storedClipDurationMs = storedClipDurationMs,
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
-        val framingState = runCatching { FramingOverallState.valueOf(setEntity.framingStatus) }
-            .getOrDefault(FramingOverallState.GREEN)
         val poseFpsStats = runCatching {
             json.decodeFromString(PoseFpsStats.serializer(), setEntity.poseFpsStatsJson)
         }.getOrDefault(PoseFpsStats(30.0, 27.0))
@@ -178,7 +176,7 @@ object CorpusBundleExporter {
             load = setEntity.load,
             units = units,
             nearSide = localized.nearSide,
-            framingState = framingState,
+            cameraFollow = FollowScoreCalculator.decode(setEntity.followScoreJson),
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = poseFpsStats,
             segmentedReps = segmentedReps,
@@ -370,7 +368,6 @@ object CorpusBundleExporter {
             load = setEntity.load,
             units = units,
             nearSide = localized.nearSide,
-            framingState = FramingOverallState.GREEN,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = PoseFpsStats(30.0, 27.0),
             segmentedReps = localized.stateMachineSnapshot.completedReps,

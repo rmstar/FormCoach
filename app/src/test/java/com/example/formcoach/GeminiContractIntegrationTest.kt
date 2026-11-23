@@ -110,7 +110,6 @@ class GeminiContractIntegrationTest {
             load = 120.0,
             units = LoadUnits.KG,
             nearSide = localized.nearSide,
-            framingState = FramingOverallState.GREEN,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = PoseFpsStats(30.0, 28.0),
             segmentedReps = localized.stateMachineSnapshot.completedReps,

@@ -597,6 +597,9 @@ fun FormCoachApp(
                     )
 
                     AppScreen.FRAMING_AND_ACTIVE_SET -> FramingAndActiveSetScreen(
+                        lastSetCameraAdvice = remember(allSets, setupState.liftType, thresholds) {
+                            CameraFollowNotes.adviceToCarry(allSets, setupState.liftType, System.currentTimeMillis(), thresholds)
+                        },
                         setupState = setupState,
                         appSettings = appSettings,
                         thresholds = thresholds,
@@ -1555,7 +1558,9 @@ fun FramingAndActiveSetScreen(
     onToggleDimPreview: (Boolean) -> Unit = {},
     onFinishLiveSummary: ((LiveCompletedSetSummary, File?) -> Unit)? = null,
     onFinishAndAnalyzeSet: (List<PoseFrame>, File?) -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    /** FRG-7: the last set of this lift, when the camera followed it poorly; null shows nothing. */
+    lastSetCameraAdvice: CameraFollowAdvice? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -2184,12 +2189,12 @@ fun FramingAndActiveSetScreen(
             }
 
             var showAngleGuideSheet by remember { mutableStateOf(false) }
-            FramingChecklistCard(
-                framingStatus = activeFramingStatus,
-                liftType = setupState.liftType,
-                isRecording = recordingVisualActive,
-                onShowAngleGuide = { showAngleGuideSheet = true }
-            )
+            // FRG-7/FRG-8: no framing colour banner. Before a set: the camera tips, and the last set's fix when
+            // the camera followed that set poorly. Nothing otherwise.
+            if (!recordingVisualActive) {
+                AngleTipsChip(onClick = { showAngleGuideSheet = true })
+                lastSetCameraAdvice?.let { LastSetCameraCard(advice = it) }
+            }
 
             trackingCheckText?.let { checkText ->
                 Surface(
@@ -2851,8 +2856,16 @@ fun PostSetReviewScreen(
     val videoIssueTargets: List<VideoIssueTarget> = remember(reviewState.faults, reviewState.reps, issues) {
         buildVideoIssueTargets(reviewState.faults, reviewState.reps, issues)
     }
-    val cameraTipText: String? = remember(reviewState.report?.cameraFeedback) {
-        reviewState.report?.cameraFeedback
+    // FRG-3/FRG-4: the camera is commented on only when it followed the set poorly. The AI's camera feedback is
+    // shown only then, and never the note a rules-only report derives from the framing colour (FRG-8).
+    val cameraFollowScore = remember(reviewState.setEntity?.followScoreJson) {
+        CameraFollowNotes.scoreOf(reviewState.setEntity)
+    }
+    val cameraFollowPoor = CameraFollowNotes.isPoor(reviewState.setEntity, thresholds)
+    val cameraTipText: String? = remember(reviewState.report?.cameraFeedback, reviewState.report?.mode, cameraFollowPoor) {
+        reviewState.report
+            ?.takeIf { cameraFollowPoor && it.mode != "rules_only" }
+            ?.cameraFeedback
             ?.let { FaultDisplayNames.sanitizeUserText(it) }
             ?.takeIf { it.isNotBlank() }
     }
@@ -3203,13 +3216,6 @@ fun PostSetReviewScreen(
                     feedback?.repCountNote
                 }
             }
-            val aiCameraFeedback = remember(reviewState.report?.cameraFeedback, reviewState.report?.mode) {
-                reviewState.report
-                    ?.takeIf { it.mode != "rules_only" }
-                    ?.cameraFeedback
-                    ?.let(FaultDisplayNames::sanitizeUserText)
-                    ?.takeIf { it.isNotBlank() }
-            }
             if (countedReps.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -3314,7 +3320,6 @@ fun PostSetReviewScreen(
                     repCount = countOnlyReps,
                     liftType = reviewLiftType,
                     aiRepCountNote = aiRepCountNote,
-                    cameraFeedback = aiCameraFeedback,
                     modifier = Modifier.padding(bottom = 8.dp),
                     // With an AI estimate the card says where the count came from; a count the phone made
                     // itself keeps its lift-specific wording.
@@ -3362,6 +3367,11 @@ fun PostSetReviewScreen(
                 // The count card already says why nothing was measured.
                 showAnalysisSentence = countOnlyReps == 0
             )
+        }
+
+        // FRG-3: how much of the set the camera followed; a fix only when that was poor.
+        cameraFollowScore?.takeIf { !fullscreenVideo }?.let { follow ->
+            CameraFollowNote(score = follow, thresholds = thresholds, modifier = Modifier.padding(bottom = 8.dp))
         }
 
         // Simplified 3-tab IA: Coach (actionable) | Video | Details (rep stats + bar path for power users).

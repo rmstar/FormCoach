@@ -15,7 +15,12 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.data.db.CoachReportEntity
+import com.example.formcoach.core.pose.FollowScore
+import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.ui.AngleTipsChip
+import com.example.formcoach.ui.CameraFollowNotes
+import com.example.formcoach.ui.LastSetCameraCard
 import com.example.formcoach.ui.SetAnalysisNoticeCard
 import com.example.formcoach.ui.SetAnalysisNotices
 import com.example.formcoach.ui.CountOnlyRepsCard
@@ -278,8 +283,7 @@ class BenchBugsUiAndHistoryRobolectricTest {
     }
 
     @Test
-    fun `FRM-2 CountOnlyRepsCard shows 35-55 oblique bench guidance by default and prefers Gemini camera_feedback when AI reviewed`() {
-        // 1. Standalone default bench guidance
+    fun `FRG-3 FRG-6 CountOnlyRepsCard carries no camera recipe`() {
         composeRule.setContent {
             CountOnlyRepsCard(
                 repCount = 8,
@@ -287,26 +291,30 @@ class BenchBugsUiAndHistoryRobolectricTest {
             )
         }
         composeRule.onNodeWithTag("review_count_only_card").performClick()
-        composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
-            .assertTextContains("35°–55°", substring = true)
-        composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
-            .assertTextContains("bench-pad height", substring = true)
+        composeRule.onNodeWithTag("review_count_only_reason", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("review_count_only_fix", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("35°–55°", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
 
-    @Test
-    fun `REP-AI-2 PostSetReviewScreen count-only card displays Gemini camera_feedback over generic fallback`() {
-        val geminiCameraTip = "Move out from straight behind your feet to a 45° diagonal so your elbows stay clear."
-        val state = SetReviewDetailState(
-            setEntity = benchSet(id = 28L, status = "analyzed", countOnlyReps = 10),
-            report = reportEntity(
-                setId = 28L,
-                mode = "deep",
-                cameraFeedback = geminiCameraTip
-            )
+    private fun followJson(seen: Double, lifterHeight: Double): String = FollowScoreCalculator.encode(
+        FollowScore(
+            lift = LiftType.BENCH_PRESS.name,
+            seenByPart = mapOf("SHOULDERS" to 0.99, "ELBOWS" to seen, "HANDS" to 0.97),
+            score = seen,
+            leastSeenPart = "ELBOWS",
+            lifterHeightFraction = lifterHeight,
+            frames = 600,
+            overReps = true
         )
+    )
+
+    private fun showReview(set: SetEntity, cameraFeedback: String?, mode: String = "deep") {
         composeRule.setContent {
             PostSetReviewScreen(
-                reviewState = state,
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    report = reportEntity(setId = set.id, mode = mode, cameraFeedback = cameraFeedback)
+                ),
                 appSettings = ModelAndAppSettings(),
                 thresholds = ThresholdConfig.DEFAULTS,
                 hasApiKey = true,
@@ -316,9 +324,92 @@ class BenchBugsUiAndHistoryRobolectricTest {
                 onGoToHistory = {}
             )
         }
-        composeRule.onNodeWithTag("review_count_only_card").performClick()
-        composeRule.onNodeWithTag("review_count_only_fix", useUnmergedTree = true)
-            .assertTextContains(geminiCameraTip, substring = true)
+    }
+
+    @Test
+    fun `FRG-3 FRG-4 FRG-6 review of a poorly followed small bench set says move closer and shows the AI camera feedback`() {
+        val aiTip = "The plates hide your elbows for most of the set."
+        showReview(
+            benchSet(id = 28L, status = "analyzed", countOnlyReps = 10).copy(followScoreJson = followJson(seen = 0.54, lifterHeight = 0.33)),
+            cameraFeedback = aiTip
+        )
+        composeRule.onNodeWithTag("review_camera_follow_fact", useUnmergedTree = true)
+            .assertTextContains("The camera saw your elbows for 54% of this set.")
+        composeRule.onNodeWithTag("review_camera_follow_fix", useUnmergedTree = true)
+            .assertTextContains("Move the camera closer", substring = true)
+        assertEquals(1, composeRule.onAllNodesWithText(aiTip, substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `FRG-3 FRG-6 review of a poorly followed bench set that was large enough names the hidden part`() {
+        showReview(
+            benchSet(id = 28L, status = "analyzed", countOnlyReps = 10).copy(followScoreJson = followJson(seen = 0.54, lifterHeight = 0.45)),
+            cameraFeedback = null
+        )
+        composeRule.onNodeWithTag("review_camera_follow_fix", useUnmergedTree = true)
+            .assertTextContains("Move the camera so nothing is between it and your elbows.", substring = true)
+    }
+
+    @Test
+    fun `FRG-3 FRG-4 review of a well followed set states the fact and gives no camera advice even when the AI wrote some`() {
+        val aiTip = "Move out from straight behind your feet to a 45° diagonal so your elbows stay clear."
+        showReview(
+            benchSet(id = 28L, status = "analyzed", countOnlyReps = 10).copy(followScoreJson = followJson(seen = 0.94, lifterHeight = 0.33)),
+            cameraFeedback = aiTip
+        )
+        composeRule.onNodeWithTag("review_camera_follow_fact", useUnmergedTree = true)
+            .assertTextContains("The camera saw your elbows for 94% of this set.")
+        assertTrue(composeRule.onAllNodesWithTag("review_camera_follow_fix", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(aiTip, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("focus_camera_tip", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `FRG-3 FRG-8 review of a set without a follow score says nothing about the camera`() {
+        // A fair score is a fact only; a set never scored shows no camera line; a rules-only camera note is never shown.
+        showReview(
+            benchSet(id = 28L, status = "rules_only", countOnlyReps = 10),
+            cameraFeedback = "Pure side bench view: plates may block your wrists.",
+            mode = "rules_only"
+        )
+        assertTrue(composeRule.onAllNodesWithTag("review_camera_follow", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Pure side bench view", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `FRG-7 camera screen carries the last set of the same lift only when it was followed poorly and is recent`() {
+        val now = 1_795_000_000_000L + 10 * 60_000L
+        val t = ThresholdConfig.DEFAULTS
+        val poor = benchSet(id = 50L).copy(followScoreJson = followJson(seen = 0.73, lifterHeight = 0.33))
+        val advice = CameraFollowNotes.adviceToCarry(listOf(poor), LiftType.BENCH_PRESS, now, t)!!
+        assertEquals("The camera saw your elbows for 73% of this set.", advice.fact)
+        assertEquals("You were small in the picture. Move the camera closer.", advice.fix)
+
+        // A later good or fair set of the same lift replaces it: nothing is shown.
+        val laterGood = benchSet(id = 51L).copy(createdAt = poor.createdAt + 60_000L, followScoreJson = followJson(seen = 0.95, lifterHeight = 0.45))
+        assertEquals(null, CameraFollowNotes.adviceToCarry(listOf(poor, laterGood), LiftType.BENCH_PRESS, now, t))
+        val laterFair = laterGood.copy(followScoreJson = followJson(seen = 0.85, lifterHeight = 0.33))
+        assertEquals(null, CameraFollowNotes.adviceToCarry(listOf(poor, laterFair), LiftType.BENCH_PRESS, now, t))
+        // Another lift, an old set, a set never scored: nothing.
+        assertEquals(null, CameraFollowNotes.adviceToCarry(listOf(poor), LiftType.DEADLIFT, now, t))
+        val tooLate = poor.createdAt + (t.frgLastSetMaxAgeMin * 60_000.0).toLong() + 1L
+        assertEquals(null, CameraFollowNotes.adviceToCarry(listOf(poor), LiftType.BENCH_PRESS, tooLate, t))
+        assertEquals(null, CameraFollowNotes.adviceToCarry(listOf(benchSet(id = 52L)), LiftType.BENCH_PRESS, now, t))
+
+        var tipsOpened = 0
+        composeRule.setContent {
+            androidx.compose.foundation.layout.Column {
+                AngleTipsChip(onClick = { tipsOpened += 1 })
+                LastSetCameraCard(advice = advice)
+            }
+        }
+        composeRule.onNodeWithTag("camera_last_set_fix", useUnmergedTree = true)
+            .assertTextContains("Move the camera closer", substring = true)
+        composeRule.onNodeWithTag("btn_camera_angle_guide").performClick()
+        assertEquals(1, tipsOpened)
+        // FRG-8: the coloured framing banner is gone.
+        assertTrue(composeRule.onAllNodesWithTag("framing_checklist_card").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("framing_overall_state").fetchSemanticsNodes().isEmpty())
     }
 
     @Test

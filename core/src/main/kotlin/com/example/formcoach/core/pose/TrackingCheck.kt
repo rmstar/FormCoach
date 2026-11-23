@@ -24,6 +24,9 @@ enum class TrackingCheckVerdict {
     /** The lifter is in the picture but some parts the lift needs are hidden. */
     PARTS_HIDDEN,
 
+    /** FRG-5/FRG-6(a): the lifter is in the lifting position but too small in the picture to be followed. */
+    TOO_SMALL,
+
     /** Nobody (or hardly anybody) was tracked. */
     NO_LIFTER,
 
@@ -56,6 +59,7 @@ object TrackingCheck {
         "Camera is straight on. Move it to a 45 degree angle toward your feet so knees and plates stay out of the way."
     const val BENCH_SIDE_ON_MESSAGE =
         "Camera is straight from the side, so the plates will hide your arms. Move it to a 45 degree angle toward your feet."
+    const val BENCH_TOO_SMALL_MESSAGE = "You look small in the picture. Move the camera closer."
     const val NO_LIFTER_MESSAGE = "I can't see you. Step into the picture."
     const val NOT_ENOUGH_FRAMES_MESSAGE = "Hold still for a moment and ask again."
     private const val SOMETHING_IN_THE_WAY = "Something may be in the way."
@@ -131,6 +135,19 @@ object TrackingCheck {
                         emptyList(),
                         seen,
                         BENCH_SIDE_ON_MESSAGE
+                    )
+                }
+                // FRG-5/FRG-6(a): size is only judged in the lifting position (lying under the bar); a lifter
+                // standing or sitting in front of the bench says nothing about how large they will be in it.
+                val lyingFraction = trackedFrames.count { FollowScoreCalculator.isLying(it, thresholds) == true }
+                    .toDouble() / trackedFrames.size
+                val height = FollowScoreCalculator.medianLifterHeightFraction(trackedFrames, thresholds)
+                if (lyingFraction >= minSeen && FollowScoreCalculator.isTooSmall(liftType, height, thresholds)) {
+                    return TrackingCheckResult(
+                        TrackingCheckVerdict.TOO_SMALL,
+                        emptyList(),
+                        seen,
+                        BENCH_TOO_SMALL_MESSAGE
                     )
                 }
             }

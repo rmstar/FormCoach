@@ -29,9 +29,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.config.UploadPolicy
 import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FollowBand
+import com.example.formcoach.core.pose.FollowScore
+import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.data.db.SetEntity
 import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.FramingStatus
 import kotlin.math.PI
@@ -274,140 +279,110 @@ fun FramingGuideCard(
     }
 }
 
-/**
- * Section 6 (FRM-1..6) & Section 16 M1:
- * Live Framing Assistant banner on the Camera screen showing real-time checklist status,
- * lift-specific optimal camera angle guidance, and a 1-tap `Angle Tips ⓘ` sheet trigger.
- */
+/** FRG-7: what the camera screen carries over from the last set of the same lift. */
+data class CameraFollowAdvice(val fact: String, val fix: String)
+
+/** FRG-3, FRG-7: reads a set's stored follow score and decides what, if anything, is said about the camera. */
+object CameraFollowNotes {
+
+    fun scoreOf(set: SetEntity?): FollowScore? = FollowScoreCalculator.decode(set?.followScoreJson)
+
+    fun isPoor(set: SetEntity?, thresholds: ThresholdConfig): Boolean =
+        scoreOf(set)?.let { FollowScoreCalculator.band(it, thresholds) == FollowBand.POOR } == true
+
+    /**
+     * FRG-7: the fix to show before the next set. Only the most recent set of [liftType] counts, only when it
+     * is recent enough to be the same session, and only when the camera followed it poorly and a fix applies.
+     * Null (nothing is shown) in every other case.
+     */
+    fun adviceToCarry(
+        sets: List<SetEntity>,
+        liftType: LiftType,
+        nowMs: Long,
+        thresholds: ThresholdConfig
+    ): CameraFollowAdvice? {
+        val last = sets.filter { it.lift == liftType.name }.maxByOrNull { it.createdAt } ?: return null
+        val maxAgeMs = (thresholds.frgLastSetMaxAgeMin * 60_000.0).toLong()
+        if (nowMs - last.createdAt > maxAgeMs) return null
+        val score = scoreOf(last) ?: return null
+        val fix = FollowScoreCalculator.fixSentence(score, thresholds) ?: return null
+        return CameraFollowAdvice(fact = FollowScoreCalculator.factSentence(score), fix = fix)
+    }
+}
+
+/** Camera screen: the way to the lift's camera tips (FRM-7). It replaces the coloured framing banner (FRG-8). */
 @Composable
-fun FramingChecklistCard(
-    framingStatus: FramingStatus?,
-    liftType: LiftType = LiftType.DEADLIFT,
-    isRecording: Boolean = false,
-    onShowAngleGuide: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val guide = FramingEvaluator.cameraSetupGuideFor(liftType)
-    val state = framingStatus?.overallState ?: FramingOverallState.AMBER
-    val squatObliqueOk = liftType == LiftType.BACK_SQUAT &&
-        framingStatus != null &&
-        framingStatus.fullBodyVisible &&
-        framingStatus.distanceOk &&
-        framingStatus.lightingOk &&
-        framingStatus.viewAngle == CameraViewAngle.OBLIQUE
-
-    val bannerBg = when {
-        framingStatus == null -> Color(0xCC161B22)
-        state == FramingOverallState.GREEN || squatObliqueOk -> Color(0xCC064E3B)
-        state == FramingOverallState.AMBER -> Color(0xCC451A03)
-        else -> Color(0xCC450A0A)
-    }
-    val bannerAccent = when {
-        framingStatus == null -> Color(0xFF90CAF9)
-        state == FramingOverallState.GREEN || squatObliqueOk -> Color(0xFF00E676)
-        state == FramingOverallState.AMBER -> Color(0xFFFFCA28)
-        else -> Color(0xFFFF5252)
-    }
-    val statusHeadline = when {
-        framingStatus == null -> "Frame your ${liftType.displayName.lowercase()}"
-        state == FramingOverallState.GREEN && liftType == LiftType.BENCH_PRESS && framingStatus.viewAngle == CameraViewAngle.OBLIQUE ->
-            "✓ Ideal oblique bench view framed"
-        state == FramingOverallState.GREEN -> "✓ Ideal side view framed"
-        squatObliqueOk -> "✓ Oblique squat view framed"
-        state == FramingOverallState.AMBER -> "Almost framed"
-        else -> "Step fully into frame"
-    }
-    val helperDetail = framingStatus?.guidanceMessage ?: guide.quickBannerTip
-
+fun AngleTipsChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
-        color = bannerBg,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.fillMaxWidth().testTag("framing_checklist_card")
+        color = Color(0xCC1E293B),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .testTag("btn_camera_angle_guide")
+    ) {
+        Text(
+            text = "Angle Tips ⓘ",
+            color = Color(0xFF38BDF8),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+/** FRG-7: shown on the camera screen before a set, only when the last set of this lift was followed poorly. */
+@Composable
+fun LastSetCameraCard(advice: CameraFollowAdvice, modifier: Modifier = Modifier) {
+    Surface(
+        color = Color(0xE60F172A),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.fillMaxWidth().testTag("camera_last_set_follow")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = statusHeadline,
-                    color = bannerAccent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.testTag("framing_overall_state")
-                )
-                if (!isRecording && onShowAngleGuide != null) {
-                    Surface(
-                        color = Color(0xFF1E293B),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .clickable(onClick = onShowAngleGuide)
-                            .testTag("btn_camera_angle_guide")
-                    ) {
-                        Text(
-                            text = "Angle Tips ⓘ",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
             Text(
-                text = if (!isRecording && (framingStatus == null || state == FramingOverallState.GREEN)) {
-                    guide.quickBannerTip
-                } else {
-                    helperDetail
-                },
-                color = Color(0xFFE5E7EB),
+                text = "Last set: ${advice.fact}",
+                color = Color(0xFFCBD5E1),
                 fontSize = 12.sp
             )
-
-            if (framingStatus != null && state != FramingOverallState.GREEN && !isRecording) {
-                val angleChipOk = framingStatus.sideViewDetected || squatObliqueOk
-                val angleChipLabel = when {
-                    squatObliqueOk -> "20°–45° View"
-                    framingStatus.viewAngle == CameraViewAngle.FRONT_REAR -> "Front/Rear"
-                    else -> "Angle"
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    FramingCheckChip("Full Body", framingStatus.fullBodyVisible)
-                    FramingCheckChip(angleChipLabel, angleChipOk)
-                    FramingCheckChip("Distance", framingStatus.distanceOk)
-                    FramingCheckChip(
-                        if (liftType == LiftType.OVERHEAD_PRESS) "Overhead" else "Clearance",
-                        framingStatus.barRegionVisible
-                    )
-                    FramingCheckChip("Lighting", framingStatus.lightingOk)
-                }
-            }
+            Text(
+                text = advice.fix,
+                color = Color(0xFFFFCA28),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("camera_last_set_fix")
+            )
         }
     }
 }
 
+/**
+ * FRG-3: one line on the review screen saying how much of the set the camera followed. The fix is added only
+ * when the score is poor and a fix applies; a good or fair score is a plain fact.
+ */
 @Composable
-private fun FramingCheckChip(label: String, ok: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+fun CameraFollowNote(score: FollowScore, thresholds: ThresholdConfig, modifier: Modifier = Modifier) {
+    val fix = FollowScoreCalculator.fixSentence(score, thresholds)
+    Column(
+        modifier = modifier.fillMaxWidth().testTag("review_camera_follow"),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
         Text(
-            text = if (ok) "✓" else "!",
-            color = if (ok) Color(0xFF00E676) else Color(0xFFFFB300),
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 12.sp
+            text = FollowScoreCalculator.factSentence(score),
+            color = Color(0xFF94A3B8),
+            fontSize = 12.sp,
+            modifier = Modifier.testTag("review_camera_follow_fact")
         )
-        Spacer(modifier = Modifier.width(2.dp))
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = 11.sp
-        )
+        if (fix != null) {
+            Text(
+                text = "For your next set: $fix",
+                color = Color(0xFFFFCA28),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("review_camera_follow_fix")
+            )
+        }
     }
 }

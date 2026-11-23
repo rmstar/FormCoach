@@ -105,7 +105,9 @@ data class SetEntity(
     /** FB-5/FB-8: the reps the latest AI review counted, as a JSON list of AiRepTime in raw recording time. */
     @ColumnInfo(name = "ai_rep_times_json") val aiRepTimesJson: String? = null,
     /** FB-8: where the latest AI review saw the lifter (LifterBoxDto JSON). */
-    @ColumnInfo(name = "ai_lifter_box_json") val aiLifterBoxJson: String? = null
+    @ColumnInfo(name = "ai_lifter_box_json") val aiLifterBoxJson: String? = null,
+    /** FRG-1: how much of the set the camera followed (FollowScore JSON); null until the set is analyzed or re-checked. */
+    @ColumnInfo(name = "follow_score_json") val followScoreJson: String? = null
 )
 
 @Entity(

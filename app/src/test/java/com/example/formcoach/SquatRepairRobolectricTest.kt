@@ -593,6 +593,47 @@ class SquatRepairRobolectricTest {
     }
 
     @Test
+    fun `Room MIGRATION_8_9 adds the follow score column and keeps existing sets`() {
+        val dbFile = File(tempDir, "migration_v8_to_v9.db")
+        val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbFile.absolutePath)
+            .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `sets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `lift` TEXT NOT NULL, " +
+                            "`analysis_source` TEXT NOT NULL DEFAULT 'MEASURED', `created_at` INTEGER NOT NULL)"
+                    )
+                    db.execSQL("INSERT INTO `sets` VALUES (47, 'BENCH_PRESS', 'MEASURED', 1795400000000)")
+                    db.execSQL("INSERT INTO `sets` VALUES (51, 'BENCH_PRESS', 'AI_ESTIMATE', 1795400900000)")
+                }
+
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+        val db = helper.writableDatabase
+        com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_8_9.migrate(db)
+        // Running it twice is harmless
+        com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_8_9.migrate(db)
+
+        db.query("SELECT id, lift, analysis_source, follow_score_json FROM sets ORDER BY id").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(47, c.getInt(0))
+            assertEquals("MEASURED", c.getString(2))
+            assertTrue(c.isNull(3))
+            assertTrue(c.moveToNext())
+            assertEquals(51, c.getInt(0))
+            assertEquals("AI_ESTIMATE", c.getString(2))
+            assertTrue(c.isNull(3))
+            assertTrue(!c.moveToNext())
+        }
+        val migrations = com.example.formcoach.data.db.FormCoachDatabase.ALL_MIGRATIONS
+        assertEquals(9, migrations.last().endVersion)
+        assertTrue(migrations.contains(com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_8_9))
+        helper.close()
+    }
+
+    @Test
     fun `squat set the camera kept losing is saved as count-only, says so, and starts the AI review`() {
         // Five squats; the lifter is lost for 1.2 s on the way up in every rep (a rack post in the way).
         val squatSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 5, concentricSec = 1.8, interRepPauseSec = 2.0)
@@ -652,7 +693,6 @@ class SquatRepairRobolectricTest {
         assertTrue(report.nextSetFocus.contains("hip height", ignoreCase = true))
         assertTrue(com.example.formcoach.ui.CountOnlyLabels.whatHappened(LiftType.BACK_SQUAT).contains("Some reps may be missing"))
         assertTrue(com.example.formcoach.ui.CountOnlyLabels.whatHappened(LiftType.BENCH_PRESS).contains("your arm"))
-        assertTrue(com.example.formcoach.ui.CountOnlyLabels.howToFix(LiftType.BACK_SQUAT).contains("your body"))
     }
 
     @Test

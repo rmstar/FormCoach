@@ -42,6 +42,8 @@ import com.example.formcoach.core.gemini.ValidatedIssue
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
 import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FollowScore
+import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.Landmark2D
@@ -428,6 +430,8 @@ class OfflinePosePass(
 
         // 7. Build Section 9.4 Kinematic JSON payload (converting timestamps from t_rec to t_clip at the Gemini boundary)
         val overallFraming = recordedFrames.firstOrNull()?.framingStatus?.overallState ?: FramingOverallState.GREEN
+        // FRG-1/FRG-4: how much of the set the camera followed; sent to the AI review instead of the framing colour.
+        val followScore = followScoreOf(sanitizedRawFrames, request.liftType, segmentedReps, request.thresholds)
         val poseFpsStats = PoseFpsStats(meanFps = 30.0, minFps = 27.0)
         val kinematicPayload = KinematicJsonBuilder.buildPayload(
             liftType = request.liftType,
@@ -435,7 +439,7 @@ class OfflinePosePass(
             load = request.loadKgOrLb,
             units = request.loadUnits,
             nearSide = localized.nearSide,
-            framingState = overallFraming,
+            cameraFollow = followScore,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = poseFpsStats,
             segmentedReps = segmentedReps,
@@ -751,7 +755,7 @@ class OfflinePosePass(
                     load = request.loadKgOrLb,
                     units = request.loadUnits,
                     nearSide = localized.nearSide,
-                    framingState = overallFraming,
+                    cameraFollow = followScore,
                     scalePxPerCm = localized.scalePxPerCm,
                     poseFpsStats = poseFpsStats,
                     segmentedReps = effectiveReps,
@@ -856,7 +860,8 @@ class OfflinePosePass(
             onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
             onDeviceLifterLost = localized.countOnlyReps != null,
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
-            timeMapping = timeMapping
+            timeMapping = timeMapping,
+            followScore = followScore
         )
 
         // 10. Cut 3-6s feedback snippets from stored trimmed clip via TimeBase & compute OVL-7 specs
@@ -941,6 +946,23 @@ class OfflinePosePass(
     }
 
     /**
+     * FRG-1: the set's follow score over the raw camera frames from the first to the last rep the phone found
+     * (the whole recording when it found none).
+     */
+    private fun followScoreOf(
+        frames: List<PoseFrame>,
+        liftType: LiftType,
+        reps: List<SegmentedRep>,
+        thresholds: ThresholdConfig
+    ): FollowScore? = FollowScoreCalculator.compute(
+        frames = frames,
+        liftType = liftType,
+        firstRepStartMs = reps.minOfOrNull { it.phaseTimestamps.repStartMs },
+        lastRepEndMs = reps.maxOfOrNull { it.phaseTimestamps.repEndMs },
+        thresholds = thresholds
+    )
+
+    /**
      * FB-1, FB-7, FB-8: after reps and reports are stored, records how the set was analyzed and why, and keeps
      * the latest AI review's labels (lift seen, rep times in raw recording time, lifter box) with the set.
      */
@@ -949,7 +971,8 @@ class OfflinePosePass(
         onDeviceMeasuredReps: Int,
         onDeviceLifterLost: Boolean,
         lifterSeen: Boolean,
-        timeMapping: RecordingTimeMapping
+        timeMapping: RecordingTimeMapping,
+        followScore: FollowScore?
     ) {
         val dao = database.dao()
         val set = dao.getSetById(setId) ?: return
@@ -981,7 +1004,8 @@ class OfflinePosePass(
                         times.map { AiRepTime(startMs = it.rawStartMs, endMs = it.rawEndMs) }
                     )
                 },
-                aiLifterBoxJson = ai?.lifterBox?.let { json.encodeToString(LifterBoxDto.serializer(), it) }
+                aiLifterBoxJson = ai?.lifterBox?.let { json.encodeToString(LifterBoxDto.serializer(), it) },
+                followScoreJson = followScore?.let(FollowScoreCalculator::encode) ?: set.followScoreJson
             )
         )
     }
@@ -1171,8 +1195,7 @@ class OfflinePosePass(
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
 
-        val framingState = runCatching { FramingOverallState.valueOf(setEntity.framingStatus) }
-            .getOrDefault(FramingOverallState.GREEN)
+        val followScore = followScoreOf(rawFrames, liftType, segmentedReps, thresholds)
         val poseFpsStats = runCatching {
             json.decodeFromString(PoseFpsStats.serializer(), setEntity.poseFpsStatsJson)
         }.getOrDefault(PoseFpsStats(30.0, 27.0))
@@ -1183,7 +1206,7 @@ class OfflinePosePass(
             load = setEntity.load,
             units = units,
             nearSide = localized.nearSide,
-            framingState = framingState,
+            cameraFollow = followScore,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = poseFpsStats,
             segmentedReps = segmentedReps,
@@ -1377,7 +1400,7 @@ class OfflinePosePass(
                             load = setEntity.load,
                             units = units,
                             nearSide = localized.nearSide,
-                            framingState = framingState,
+                            cameraFollow = followScore,
                             scalePxPerCm = localized.scalePxPerCm,
                             poseFpsStats = poseFpsStats,
                             segmentedReps = effectiveReps,
@@ -1435,7 +1458,8 @@ class OfflinePosePass(
             onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
             onDeviceLifterLost = localized.countOnlyReps != null,
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
-            timeMapping = timeMapping
+            timeMapping = timeMapping,
+            followScore = followScore
         )
         cutAndPersistIssueSnippets(
             reportId = reportId,
@@ -1833,8 +1857,7 @@ class OfflinePosePass(
         val poseFpsStats = runCatching {
             json.decodeFromString(PoseFpsStats.serializer(), setEntity.poseFpsStatsJson)
         }.getOrDefault(PoseFpsStats(30.0, 27.0))
-        val framingState = runCatching { FramingOverallState.valueOf(setEntity.framingStatus) }
-            .getOrDefault(FramingOverallState.AMBER)
+        val followScore = followScoreOf(framesMatchingStoredVideo, liftType, segmentedReps, thresholds)
         val cleanedLoad = if (setEntity.load == 100.0 && setEntity.videoUri?.contains("live_set_") == true) {
             null
         } else {
@@ -1846,7 +1869,7 @@ class OfflinePosePass(
             load = cleanedLoad,
             units = units,
             nearSide = localized.nearSide,
-            framingState = framingState,
+            cameraFollow = followScore,
             scalePxPerCm = localized.scalePxPerCm,
             poseFpsStats = poseFpsStats,
             segmentedReps = finalReps,
@@ -1970,7 +1993,8 @@ class OfflinePosePass(
             onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
             onDeviceLifterLost = localized.countOnlyReps != null,
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
-            timeMapping = timeMapping
+            timeMapping = timeMapping,
+            followScore = followScore
         )
         true
     }

@@ -64,15 +64,6 @@ object CountOnlyLabels {
         "No bar speed or form checks for this set. The camera kept losing sight of you, so only the reps it saw could be counted. Some reps may be missing."
     }
 
-    fun howToFix(liftType: LiftType): String {
-        val guide = FramingEvaluator.cameraSetupGuideFor(liftType)
-        if (liftType == LiftType.BENCH_PRESS) {
-            return "Place the camera at a 35°–55° angle from the foot end at ${guide.heightRecommendation.replaceFirstChar { it.lowercase() }}, " +
-                "${guide.distanceRecommendation}. Avoid filming straight-on from the foot end (knees block your torso) or pure side (plates hide your wrists and elbows)."
-        }
-        return "Film from the side at ${guide.heightRecommendation.replaceFirstChar { it.lowercase() }}, " +
-            "${guide.distanceRecommendation}. Keep plates and rack posts out of the line between the camera and your body."
-    }
 }
 
 /** Replaces the speed tiles on the review screen when a set has a rep count but no measurements. */
@@ -81,7 +72,6 @@ fun CountOnlyRepsCard(
     repCount: Int,
     liftType: LiftType,
     aiRepCountNote: String? = null,
-    cameraFeedback: String? = null,
     modifier: Modifier = Modifier,
     /** FB-7: one sentence on why nothing was measured; replaces the generic sentence when given. */
     analysisSentence: String? = null,
@@ -162,19 +152,6 @@ fun CountOnlyRepsCard(
                     modifier = Modifier.testTag("review_count_only_reason")
                 )
             }
-            Text(
-                text = "For your next set",
-                color = Color(0xFF94A3B8),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = cameraFeedback?.takeIf { it.isNotBlank() } ?: CountOnlyLabels.howToFix(liftType),
-                color = Color.White,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.testTag("review_count_only_fix")
-            )
         }
     }
 }

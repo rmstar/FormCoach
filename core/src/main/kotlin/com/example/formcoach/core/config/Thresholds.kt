@@ -269,6 +269,19 @@ data class ReviewOverlayThresholds(
      * that the phone's reps cover (the phone then missed part of the set).
      */
     val gemAiMinRepsOutsidePhoneSpan: Double = 2.0,
+    /** FRG-2: a set whose least-seen needed part was seen in at least this share of it was followed well. */
+    val frgGoodMinSeenFraction: Double = 0.90,
+    /** FRG-2: below this share the set was followed poorly; only then is camera advice given (FRG-3). */
+    val frgPoorBelowSeenFraction: Double = 0.80,
+    /**
+     * FRG-6(a): bench press. A lifter lower than this share of the picture height is too small to follow
+     * (saved sets: fully measured from about 0.42 up, mixed at 0.31-0.34).
+     */
+    val frgBenchMinLifterHeightFraction: Double = 0.38,
+    /** FRG-5: the lifter counts as lying down when the shoulder-to-hip line rises by at most this share of its length. */
+    val frgLyingMaxTorsoRiseFraction: Double = 0.5,
+    /** FRG-7: the last set of the same lift is carried to the camera screen only when it is at most this old (minutes). */
+    val frgLastSetMaxAgeMin: Double = 180.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0
 )
@@ -753,6 +766,11 @@ data class ThresholdConfig(
         "frmBenchStraightOnMaxTorsoXRatio" to frmBenchStraightOnMaxTorsoXRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
         "gemAiMinRepsOutsidePhoneSpan" to gemAiMinRepsOutsidePhoneSpan,
+        "frgGoodMinSeenFraction" to frgGoodMinSeenFraction,
+        "frgPoorBelowSeenFraction" to frgPoorBelowSeenFraction,
+        "frgBenchMinLifterHeightFraction" to frgBenchMinLifterHeightFraction,
+        "frgLyingMaxTorsoRiseFraction" to frgLyingMaxTorsoRiseFraction,
+        "frgLastSetMaxAgeMin" to frgLastSetMaxAgeMin,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
@@ -838,6 +856,11 @@ data class ThresholdConfig(
     val frmBenchStraightOnMaxTorsoXRatio: Double get() = reviewOverlay.frmBenchStraightOnMaxTorsoXRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
     val gemAiMinRepsOutsidePhoneSpan: Double get() = reviewOverlay.gemAiMinRepsOutsidePhoneSpan
+    val frgGoodMinSeenFraction: Double get() = reviewOverlay.frgGoodMinSeenFraction
+    val frgPoorBelowSeenFraction: Double get() = reviewOverlay.frgPoorBelowSeenFraction
+    val frgBenchMinLifterHeightFraction: Double get() = reviewOverlay.frgBenchMinLifterHeightFraction
+    val frgLyingMaxTorsoRiseFraction: Double get() = reviewOverlay.frgLyingMaxTorsoRiseFraction
+    val frgLastSetMaxAgeMin: Double get() = reviewOverlay.frgLastSetMaxAgeMin
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
@@ -1052,6 +1075,13 @@ data class ThresholdConfig(
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
                     gemAiMinRepsOutsidePhoneSpan = map["gemAiMinRepsOutsidePhoneSpan"]
                         ?: d.reviewOverlay.gemAiMinRepsOutsidePhoneSpan,
+                    frgGoodMinSeenFraction = map["frgGoodMinSeenFraction"] ?: d.reviewOverlay.frgGoodMinSeenFraction,
+                    frgPoorBelowSeenFraction = map["frgPoorBelowSeenFraction"] ?: d.reviewOverlay.frgPoorBelowSeenFraction,
+                    frgBenchMinLifterHeightFraction = map["frgBenchMinLifterHeightFraction"]
+                        ?: d.reviewOverlay.frgBenchMinLifterHeightFraction,
+                    frgLyingMaxTorsoRiseFraction = map["frgLyingMaxTorsoRiseFraction"]
+                        ?: d.reviewOverlay.frgLyingMaxTorsoRiseFraction,
+                    frgLastSetMaxAgeMin = map["frgLastSetMaxAgeMin"] ?: d.reviewOverlay.frgLastSetMaxAgeMin,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
