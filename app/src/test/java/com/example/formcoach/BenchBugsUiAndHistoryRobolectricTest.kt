@@ -377,6 +377,33 @@ class BenchBugsUiAndHistoryRobolectricTest {
     }
 
     @Test
+    fun `FRG-10 the live-check note is its own line on a well followed set and is not shown as a camera tip`() {
+        val note = com.example.formcoach.core.live.LiveCheckNotes.BENCH_HEAD_FOOT
+        showReview(
+            benchSet(id = 28L, status = "analyzed", countOnlyReps = 10).copy(followScoreJson = followJson(seen = 0.94, lifterHeight = 0.45)),
+            cameraFeedback = note
+        )
+        composeRule.onNodeWithTag("review_live_checks_note", useUnmergedTree = true)
+            .assertTextContains("Camera was at the head or foot end", substring = true)
+        assertTrue(composeRule.onAllNodesWithTag("focus_camera_tip", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("review_camera_follow_fix", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `FRG-10 on a poorly followed set the live-check note appears once beside the fix and never as advice`() {
+        val note = com.example.formcoach.core.live.LiveCheckNotes.SIDE_VIEW_CUES_OFF
+        showReview(
+            benchSet(id = 28L, status = "rules_only", countOnlyReps = 10).copy(followScoreJson = followJson(seen = 0.54, lifterHeight = 0.33)),
+            cameraFeedback = note,
+            mode = "rules_only"
+        )
+        composeRule.onNodeWithTag("review_camera_follow_fix", useUnmergedTree = true)
+            .assertTextContains("Move the camera closer", substring = true)
+        assertEquals(1, composeRule.onAllNodesWithText(note, substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertTrue(composeRule.onAllNodesWithTag("focus_camera_tip", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun `FRG-7 camera screen carries the last set of the same lift only when it was followed poorly and is recent`() {
         val now = 1_795_000_000_000L + 10 * 60_000L
         val t = ThresholdConfig.DEFAULTS

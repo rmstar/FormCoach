@@ -8,6 +8,7 @@ import com.example.formcoach.core.gemini.GeminiContract
 import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.SetLocalizer
+import com.example.formcoach.core.state.SquatVariantClassifier
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -81,7 +82,12 @@ data class SavedSetEvalRow(
     val leastSeenPart: String? = null,
     /** FRG-9: the lifter's median height in the picture as a share of the picture height. */
     val lifterHeightFraction: Double? = null,
-    val followBand: String? = null
+    val followBand: String? = null,
+    /**
+     * SQV-3: squats only. True when the phone, from the landmarks alone, labels a set a box squat that the
+     * lifter says was not one; null when the lifter's variation is not known.
+     */
+    val falseBoxLabel: Boolean? = null
 )
 
 @Serializable
@@ -89,7 +95,9 @@ data class SavedSetBaseline(
     val datasetVersion: String,
     val verdicts: Map<String, SavedSetVerdict>,
     val variantCorrect: Map<String, Boolean> = emptyMap(),
-    val failedRepsCorrect: Map<String, Boolean> = emptyMap()
+    val failedRepsCorrect: Map<String, Boolean> = emptyMap(),
+    /** SQV-3: squat sets the phone did not wrongly label a box squat. */
+    val noFalseBoxLabel: Map<String, Boolean> = emptyMap()
 )
 
 /** One stored AI review of a set, as kept in the dataset's `reports/set_<id>.json`. */
@@ -177,6 +185,18 @@ object SavedSetEval {
             lastRepEndMs = allReps.maxOfOrNull { it.phaseTimestamps.repEndMs },
             thresholds = thresholds
         )
+        val falseBoxLabel = if (truth.lift == LiftType.BACK_SQUAT && truth.variant != null) {
+            SquatVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = snap.completedReps,
+                nearSide = localized.nearSide,
+                scalePxPerCm = localized.scalePxPerCm,
+                fallbackVariant = LiftVariant.HIGH_BAR,
+                thresholds = thresholds
+            ).isBoxSquatDetected && !truth.variant.isBoxSquat
+        } else {
+            null
+        }
         val expected = truth.performedReps
         val verdict = when {
             expected == null -> SavedSetVerdict.NOT_SCORED
@@ -202,7 +222,8 @@ object SavedSetEval {
             followScore = follow?.score,
             leastSeenPart = follow?.leastSeenPart,
             lifterHeightFraction = follow?.lifterHeightFraction,
-            followBand = follow?.let { FollowScoreCalculator.band(it, thresholds).name }
+            followBand = follow?.let { FollowScoreCalculator.band(it, thresholds).name },
+            falseBoxLabel = falseBoxLabel
         )
     }
 
@@ -210,7 +231,8 @@ object SavedSetEval {
         datasetVersion = datasetVersion,
         verdicts = rows.associate { it.setId.toString() to it.verdict },
         variantCorrect = rows.mapNotNull { r -> r.variantCorrect?.let { r.setId.toString() to it } }.toMap(),
-        failedRepsCorrect = rows.mapNotNull { r -> r.failedRepsCorrect?.let { r.setId.toString() to it } }.toMap()
+        failedRepsCorrect = rows.mapNotNull { r -> r.failedRepsCorrect?.let { r.setId.toString() to it } }.toMap(),
+        noFalseBoxLabel = rows.mapNotNull { r -> r.falseBoxLabel?.let { r.setId.toString() to !it } }.toMap()
     )
 
     private fun rank(verdict: SavedSetVerdict): Int = when (verdict) {
@@ -241,6 +263,9 @@ object SavedSetEval {
             if (baseline.failedRepsCorrect[key] == true && row.failedRepsCorrect == false) {
                 found += "set ${row.setId}: missed reps were right, now ${row.failedReps} logged " +
                     "(expected ${row.expectedFailedReps})"
+            }
+            if (baseline.noFalseBoxLabel[key] == true && row.falseBoxLabel == true) {
+                found += "set ${row.setId}: now labelled a box squat by the phone (lifter: ${row.expectedVariant})"
             }
         }
         return found
@@ -283,6 +308,17 @@ object SavedSetEval {
                 variantScored.count { it.variantCorrect == true }, variantScored.size
             )
         )
+        val boxScored = rows.filter { it.falseBoxLabel != null }
+        if (boxScored.isNotEmpty()) {
+            sb.append(
+                String.format(
+                    Locale.US, "box label (squat, phone alone): %d of %d sets wrongly labelled a box squat%s%n",
+                    boxScored.count { it.falseBoxLabel == true }, boxScored.size,
+                    boxScored.filter { it.falseBoxLabel == true }.joinToString(", ", prefix = " [", postfix = "]") { "set ${it.setId}" }
+                        .takeIf { boxScored.any { r -> r.falseBoxLabel == true } } ?: ""
+                )
+            )
+        }
         val failedScored = rows.filter { it.failedRepsCorrect != null }
         sb.append(
             String.format(

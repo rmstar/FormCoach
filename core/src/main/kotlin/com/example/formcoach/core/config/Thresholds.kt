@@ -567,6 +567,11 @@ data class ThresholdConfig(
     val sqBoxMinBottomDwellSec: Double = 0.35,
     val sqBoxMaxDepthStdDevCm: Double = 2.5,
     val sqBoxMissedTouchMarginCm: Double = 3.0,
+    /**
+     * SQV-1: the phone infers a box from the pause at the bottom only with at least this many reps stopping at
+     * the same depth; one paused rep (a heavy single) says nothing about a box.
+     */
+    val sqBoxMinRepsForKinematicBox: Double = 2.0,
 
     // Section 7.3 Bench Press (BP-1..10, Paused/Close-Grip/Incline & Frontal Bar Tilt)
     val bp1MinCaudalTouchCm: Double = 3.0,
@@ -691,6 +696,7 @@ data class ThresholdConfig(
         "sqBoxMinBottomDwellSec" to sqBoxMinBottomDwellSec,
         "sqBoxMaxDepthStdDevCm" to sqBoxMaxDepthStdDevCm,
         "sqBoxMissedTouchMarginCm" to sqBoxMissedTouchMarginCm,
+        "sqBoxMinRepsForKinematicBox" to sqBoxMinRepsForKinematicBox,
         "bp1MinCaudalTouchCm" to bp1MinCaudalTouchCm,
         "bp2MaxForearmAngleFromVerticalDeg" to bp2MaxForearmAngleFromVerticalDeg,
         "bp3MinCranialTravelCm" to bp3MinCranialTravelCm,
@@ -1021,6 +1027,7 @@ data class ThresholdConfig(
                 sqBoxMinBottomDwellSec = map["sqBoxMinBottomDwellSec"] ?: d.sqBoxMinBottomDwellSec,
                 sqBoxMaxDepthStdDevCm = map["sqBoxMaxDepthStdDevCm"] ?: d.sqBoxMaxDepthStdDevCm,
                 sqBoxMissedTouchMarginCm = map["sqBoxMissedTouchMarginCm"] ?: d.sqBoxMissedTouchMarginCm,
+                sqBoxMinRepsForKinematicBox = map["sqBoxMinRepsForKinematicBox"] ?: d.sqBoxMinRepsForKinematicBox,
                 bp1MinCaudalTouchCm = map["bp1MinCaudalTouchCm"] ?: d.bp1MinCaudalTouchCm,
                 bp2MaxForearmAngleFromVerticalDeg = map["bp2MaxForearmAngleFromVerticalDeg"] ?: d.bp2MaxForearmAngleFromVerticalDeg,
                 bp3MinCranialTravelCm = map["bp3MinCranialTravelCm"] ?: d.bp3MinCranialTravelCm,

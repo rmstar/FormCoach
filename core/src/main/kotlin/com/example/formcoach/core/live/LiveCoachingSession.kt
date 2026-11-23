@@ -533,24 +533,24 @@ class LiveCoachingSession(
         activeCameraViewAngle = framing.viewAngle
         if (!framing.fullBodyVisible) {
             sideViewChecksDisabled = true
-            framingDegradedNote = "Full body was not continuously within frame margin at set start; live cues were disabled."
+            framingDegradedNote = LiveCheckNotes.NOT_IN_PICTURE
         } else if (framing.sideViewDetected) {
             sideViewChecksDisabled = false
         } else if (liftType == LiftType.BACK_SQUAT && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
             sideViewChecksDisabled = false
-            framingDegradedNote = "Front/rear squat view: evaluated depth, knee cave, and lateral hip shift; side-view bar path checks were skipped."
+            framingDegradedNote = LiveCheckNotes.SQUAT_FRONT_REAR
         } else if (liftType == LiftType.OVERHEAD_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
             sideViewChecksDisabled = false
-            framingDegradedNote = "Front/rear overhead press view: evaluated bar tilt and elbow lockout; side-view rack and layback checks were skipped."
+            framingDegradedNote = LiveCheckNotes.PRESS_FRONT_REAR
         } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
             sideViewChecksDisabled = false
-            framingDegradedNote = "Head/foot bench press view: evaluated bar tilt and elbow lockout; side-view bar path and touch checks were skipped."
+            framingDegradedNote = LiveCheckNotes.BENCH_HEAD_FOOT
         } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.SIDE) {
             sideViewChecksDisabled = false
-            framingDegradedNote = "Pure side bench view: 45–55 lb plates may block your wrists and forearms; a 35°–55° foot-side angle tracks more reliably."
+            framingDegradedNote = null
         } else {
             sideViewChecksDisabled = true
-            framingDegradedNote = "Camera angle deviated from true side view (~45°/oblique); side-view-dependent live cues were disabled for this set."
+            framingDegradedNote = LiveCheckNotes.SIDE_VIEW_CUES_OFF
         }
     }
 

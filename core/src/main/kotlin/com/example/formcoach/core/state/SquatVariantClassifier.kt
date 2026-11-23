@@ -11,6 +11,7 @@ import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 @Serializable
@@ -115,7 +116,9 @@ object SquatVariantClassifier {
         val kinematicBoxDetected = boxCluster.isNotEmpty() &&
             clusterMedianDwellSec != null &&
             clusterMedianDwellSec >= thresholds.sqBoxMinBottomDwellSec &&
-            (boxCluster.size == 1 || clusterDepthStdDevCm <= thresholds.sqBoxMaxDepthStdDevCm) &&
+            // SQV-1: a box shows as several reps stopping at the same depth; one paused rep is not evidence.
+            boxCluster.size >= thresholds.sqBoxMinRepsForKinematicBox.roundToInt().coerceAtLeast(1) &&
+            clusterDepthStdDevCm <= thresholds.sqBoxMaxDepthStdDevCm &&
             (clusterMedianShinDeg == null || clusterMedianShinDeg <= 22.0) &&
             // Distinguish box sit from ultra-deep knees-past-toes ATG pause squat (> 12 cm below knee with > 30 deg shin)
             !(clusterMedianDepthCm != null && clusterMedianDepthCm > 12.0 && (clusterMedianShinDeg ?: 0.0) > 30.0)
@@ -217,13 +220,14 @@ object SquatVariantClassifier {
     /**
      * Starting point when a saved set is checked again. A stored variation the lifter did not pick is only an
      * earlier guess, so the parts the camera cannot confirm by itself are dropped before re-checking: Low Bar
-     * always, and the safety bar (SSB) because only a side view or the AI video review can confirm it. A box is
-     * kept; it is confirmed again from the pause at the bottom.
+     * always, and the safety bar (SSB) because only a side view or the AI video review can confirm it. A box
+     * (SQV-2) is kept only when the latest AI review saw one ([aiSawBox]); otherwise it too was only the
+     * phone's guess and is re-derived from the reps.
      */
-    fun fallbackForRecheck(variant: LiftVariant, userSelected: Boolean): LiftVariant = when {
+    fun fallbackForRecheck(variant: LiftVariant, userSelected: Boolean, aiSawBox: Boolean): LiftVariant = when {
         userSelected -> variant
+        variant.isBoxSquat -> if (aiSawBox) LiftVariant.BOX_BARBELL else LiftVariant.HIGH_BAR
         variant == LiftVariant.LOW_BAR || variant == LiftVariant.SSB -> LiftVariant.HIGH_BAR
-        variant == LiftVariant.BOX_SSB -> LiftVariant.BOX_BARBELL
         else -> variant
     }
 

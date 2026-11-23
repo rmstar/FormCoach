@@ -110,5 +110,21 @@
         "49": true,
         "50": true,
         "51": true
+    },
+    "noFalseBoxLabel": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "11": true,
+        "19": true,
+        "20": true,
+        "21": true,
+        "22": true,
+        "37": true,
+        "39": true,
+        "44": true,
+        "45": true,
+        "46": true
     }
 }

@@ -945,6 +945,19 @@ class OfflinePosePass(
             .map { it.rawStartMs to it.rawEndMs }
     }
 
+    /** SQV-2: whether the set's latest AI review saw a box squat in the video. */
+    private suspend fun aiReviewSawBox(setId: Long): Boolean {
+        val raw = database.dao().getLatestAiReportForSet(setId)?.rawJson ?: return false
+        val detected = runCatching {
+            (json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject)
+                ?.get("detected_variant")
+                ?.let { it as? kotlinx.serialization.json.JsonPrimitive }
+                ?.takeIf { it.isString }
+                ?.content
+        }.getOrNull()
+        return SquatVariantClassifier.parseModelVariant(detected, LiftType.BACK_SQUAT)?.isBoxSquat == true
+    }
+
     /**
      * FRG-1: the set's follow score over the raw camera frames from the first to the last rep the phone found
      * (the whole recording when it found none).
@@ -1134,7 +1147,11 @@ class OfflinePosePass(
                 completedReps = segmentedReps,
                 nearSide = localized.nearSide,
                 scalePxPerCm = localized.scalePxPerCm,
-                fallbackVariant = SquatVariantClassifier.fallbackForRecheck(variant, setEntity.variantUserSelected),
+                fallbackVariant = SquatVariantClassifier.fallbackForRecheck(
+                    variant,
+                    setEntity.variantUserSelected,
+                    aiSawBox = aiReviewSawBox(setId)
+                ),
                 thresholds = thresholds
             )
         } else null
@@ -1766,7 +1783,11 @@ class OfflinePosePass(
         }
 
         val userPickedVariant = setEntity.variantUserSelected
-        val repairFallbackVariant = SquatVariantClassifier.fallbackForRecheck(variant, userPickedVariant)
+        val repairFallbackVariant = SquatVariantClassifier.fallbackForRecheck(
+            variant,
+            userPickedVariant,
+            aiSawBox = liftType == LiftType.BACK_SQUAT && aiReviewSawBox(setId)
+        )
         val repairSquatCls = if (liftType == LiftType.BACK_SQUAT) {
             SquatVariantClassifier.classify(
                 frames = localized.smoothedFrames,

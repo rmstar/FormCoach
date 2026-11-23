@@ -185,6 +185,7 @@ import com.example.formcoach.pipeline.ReplaySpeedMode
 import com.example.formcoach.pipeline.SetProcessingRequest
 import com.example.formcoach.pipeline.ThermalDegradationAction
 import com.example.formcoach.pipeline.ThermalStateSnapshot
+import com.example.formcoach.core.live.LiveCheckNotes
 import com.example.formcoach.ui.overlay.DebugOverlayCard
 import com.example.formcoach.ui.overlay.IssueBeforeAndFaultComparisonCard
 import com.example.formcoach.ui.overlay.PlaybackOverlayControls
@@ -2862,9 +2863,13 @@ fun PostSetReviewScreen(
         CameraFollowNotes.scoreOf(reviewState.setEntity)
     }
     val cameraFollowPoor = CameraFollowNotes.isPoor(reviewState.setEntity, thresholds)
+    // FRG-10: which live checks the camera angle turned off is a fact about the set, shown whatever the score.
+    val liveCheckNote: String? = remember(reviewState.report?.cameraFeedback) {
+        LiveCheckNotes.matching(reviewState.report?.cameraFeedback)
+    }
     val cameraTipText: String? = remember(reviewState.report?.cameraFeedback, reviewState.report?.mode, cameraFollowPoor) {
         reviewState.report
-            ?.takeIf { cameraFollowPoor && it.mode != "rules_only" }
+            ?.takeIf { cameraFollowPoor && it.mode != "rules_only" && liveCheckNote == null }
             ?.cameraFeedback
             ?.let { FaultDisplayNames.sanitizeUserText(it) }
             ?.takeIf { it.isNotBlank() }
@@ -3372,6 +3377,14 @@ fun PostSetReviewScreen(
         // FRG-3: how much of the set the camera followed; a fix only when that was poor.
         cameraFollowScore?.takeIf { !fullscreenVideo }?.let { follow ->
             CameraFollowNote(score = follow, thresholds = thresholds, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        liveCheckNote?.takeIf { !fullscreenVideo }?.let { note ->
+            Text(
+                text = note,
+                color = Color(0xFF94A3B8),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 8.dp).testTag("review_live_checks_note")
+            )
         }
 
         // Simplified 3-tab IA: Coach (actionable) | Video | Details (rep stats + bar path for power users).

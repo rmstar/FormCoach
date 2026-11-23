@@ -1806,7 +1806,7 @@ class FormCoachController(
          * v17: a pause in the start position at the bar no longer ends the set (SEG-4), and the trim window
          * covers every moment the lifter is set up at the bar (REC-2/REC-3).
          */
-        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 22
+        const val HISTORY_REPAIR_LOGIC_VERSION: Int = 23
 
         /** Usage-ledger labels for follow-up questions (ASK-8). */
         const val ASK_AI_LEDGER_MODE = "ask"

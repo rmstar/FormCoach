@@ -233,12 +233,13 @@ class SquatTrackingRobustnessTest {
         assertTrue(sideResult.isSsbDetected)
 
         // Re-checking a saved set: an unpicked safety-bar or Low Bar label is only an earlier guess.
-        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.SSB, userSelected = false))
-        assertEquals(LiftVariant.BOX_BARBELL, SquatVariantClassifier.fallbackForRecheck(LiftVariant.BOX_SSB, userSelected = false))
-        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.LOW_BAR, userSelected = false))
-        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.HIGH_BAR, userSelected = false))
-        assertEquals(LiftVariant.SSB, SquatVariantClassifier.fallbackForRecheck(LiftVariant.SSB, userSelected = true))
-        assertEquals(LiftVariant.LOW_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.LOW_BAR, userSelected = true))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.SSB, userSelected = false, aiSawBox = false))
+        // SQV-2: a box is kept only when the AI review saw one (see SquatBoxLabelTest).
+        assertEquals(LiftVariant.BOX_BARBELL, SquatVariantClassifier.fallbackForRecheck(LiftVariant.BOX_SSB, userSelected = false, aiSawBox = true))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.LOW_BAR, userSelected = false, aiSawBox = false))
+        assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.HIGH_BAR, userSelected = false, aiSawBox = false))
+        assertEquals(LiftVariant.SSB, SquatVariantClassifier.fallbackForRecheck(LiftVariant.SSB, userSelected = true, aiSawBox = false))
+        assertEquals(LiftVariant.LOW_BAR, SquatVariantClassifier.fallbackForRecheck(LiftVariant.LOW_BAR, userSelected = true, aiSawBox = false))
         // The AI review seeing a safety bar still makes it one; seeing a straight bar does not.
         assertEquals(LiftVariant.BOX_SSB, SquatVariantClassifier.reconcileWithModelVariant(guessed, "BOX_SSB"))
         assertEquals(LiftVariant.HIGH_BAR, SquatVariantClassifier.reconcileWithModelVariant(guessed, "LOW_BAR"))

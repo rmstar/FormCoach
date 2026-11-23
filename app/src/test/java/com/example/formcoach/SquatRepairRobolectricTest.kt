@@ -214,6 +214,73 @@ class SquatRepairRobolectricTest {
         assertEquals(LiftVariant.SSB.name, runBlocking { dao.getSetById(guessedId) }!!.variant)
     }
 
+    private fun insertAiReview(setId: Long, detectedVariant: String) {
+        val dto = com.example.formcoach.core.gemini.CoachReportDto(
+            summary = "Three solid squats.",
+            overallQuality = com.example.formcoach.core.gemini.OverallQuality.CLEAN,
+            issues = emptyList(),
+            positives = emptyList(),
+            nextSetFocus = "Keep your chest up.",
+            progressVsPrevious = null,
+            disagreementWithMeasurements = null,
+            cameraFeedback = null,
+            safetyFlag = false,
+            safetyReason = null,
+            detectedVariant = detectedVariant
+        )
+        runBlocking {
+            database.dao().insertCoachReport(
+                com.example.formcoach.data.db.CoachReportEntity(
+                    setId = setId,
+                    model = "test-model",
+                    mode = "deep",
+                    requestTokenEstimate = 0,
+                    latencyMs = 0L,
+                    timeToSummaryMs = 0L,
+                    rawJson = kotlinx.serialization.json.Json.encodeToString(
+                        com.example.formcoach.core.gemini.CoachReportDto.serializer(), dto
+                    ),
+                    summary = dto.summary,
+                    issuesJson = "[]",
+                    positivesJson = "[]",
+                    nextSetFocus = dto.nextSetFocus,
+                    safetyFlag = false,
+                    disagreementNotes = null,
+                    cameraFeedback = null,
+                    createdAt = 1L
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `SQV-2 re-check drops a box label only the phone guessed and keeps one the AI review saw or the lifter picked`() {
+        val dao = database.dao()
+        // The recording is a free squat (no pause at the bottom); all three sets were stored as box squats.
+        val guessedId = seedSavedSquat(1_794_861_908_639L, LiftVariant.BOX_BARBELL, pickedByLifter = false)
+        val noReviewId = seedSavedSquat(1_794_862_019_183L, LiftVariant.BOX_BARBELL, pickedByLifter = false)
+        val aiSawBoxId = seedSavedSquat(1_794_862_319_183L, LiftVariant.BOX_BARBELL, pickedByLifter = false)
+        val pickedId = seedSavedSquat(1_794_862_919_183L, LiftVariant.BOX_BARBELL, pickedByLifter = true)
+        insertAiReview(guessedId, "HIGH_BAR")
+        insertAiReview(aiSawBoxId, "BOX_BARBELL")
+        val prefs = context.getSharedPreferences("formcoach_history_repair", Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            listOf(guessedId, noReviewId, aiSawBoxId, pickedId).forEach {
+                putInt("repair_logic_version_set_$it", FormCoachController.HISTORY_REPAIR_LOGIC_VERSION - 1)
+            }
+        }.commit()
+
+        awaitSettingsLoaded()
+        runBlocking { controller.reconcileAndRepairRealWorkoutHistory() }
+
+        assertEquals(LiftVariant.HIGH_BAR.name, runBlocking { dao.getSetById(guessedId) }!!.variant)
+        assertEquals(LiftVariant.HIGH_BAR.name, runBlocking { dao.getSetById(noReviewId) }!!.variant)
+        assertEquals(LiftVariant.BOX_BARBELL.name, runBlocking { dao.getSetById(aiSawBoxId) }!!.variant)
+        assertEquals(LiftVariant.BOX_BARBELL.name, runBlocking { dao.getSetById(pickedId) }!!.variant)
+        assertEquals(3, runBlocking { dao.getRepsForSet(guessedId) }.count { it.counted })
+        assertEquals("re-checking saved sets never calls the AI", 0, fakeGemini.callCount)
+    }
+
     @Test
     fun `GEM-4 re-checking a saved set keeps the reason its AI review failed so the retry notice stays`() {
         val dao = database.dao()
