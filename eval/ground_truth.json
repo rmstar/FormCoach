@@ -1,5 +1,5 @@
 {
-  "datasetVersion": "v3",
+  "datasetVersion": "v4",
   "sets": [
     {"setId": 1, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 0, "repsInStoredClip": 0, "failedReps": 0, "confirmedByLifter": true, "note": "Recording stops before any rep."},
     {"setId": 2, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 5, "failedReps": 0, "confirmedByLifter": true},
@@ -45,6 +45,10 @@
     {"setId": 48, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true},
     {"setId": 49, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Recovered after an app crash and tracked from the video, not live."},
     {"setId": 50, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Phone tracking missed the first reps; AI review counted 7."},
-    {"setId": 51, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Recovered after an app crash and tracked from the video, not live."}
-  ]
+    {"setId": 51, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "failedReps": 0, "confirmedByLifter": true, "note": "Recovered after an app crash and tracked from the video, not live."},
+    {"setId": 52, "lift": "DEADLIFT", "variant": "SUMO", "performedReps": 3, "failedReps": 0, "confirmedByLifter": true},
+    {"setId": 53, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true, "note": "Phone counted 9: lowering the bar to the rack after rep 8 was taken as a rep; the AI review named it."},
+    {"setId": 54, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true, "note": "Legs dropped in and out of tracking; the app found no reps at capture (OPS-1)."},
+    {"setId": 55, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true, "note": "Legs dropped in and out of tracking; the app found no reps at capture (OPS-1)."}
+]
 }

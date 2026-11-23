@@ -1013,5 +1013,66 @@ class PipelineIntegrationTest {
         )
     }
 
+    @Test
+    fun `FB-2 a set in which the phone finds no rep goes to the AI review at set end and shows the AI count`() = runBlocking {
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "fb2_no_reps_settings.preferences_pb") }
+        )
+        val settingsRepo = SettingsRepository(dataStore = dataStore, apiKeyStore = InMemoryApiKeyStore("AIzaSy_FB2_TEST_KEY"))
+        val fakeNet = FakeNetworkStatusProvider()
+        fakeNet.update(hasInternet = true, isUnmeteredWifi = true)
+        val fakeGemini = FakeGeminiClient().apply { simulatedObservedRepCount = 8 }
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = fakeGemini,
+            settingsRepository = settingsRepo,
+            networkStatusProvider = fakeNet,
+            clock = FakeClock(1_760_000_000_000L)
+        )
+        // The lifter is in the picture for the whole recording, but the tracking never shows a rep.
+        val standing = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 1))
+            .first { it.numPosesDetected >= 1 }
+        val frames = List(240) { i -> standing.copy(frameIndex = i, timestampMs = i * 33L) }
+        val video = File(tempDir, "fb2_no_reps.mp4")
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
+        if (video.length() <= 40_000L) video.appendBytes(ByteArray(48_000))
+
+        val bundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                loadKgOrLb = 95.0,
+                rawVideoFile = video,
+                preRecordedFrames = frames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        assertEquals("the AI review is started at set end, not on the next app start", 1, fakeGemini.callCount)
+        assertTrue(bundle.usedGemini)
+        val set = database.dao().getSetById(bundle.setId)!!
+        assertTrue(database.dao().getRepsForSet(bundle.setId).none { it.counted })
+        assertEquals("AI_ESTIMATE", set.analysisSource)
+        assertEquals("NO_REPS_FOUND", set.analysisReason)
+        assertEquals(8, set.countOnlyReps)
+
+        // A recording too small to hold a set is not sent anywhere.
+        val stub = File(tempDir, "fb2_stub.mp4").apply { writeBytes(ByteArray(2_000) { 0x42 }) }
+        val stubBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                loadKgOrLb = 95.0,
+                rawVideoFile = stub,
+                preRecordedFrames = frames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        assertEquals(1, fakeGemini.callCount)
+        assertFalse(stubBundle.usedGemini)
+    }
+
     private fun pinnedVideo(file: File): File = file
 }

@@ -172,6 +172,16 @@ If allowed by the upload policy, the trimmed recording (sent as recorded in the 
     SQV-3	The saved-set eval (DEV-12) reports, for squats, every set the phone alone labels a box squat against the lifter's word, and fails when a set that was free of this gets it.
     FRG-10	Live-check note. The sentence saying which live checks the camera angle at the start of a set turned off or limited (FRM-9) is a fact about the set: the review screen shows it as its own line whatever the follow score, and never as camera advice. The sentences are plain facts without camera-angle recommendations; the former note for a side-on bench view (advice, no check turned off) is dropped. Limit: when the AI review wrote camera feedback of its own for the set, the note is not stored.
 
+   5.2.4 Overhead press start position; AI review when no rep is found — added 2026-11-23 (owner-approved)
+
+    Evidence: two overhead press sets of 8 (2026-11-22) were logged with no reps. The press itself was tracked (shoulders, elbows, hands and hips seen in 82–96% of the frames), but the set never started: the start position required a visible, straight knee and hip, and the legs dropped in and out of tracking. The AI review, which would have counted the reps, ran only when the app was next restarted.
+
+    ID	Requirement
+    OPS-1	Overhead press start position. The set starts from an upright torso (a named threshold on how far the hips sit to the side of the shoulders) with the bar at the shoulders, held still. Knees and ankles are not required, in the picture or straight. Checks that read the legs (OP-5) report not evaluated when the legs are hidden.
+    OPS-2	Limit of OPS-1. With the legs hidden the app's scale (from the lifter's standing height) can be off, so range of motion and bar speed on such a set are less reliable than the rep count. Open; not corrected here.
+
+    FB-2 (amended by the owner, 2026-11-23): whenever the phone finds no rep in a recording, the AI review is started at set end under the upload policy, whether or not anybody was tracked. The AI review is the fallback for anything the pose tracking cannot follow. A recording too small to hold a set is not sent.
+
    5.3 Pose pipeline
    ID	Requirement
    POSE-1	MediaPipe Pose Landmarker, LIVE_STREAM mode, GPU delegate (CPU fallback), one person (num_poses = 1; if multiple people are detected, track the largest/most central and show a "multiple people" indicator).

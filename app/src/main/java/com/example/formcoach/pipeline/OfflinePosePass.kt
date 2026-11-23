@@ -96,6 +96,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
+/** FB-2: a recording smaller than this cannot hold a set worth sending to the AI review. */
+private const val MIN_REVIEWABLE_VIDEO_BYTES = 32_768L
+
 data class SetProcessingRequest(
     val liftType: LiftType,
     val liftVariant: LiftVariant = defaultVariantFor(liftType),
@@ -582,7 +585,13 @@ class OfflinePosePass(
             gateDecision == UploadGateDecision.PROCEED_NOW &&
             // Count-only sets (owner decision 2026-11-16) also start the AI video review: it is the only
             // source of form feedback when the pose tracking could not follow the reps.
-            (segmentedReps.any { it.counted && !it.isFailedRep } || (localized.countOnlyReps?.repCount ?: 0) > 0)
+            (
+                segmentedReps.any { it.counted && !it.isFailedRep } ||
+                    (localized.countOnlyReps?.repCount ?: 0) > 0 ||
+                    // FB-2 (owner, 2026-11-23): when the phone finds no rep at all, the AI review watches the
+                    // video at set end; it is the fallback for anything the pose tracking could not follow.
+                    (request.rawVideoFile.exists() && request.rawVideoFile.length() > MIN_REVIEWABLE_VIDEO_BYTES)
+            )
 
         var usedGemini = false
         var timeToSummaryMs = 0L

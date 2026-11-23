@@ -1,5 +1,5 @@
 {
-    "datasetVersion": "v3",
+    "datasetVersion": "v4",
     "verdicts": {
         "1": "CORRECT_MEASURED",
         "2": "CORRECT_MEASURED",
@@ -45,7 +45,11 @@
         "48": "CORRECT_MEASURED",
         "49": "CORRECT_MEASURED",
         "50": "WRONG_COUNT",
-        "51": "CORRECT_COUNT_ONLY"
+        "51": "CORRECT_COUNT_ONLY",
+        "52": "CORRECT_MEASURED",
+        "53": "WRONG_COUNT",
+        "54": "CORRECT_MEASURED",
+        "55": "CORRECT_MEASURED"
     },
     "variantCorrect": {
         "15": true,
@@ -109,7 +113,11 @@
         "48": true,
         "49": true,
         "50": true,
-        "51": true
+        "51": true,
+        "52": true,
+        "53": true,
+        "54": true,
+        "55": true
     },
     "noFalseBoxLabel": {
         "1": true,

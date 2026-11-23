@@ -607,6 +607,11 @@ data class ThresholdConfig(
     val op8FrontBarTiltMaxCm: Double = 4.0,
     val opBaselineLaybackDeltaDeg: Double = 8.0,
     val opMinEccentricDurationSec: Double = 0.55,
+    /**
+     * OPS-1: overhead press start position. The torso counts as upright when the hips sit at most this share of
+     * the shoulder-to-hip height to the side of the shoulders (0.6 is about 31 degrees from vertical).
+     */
+    val opStartMaxTorsoLeanRatio: Double = 0.6,
 
     // Section 8 Cue Engine (CUE-1..8), Overlays (OVL-4), VBT (Appendix D), GEM-12..14 & Storage (NFR-5)
     val setupCueRepeatCooldownSec: Double = 3.0,
@@ -723,6 +728,7 @@ data class ThresholdConfig(
         "op8FrontBarTiltMaxCm" to op8FrontBarTiltMaxCm,
         "opBaselineLaybackDeltaDeg" to opBaselineLaybackDeltaDeg,
         "opMinEccentricDurationSec" to opMinEccentricDurationSec,
+        "opStartMaxTorsoLeanRatio" to opStartMaxTorsoLeanRatio,
         "setupCueRepeatCooldownSec" to setupCueRepeatCooldownSec,
         "setupPassHoldSec" to setupPassHoldSec,
         "minPoseFpsForCue" to minPoseFpsForCue,
@@ -1054,6 +1060,7 @@ data class ThresholdConfig(
                 op8FrontBarTiltMaxCm = map["op8FrontBarTiltMaxCm"] ?: d.op8FrontBarTiltMaxCm,
                 opBaselineLaybackDeltaDeg = map["opBaselineLaybackDeltaDeg"] ?: d.opBaselineLaybackDeltaDeg,
                 opMinEccentricDurationSec = map["opMinEccentricDurationSec"] ?: d.opMinEccentricDurationSec,
+                opStartMaxTorsoLeanRatio = map["opStartMaxTorsoLeanRatio"] ?: d.opStartMaxTorsoLeanRatio,
                 setupCueRepeatCooldownSec = map["setupCueRepeatCooldownSec"] ?: d.setupCueRepeatCooldownSec,
                 setupPassHoldSec = map["setupPassHoldSec"] ?: d.setupPassHoldSec,
                 minPoseFpsForCue = map["minPoseFpsForCue"] ?: d.minPoseFpsForCue,

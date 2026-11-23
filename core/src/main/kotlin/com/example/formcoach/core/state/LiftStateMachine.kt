@@ -1593,6 +1593,13 @@ class LiftStateMachine(
         val farSide = nearSide.opposite()
         val shoulder = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds) ?: return false
         val hip = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds) ?: return false
+        if (liftType == LiftType.OVERHEAD_PRESS) {
+            // OPS-1: shoulders, hips and hands in the picture are enough; knees and ankles are not needed.
+            val bar = Geometry.barProxy(frame, nearSide, thresholds) ?: return false
+            return listOf(shoulder.normalizedPoint, hip.normalizedPoint, bar.normalizedPoint).all { pt ->
+                pt.x in 0.005..0.995 && pt.y in 0.002..0.992
+            }
+        }
         val knee = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds) ?: return false
 
         val coreJointsInside = listOf(shoulder.normalizedPoint, hip.normalizedPoint, knee.normalizedPoint).all { pt ->
@@ -1623,6 +1630,17 @@ class LiftStateMachine(
         val farSide = nearSide.opposite()
         val shoulder = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds) ?: return false
         val hip = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds) ?: return false
+        if (liftType == LiftType.OVERHEAD_PRESS) {
+            // OPS-1: the press is counted from the shoulders, elbows, hands and hips. Standing is read from an
+            // upright torso with the bar at the shoulders; the legs are not consulted, so a rack, a bench or
+            // plates hiding them (or the tracker misplacing them) cannot keep the set from starting.
+            val bar = Geometry.barProxy(frame, nearSide, thresholds) ?: return false
+            val barNearClavicle = abs(bar.pointPx.y - shoulder.pointPx.y) <= 18.0 * scalePxPerCm
+            val torsoRisePx = hip.pointPx.y - shoulder.pointPx.y
+            val upright = torsoRisePx > 0.0 &&
+                abs(hip.pointPx.x - shoulder.pointPx.x) <= thresholds.opStartMaxTorsoLeanRatio * torsoRisePx
+            return upright && barNearClavicle
+        }
         val knee = Geometry.effectiveJoint2D(frame, SideLandmarkIndices.knee(nearSide), SideLandmarkIndices.knee(farSide), thresholds) ?: return false
 
         if (liftType == LiftType.BACK_SQUAT) {
@@ -1671,13 +1689,8 @@ class LiftStateMachine(
                 val barAboveShoulder = bar.pointPx.y < shoulder.pointPx.y - (8.0 * scalePxPerCm)
                 backAng <= 52.0 && elbowAng >= 145.0 && barAboveShoulder
             }
-            LiftType.OVERHEAD_PRESS -> {
-                // Standing, bar proxy at clavicle/shoulder height
-                val hipAng = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: return false
-                val kneeAng = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: return false
-                val barNearClavicle = abs(bar.pointPx.y - shoulder.pointPx.y) <= 18.0 * scalePxPerCm
-                hipAng >= 150.0 && kneeAng >= 150.0 && barNearClavicle && shoulder.pointPx.y < hip.pointPx.y
-            }
+            // Decided above (OPS-1), before the knee is required.
+            LiftType.OVERHEAD_PRESS -> false
         }
     }
 
