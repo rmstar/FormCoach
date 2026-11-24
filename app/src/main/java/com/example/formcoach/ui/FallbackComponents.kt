@@ -54,7 +54,7 @@ object SetAnalysisNotices {
     fun analysisSentence(set: SetEntity): String? {
         val source = runCatching { SetAnalysisSource.valueOf(set.analysisSource) }.getOrDefault(SetAnalysisSource.MEASURED)
         val reason = runCatching { SetAnalysisReason.valueOf(set.analysisReason) }.getOrDefault(SetAnalysisReason.NONE)
-        if (source == SetAnalysisSource.MEASURED) return null
+        if (source == SetAnalysisSource.MEASURED || source == SetAnalysisSource.PLATE_TRACKED) return null
         val why = when (reason) {
             SetAnalysisReason.NO_REPS_FOUND -> "The phone could not find your reps in this recording"
             SetAnalysisReason.LIFTER_LOST -> "The camera lost sight of you during the set"

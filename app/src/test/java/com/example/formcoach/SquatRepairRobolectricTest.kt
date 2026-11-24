@@ -695,8 +695,46 @@ class SquatRepairRobolectricTest {
             assertTrue(!c.moveToNext())
         }
         val migrations = com.example.formcoach.data.db.FormCoachDatabase.ALL_MIGRATIONS
-        assertEquals(9, migrations.last().endVersion)
+        assertEquals(10, migrations.last().endVersion)
         assertTrue(migrations.contains(com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_8_9))
+        assertTrue(migrations.contains(com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_9_10))
+        helper.close()
+    }
+
+    @Test
+    fun `PLT-1 Room MIGRATION_9_10 adds ai_plate_box_json and keeps existing sets`() {
+        val dbFile = File(tempDir, "migration_v9_to_v10.db")
+        val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbFile.absolutePath)
+            .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(9) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `sets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `lift` TEXT NOT NULL, " +
+                            "`analysis_source` TEXT NOT NULL DEFAULT 'MEASURED', `follow_score_json` TEXT, `created_at` INTEGER NOT NULL)"
+                    )
+                    db.execSQL("INSERT INTO `sets` VALUES (56, 'BACK_SQUAT', 'AI_ESTIMATE', NULL, 1795400000000)")
+                    db.execSQL("INSERT INTO `sets` VALUES (62, 'DEADLIFT', 'AI_ESTIMATE', NULL, 1795400900000)")
+                }
+
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+        val db = helper.writableDatabase
+        com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_9_10.migrate(db)
+        // Idempotent if called twice
+        com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_9_10.migrate(db)
+
+        db.query("SELECT id, lift, analysis_source, ai_plate_box_json FROM sets ORDER BY id").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(56, c.getInt(0))
+            assertEquals("AI_ESTIMATE", c.getString(2))
+            assertTrue(c.isNull(3))
+            assertTrue(c.moveToNext())
+            assertEquals(62, c.getInt(0))
+            assertTrue(c.isNull(3))
+            assertTrue(!c.moveToNext())
+        }
         helper.close()
     }
 

@@ -6,8 +6,11 @@ import kotlinx.serialization.Serializable
 /** FB-7: how a set's reps were arrived at. Stored with the set and shown on it. */
 @Serializable
 enum class SetAnalysisSource {
-    /** Reps, speeds and bar path measured on the phone. */
+    /** Reps, speeds and bar path measured on the phone from body landmarks. */
     MEASURED,
+
+    /** PLT-4: Reps, speeds and bar path measured on the phone by tracking the 45 cm barbell plate. */
+    PLATE_TRACKED,
 
     /** Rep count (and rep times, when given) from the AI review of the video; nothing was measured. */
     AI_ESTIMATE,
@@ -45,7 +48,7 @@ data class SetTrustVerdict(
     val source: SetAnalysisSource,
     val reason: SetAnalysisReason
 ) {
-    val measuredOnDevice: Boolean get() = source == SetAnalysisSource.MEASURED
+    val measuredOnDevice: Boolean get() = source == SetAnalysisSource.MEASURED || source == SetAnalysisSource.PLATE_TRACKED
 }
 
 /**
@@ -73,10 +76,13 @@ object SetTrustCheck {
         aiObservedRepCount: Int?,
         aiDetectedLift: LiftType?,
         /** OPS-5: the on-device pass counted the reps but could not judge the lifter's size in the picture. */
-        sizeUnknown: Boolean = false
+        sizeUnknown: Boolean = false,
+        /** PLT-4: true when plate tracking produced usable per-rep measurements for the set. */
+        plateTracked: Boolean = false
     ): SetTrustVerdict {
         val reason = when {
             aiReviewed && aiDetectedLift != null && aiDetectedLift != selectedLift -> SetAnalysisReason.DIFFERENT_LIFT
+            plateTracked && keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
             // Measured reps are shown: the set is measured, whatever the AI counted (its count is a note).
             keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
             sizeUnknown -> SetAnalysisReason.SIZE_UNKNOWN
@@ -87,7 +93,7 @@ object SetTrustCheck {
             else -> SetAnalysisReason.NONE
         }
         val source = when {
-            reason == SetAnalysisReason.NONE -> SetAnalysisSource.MEASURED
+            reason == SetAnalysisReason.NONE -> if (plateTracked && keptMeasuredRepCount > 0) SetAnalysisSource.PLATE_TRACKED else SetAnalysisSource.MEASURED
             // A different lift is settled by re-running the on-device analysis as that lift (FB-4), not here.
             reason == SetAnalysisReason.DIFFERENT_LIFT -> SetAnalysisSource.NOT_ANALYZED
             aiReviewed && aiObservedRepCount != null -> SetAnalysisSource.AI_ESTIMATE

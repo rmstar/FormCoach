@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SetEvalRatingEntity::class,
         IssueQuestionEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -187,10 +187,22 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /** v10 (PLT-1): caches Gemini's single-frame barbell plate anchor box JSON per set. */
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var present = false
+                db.query("PRAGMA table_info(`sets`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) if (c.getString(nameIdx) == "ai_plate_box_json") present = true
+                }
+                if (!present) db.execSQL("ALTER TABLE sets ADD COLUMN ai_plate_box_json TEXT")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration>
             get() = arrayOf(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-                MIGRATION_8_9
+                MIGRATION_8_9, MIGRATION_9_10
             )
 
         @Volatile

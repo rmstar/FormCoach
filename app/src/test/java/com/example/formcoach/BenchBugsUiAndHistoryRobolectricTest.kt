@@ -581,4 +581,73 @@ class BenchBugsUiAndHistoryRobolectricTest {
         composeRule.onNodeWithText("AI Retry Needed").assertIsDisplayed()
         composeRule.onNodeWithText("Rep Count Only").assertIsDisplayed()
     }
+
+    @Test
+    fun `PLT-4 PLATE_TRACKED set displays Reps and Speed tiles with no count-only card and no analysis notice`() {
+        val set = benchSet(id = 56L, status = "analyzed", countOnlyReps = 0).copy(
+            lift = LiftType.BACK_SQUAT.name,
+            variant = LiftVariant.HIGH_BAR.name,
+            analysisSource = "PLATE_TRACKED",
+            analysisReason = "NONE"
+        )
+        val reps = listOf(
+            com.example.formcoach.data.db.RepEntity(
+                id = 1L,
+                setId = 56L,
+                repIndex = 1,
+                counted = true,
+                phaseTimestampsJson = """{"repStartMs":14600,"concentricStartMs":16400,"midPointMs":16400,"lockoutMs":18400,"eccentricStartMs":14600,"bottomMs":16400,"repEndMs":18800}""",
+                durationsJson = """{"eccentricSec":1.8,"concentricSec":2.0,"bottomDwellSec":0.1,"pauseAfterSec":2.2}""",
+                romCm = 62.5,
+                barPathJson = """[{"timeClipSec":14.6,"xCm":0.0,"yCm":0.0},{"timeClipSec":16.4,"xCm":4.2,"yCm":-62.5},{"timeClipSec":18.4,"xCm":0.5,"yCm":0.0}]""",
+                maxBarDeviationCm = 4.2,
+                peakVelocityMpS = 0.68,
+                meanVelocityMpS = 0.46,
+                anglesAtKeyInstantsJson = "{}",
+                hipShoulderRiseRatio = null,
+                faultsSummaryJson = "[]",
+                notEvaluatedJson = "[]",
+                isReference = true
+            ),
+            com.example.formcoach.data.db.RepEntity(
+                id = 2L,
+                setId = 56L,
+                repIndex = 2,
+                counted = true,
+                phaseTimestampsJson = """{"repStartMs":21000,"concentricStartMs":22600,"midPointMs":22600,"lockoutMs":24400,"eccentricStartMs":21000,"bottomMs":22600,"repEndMs":24800}""",
+                durationsJson = """{"eccentricSec":1.6,"concentricSec":1.8,"bottomDwellSec":0.1,"pauseAfterSec":0.0}""",
+                romCm = 63.1,
+                barPathJson = """[{"timeClipSec":21.0,"xCm":0.0,"yCm":0.0},{"timeClipSec":22.6,"xCm":3.8,"yCm":-63.1},{"timeClipSec":24.4,"xCm":0.2,"yCm":0.0}]""",
+                maxBarDeviationCm = 3.8,
+                peakVelocityMpS = 0.62,
+                meanVelocityMpS = 0.40,
+                anglesAtKeyInstantsJson = "{}",
+                hipShoulderRiseRatio = null,
+                faultsSummaryJson = "[]",
+                notEvaluatedJson = "[]",
+                isReference = false
+            )
+        )
+        assertEquals(null, SetAnalysisNotices.analysisSentence(set))
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    reps = reps,
+                    report = reportEntity(setId = 56L, mode = "deep", cameraFeedback = null)
+                ),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("tile_review_reps", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("tile_review_avg_speed", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("review_count_only_card").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("card_set_analysis_notice").fetchSemanticsNodes().isEmpty())
+    }
 }

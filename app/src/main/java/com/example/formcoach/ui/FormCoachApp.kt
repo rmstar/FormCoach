@@ -3099,7 +3099,9 @@ fun PostSetReviewScreen(
         SetAnalysisNotices.decodeRepTimes(reviewState.setEntity?.aiRepTimesJson)
     }
     val notMeasuredOnPhone = countedReps.isEmpty() &&
-        reviewState.setEntity?.let { it.analysisSource != "MEASURED" } == true
+        reviewState.setEntity?.let {
+            it.analysisSource != "MEASURED" && it.analysisSource != "PLATE_TRACKED"
+        } == true
     val showAiRepList = notMeasuredOnPhone && aiRepTimes.isNotEmpty() &&
         reviewState.setEntity?.analysisSource == "AI_ESTIMATE"
     val friendlyStatusLabel = remember(
@@ -5984,6 +5986,7 @@ fun SettingsScreen(
     var debriefModelInput by remember(appSettings.debriefModelId) { mutableStateOf(appSettings.debriefModelId) }
     var flashModelInput by remember(appSettings.flashModelId) { mutableStateOf(appSettings.flashModelId) }
     var askAiModelInput by remember(appSettings.askAiModelId) { mutableStateOf(appSettings.askAiModelId) }
+    var plateLocatorModelInput by remember(appSettings.plateLocatorModelId) { mutableStateOf(appSettings.plateLocatorModelId) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -6338,6 +6341,18 @@ fun SettingsScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("input_ask_ai_model_id")
+                    )
+                    OutlinedTextField(
+                        value = plateLocatorModelInput,
+                        onValueChange = {
+                            plateLocatorModelInput = it
+                            onUpdateSettings { s -> s.copy(plateLocatorModelId = it) }
+                        },
+                        label = { Text("Barbell Plate Locator Model ID") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth().testTag("input_plate_locator_model_id")
                     )
                     Text("Ask AI: longest answer (sentences)", color = Color(0xFFCBD5E1), fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

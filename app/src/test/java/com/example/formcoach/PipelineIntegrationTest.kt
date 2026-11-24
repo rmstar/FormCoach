@@ -1125,5 +1125,161 @@ class PipelineIntegrationTest {
         assertEquals("Counted 5 overhead press reps. Bar speed and form checks weren't possible for this set.", report.summary)
     }
 
+    @Test
+    fun `PLT-1 PLT-4 PLT-5 Gemini rep times plus real BarbellPlateTracker populates Reps, Speed and Bar Path when MediaPipe finds 0 reps, and falls back for non-standard plates`() = runBlocking {
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "plt4_settings.preferences_pb") }
+        )
+        val settingsRepo = SettingsRepository(dataStore = dataStore, apiKeyStore = InMemoryApiKeyStore("AIzaSy_PLT4_TEST_KEY"))
+        val fakeNet = FakeNetworkStatusProvider().apply { update(hasInternet = true, isUnmeteredWifi = true) }
+
+        // Build synthetic 2-rep squat RgbFrames (200x320, yellow 45 cm plate, 54 px diameter => 1.2 px/cm, 54 cm ROM)
+        val w = 200
+        val h = 320
+        val radius = 27.0
+        val scale = (2.0 * radius) / 45.0
+        val topY = 95.0
+        val botY = topY + 54.0 * scale
+        val rgbFrames = mutableListOf<com.example.formcoach.core.pose.RgbFrame>()
+        val repTimeDtos = mutableListOf<com.example.formcoach.core.gemini.IssueTimestampRangeDto>()
+        var tMs = 0L
+        fun drawFrame(ts: Long, cx: Double, cy: Double): com.example.formcoach.core.pose.RgbFrame {
+            val buf = ByteArray(w * h * 3)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val p = (y * w + x) * 3
+                    val d = kotlin.math.hypot(x - cx, y - cy)
+                    if (d <= radius) {
+                        val isHub = d < radius * 0.22
+                        buf[p] = (if (isHub) 150 else 235).toByte()
+                        buf[p + 1] = (if (isHub) 155 else 200).toByte()
+                        buf[p + 2] = (if (isHub) 160 else 30).toByte()
+                    } else {
+                        buf[p] = 105.toByte()
+                        buf[p + 1] = 108.toByte()
+                        buf[p + 2] = 114.toByte()
+                    }
+                }
+            }
+            return com.example.formcoach.core.pose.RgbFrame(ts, w, h, buf)
+        }
+        repeat(10) { rgbFrames += drawFrame(tMs, 110.0, topY); tMs += 33L }
+        repeat(2) {
+            val rs = tMs
+            for (k in 0..36) {
+                val frac = k / 36.0
+                rgbFrames += drawFrame(tMs, 110.0 + 3.0 * scale * kotlin.math.sin(Math.PI * frac), topY + (botY - topY) * frac)
+                tMs += 33L
+            }
+            for (k in 1..30) {
+                val frac = k / 30.0
+                rgbFrames += drawFrame(tMs, 110.0 + 3.0 * scale * kotlin.math.sin(Math.PI * (1.0 - frac)), botY - (botY - topY) * frac)
+                tMs += 33L
+            }
+            repTimeDtos += com.example.formcoach.core.gemini.IssueTimestampRangeDto(rs / 1000.0, (tMs - 33L) / 1000.0)
+            repeat(10) { rgbFrames += drawFrame(tMs, 110.0, topY); tMs += 33L }
+        }
+
+        // Runner that feeds our synthetic frames through the REAL BarbellPlateTracker (never mocked)
+        val realTrackerRunner = object : com.example.formcoach.pipeline.PlateTrackRunner {
+            override fun extractAnchorJpegBytes(videoFile: File, anchorTimestampRawMs: Long, clipOriginRawMs: Long): ByteArray = ByteArray(64) { 0x42 }
+            override fun trackPlate(
+                videoFile: File,
+                anchorBox: com.example.formcoach.core.gemini.PlateAnchorBox,
+                repWindowsRawMs: List<com.example.formcoach.core.gemini.AiRepTime>,
+                liftType: LiftType,
+                clipOriginRawMs: Long,
+                timeMapping: com.example.formcoach.core.time.RecordingTimeMapping,
+                thresholds: ThresholdConfig
+            ): com.example.formcoach.core.pose.PlateTrackedSetResult {
+                val (samples, plateH) = com.example.formcoach.core.pose.BarbellPlateTracker.trackBatch(rgbFrames, anchorBox, thresholds)
+                return com.example.formcoach.core.pose.BarbellPlateTracker.extractReps(
+                    samples = samples,
+                    repWindowsRawMs = repWindowsRawMs,
+                    liftType = liftType,
+                    plateHeightPx = plateH,
+                    isStandard45cm = anchorBox.isStandard45cm,
+                    timeMapping = timeMapping,
+                    thresholds = thresholds
+                )
+            }
+        }
+
+        val fakeGemini = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 2
+            simulatedRepTimes = repTimeDtos
+            simulatedPlateAnchor = com.example.formcoach.core.gemini.PlateAnchorBox(
+                timestampMs = 0L,
+                left = (110.0 - radius) / w,
+                top = (botY - radius) / h,
+                right = (110.0 + radius) / w,
+                bottom = (botY + radius) / h,
+                isStandard45cm = true,
+                label = "yellow 45 cm plate"
+            )
+        }
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = fakeGemini,
+            settingsRepository = settingsRepo,
+            networkStatusProvider = fakeNet,
+            clock = FakeClock(1_760_000_000_000L),
+            plateTrackRunner = realTrackerRunner
+        )
+        // MediaPipe sees 0 reps (lifter occluded behind rack)
+        val standing = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 1))
+            .first { it.numPosesDetected >= 1 }
+        val zeroPoseFrames = List(rgbFrames.size) { i -> standing.copy(frameIndex = i, timestampMs = i * 33L) }
+        val video = File(tempDir, "plt4_squat.mp4")
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
+        if (video.length() <= 40_000L) video.appendBytes(ByteArray(48_000))
+
+        val bundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 205.0,
+                rawVideoFile = video,
+                preRecordedFrames = zeroPoseFrames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        assertEquals(1, fakeGemini.plateLocatorCallCount)
+        assertEquals(ModelAndAppSettings.DEFAULT_PLATE_LOCATOR_MODEL_ID, fakeGemini.recordedPlateLocatorRequests.first().modelId)
+        val savedSet = database.dao().getSetById(bundle.setId)!!
+        assertEquals("PLATE_TRACKED", savedSet.analysisSource)
+        assertEquals("NONE", savedSet.analysisReason)
+        assertEquals(0, savedSet.countOnlyReps)
+        assertTrue(!savedSet.aiPlateBoxJson.isNullOrBlank())
+        val savedReps = database.dao().getRepsForSet(bundle.setId)
+        assertEquals(2, savedReps.size)
+        for (rep in savedReps) {
+            assertTrue(rep.counted)
+            assertTrue("expected ~54 cm ROM, got ${rep.romCm}", rep.romCm in 48.0..60.0)
+            assertTrue("expected ~0.55 m/s speed, got ${rep.meanVelocityMpS}", rep.meanVelocityMpS in 0.45..0.65)
+            assertTrue("expected populated barPathJson", rep.barPathJson.length > 40)
+        }
+
+        // PLT-5: Non-standard plate (isStandard45cm = false) falls back cleanly to AI_ESTIMATE
+        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(isStandard45cm = false)
+        val fallbackBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 95.0,
+                rawVideoFile = video,
+                preRecordedFrames = zeroPoseFrames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        val fallbackSet = database.dao().getSetById(fallbackBundle.setId)!!
+        assertEquals("AI_ESTIMATE", fallbackSet.analysisSource)
+        assertEquals(2, fallbackSet.countOnlyReps)
+        assertTrue(database.dao().getRepsForSet(fallbackBundle.setId).isEmpty())
+    }
+
     private fun pinnedVideo(file: File): File = file
 }

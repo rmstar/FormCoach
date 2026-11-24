@@ -177,7 +177,9 @@ data class ModelAndAppSettings(
     /** ASK-3/ASK-7: how many earlier questions and answers on the same card are sent along with a new question. */
     val askAiMaxPriorTurns: Int = DEFAULT_ASK_AI_MAX_PRIOR_TURNS,
     /** TRK-4: after the first rep of a set, say so when the camera lost the lifter during it. */
-    val firstRepTrackingCheckEnabled: Boolean = true
+    val firstRepTrackingCheckEnabled: Boolean = true,
+    /** PLT-1/PLT-8: model used for the single-frame barbell plate bounding-box lookup. */
+    val plateLocatorModelId: String = DEFAULT_PLATE_LOCATOR_MODEL_ID
 ) {
     fun effectiveSamplingFps(clipDurationSec: Double): Int {
         return if (clipDurationSec <= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {
@@ -193,6 +195,8 @@ data class ModelAndAppSettings(
         const val DEFAULT_FLASH_MODEL_ID = "gemini-3.8-flash"
         /** ASK-7. Listed by the API for this project's key on 2026-11-16 (generateContent supported). */
         const val DEFAULT_ASK_AI_MODEL_ID = "gemini-4-hydrogen"
+        /** PLT-1/PLT-8: fast model for single-frame plate grounding (~4 s, ~1,500 tokens). */
+        const val DEFAULT_PLATE_LOCATOR_MODEL_ID = "gemini-4-hydrogen"
         const val DEFAULT_ASK_AI_MAX_SENTENCES = 4
         const val DEFAULT_ASK_AI_MAX_PRIOR_TURNS = 6
         /** REC-6 (owner decision 2026-11-21): keep the untrimmed recording for a day by default. */
@@ -282,6 +286,16 @@ data class ReviewOverlayThresholds(
     val frgLyingMaxTorsoRiseFraction: Double = 0.5,
     /** FRG-7: the last set of the same lift is carried to the camera screen only when it is at most this old (minutes). */
     val frgLastSetMaxAgeMin: Double = 180.0,
+    /** PLT-4/PLT-8: 1.0 enables Gemini + barbell plate tracking as the primary post-set measurement. */
+    val pltEnabled: Double = 1.0,
+    /** PLT-3/PLT-8: IWF-standard bumper / 45 lb plate diameter in cm used for direct barbell scale. */
+    val pltStandardPlateDiameterCm: Double = 45.0,
+    /** PLT-2/PLT-8: minimum combined Lab-ellipse + NCC score for a video frame to count as locked on the plate. */
+    val pltMinTrackConfidence: Double = 0.45,
+    /** PLT-4/PLT-5/PLT-8: minimum share of rep frames locked on the plate to accept plate-tracked measurements. */
+    val pltMinLockedRepFraction: Double = 0.70,
+    /** PLT-2/PLT-8: downscaled frame width (px) used for on-device plate tracking. */
+    val pltTrackTargetWidthPx: Double = 270.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0
 )
@@ -810,6 +824,11 @@ data class ThresholdConfig(
         "frgBenchMinLifterHeightFraction" to frgBenchMinLifterHeightFraction,
         "frgLyingMaxTorsoRiseFraction" to frgLyingMaxTorsoRiseFraction,
         "frgLastSetMaxAgeMin" to frgLastSetMaxAgeMin,
+        "pltEnabled" to pltEnabled,
+        "pltStandardPlateDiameterCm" to pltStandardPlateDiameterCm,
+        "pltMinTrackConfidence" to pltMinTrackConfidence,
+        "pltMinLockedRepFraction" to pltMinLockedRepFraction,
+        "pltTrackTargetWidthPx" to pltTrackTargetWidthPx,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
@@ -900,6 +919,11 @@ data class ThresholdConfig(
     val frgBenchMinLifterHeightFraction: Double get() = reviewOverlay.frgBenchMinLifterHeightFraction
     val frgLyingMaxTorsoRiseFraction: Double get() = reviewOverlay.frgLyingMaxTorsoRiseFraction
     val frgLastSetMaxAgeMin: Double get() = reviewOverlay.frgLastSetMaxAgeMin
+    val pltEnabled: Double get() = reviewOverlay.pltEnabled
+    val pltStandardPlateDiameterCm: Double get() = reviewOverlay.pltStandardPlateDiameterCm
+    val pltMinTrackConfidence: Double get() = reviewOverlay.pltMinTrackConfidence
+    val pltMinLockedRepFraction: Double get() = reviewOverlay.pltMinLockedRepFraction
+    val pltTrackTargetWidthPx: Double get() = reviewOverlay.pltTrackTargetWidthPx
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
@@ -1132,6 +1156,11 @@ data class ThresholdConfig(
                     frgLyingMaxTorsoRiseFraction = map["frgLyingMaxTorsoRiseFraction"]
                         ?: d.reviewOverlay.frgLyingMaxTorsoRiseFraction,
                     frgLastSetMaxAgeMin = map["frgLastSetMaxAgeMin"] ?: d.reviewOverlay.frgLastSetMaxAgeMin,
+                    pltEnabled = map["pltEnabled"] ?: d.reviewOverlay.pltEnabled,
+                    pltStandardPlateDiameterCm = map["pltStandardPlateDiameterCm"] ?: d.reviewOverlay.pltStandardPlateDiameterCm,
+                    pltMinTrackConfidence = map["pltMinTrackConfidence"] ?: d.reviewOverlay.pltMinTrackConfidence,
+                    pltMinLockedRepFraction = map["pltMinLockedRepFraction"] ?: d.reviewOverlay.pltMinLockedRepFraction,
+                    pltTrackTargetWidthPx = map["pltTrackTargetWidthPx"] ?: d.reviewOverlay.pltTrackTargetWidthPx,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(

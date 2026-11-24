@@ -16,6 +16,10 @@ import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.KinematicSetPayload
 import com.example.formcoach.core.gemini.OverallQuality
+import com.example.formcoach.core.gemini.PlateAnchorBox
+import com.example.formcoach.core.gemini.PlateAnchorContract
+import com.example.formcoach.core.gemini.PlateLocatorRequest
+import com.example.formcoach.core.gemini.PlateLocatorResponse
 import com.example.formcoach.core.gemini.PostRepEnrichmentContract
 import com.example.formcoach.core.gemini.PostRepEnrichmentDto
 import com.example.formcoach.core.gemini.PreviousDebriefContext
@@ -188,6 +192,9 @@ interface GeminiClient {
 
     /** ASK-3/ASK-4: answers one follow-up question about a feedback card. */
     suspend fun askFollowUp(request: FollowUpRequest): FollowUpResponse
+
+    /** PLT-1: locates the barbell's closest 45 cm weight plate on a single JPEG frame. */
+    suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse
 }
 
 object RulesOnlyReportBuilder {
@@ -1203,6 +1210,71 @@ class RealGeminiClient(
         }
     }
 
+    override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse = withContext(Dispatchers.IO) {
+        val startMs = clock.nowMs()
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isBlank()) {
+            return@withContext PlateLocatorResponse(
+                anchor = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = 0L,
+                failureReason = "no_api_key"
+            )
+        }
+        val jpegBase64 = Base64.getEncoder().encodeToString(request.jpegBytes)
+        val payload = PlateAnchorContract.buildRequestPayload(request.liftType, jpegBase64)
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        var lastReason = "unknown_error"
+        for (attempt in 1..2) {
+            try {
+                // SEC-1: API key in header, never in URL
+                val httpRequest = Request.Builder()
+                    .url("$baseUrl/models/${request.modelId}:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .post(payload.toString().toRequestBody(mediaType))
+                    .build()
+                val result: PlateLocatorResponse? = httpClient.newCall(httpRequest).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        lastReason = "http_${response.code}"
+                        if (attempt == 1 && (response.code == 429 || response.code >= 500)) null
+                        else PlateLocatorResponse(
+                            anchor = null,
+                            usedGemini = true,
+                            modelUsed = request.modelId,
+                            latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                            failureReason = lastReason
+                        )
+                    } else {
+                        val (anchor, usage) = PlateAnchorContract.parseEnvelopeReply(body, request.anchorTimestampRawMs)
+                        PlateLocatorResponse(
+                            anchor = anchor,
+                            usedGemini = true,
+                            modelUsed = request.modelId,
+                            latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                            usageMetadata = usage,
+                            failureReason = if (anchor == null) "no_valid_plate_box" else null
+                        )
+                    }
+                }
+                if (result != null) return@withContext result
+                delay(400L)
+            } catch (e: Exception) {
+                lastReason = "${e::class.java.simpleName}: ${e.message}"
+                if (attempt == 2) break
+                delay(400L)
+            }
+        }
+        PlateLocatorResponse(
+            anchor = null,
+            usedGemini = false,
+            modelUsed = request.modelId,
+            latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+            failureReason = lastReason
+        )
+    }
+
     private fun extractCandidateTextAndUsage(rawEnvelopeJson: String): Pair<String, UsageMetadata> {
         return try {
             val root = json.parseToJsonElement(rawEnvelopeJson).jsonObject
@@ -1315,6 +1387,9 @@ class RecordingGeminiClient(
         delegate.checkApiKeyValidity(apiKey, modelId)
 
     override suspend fun askFollowUp(request: FollowUpRequest): FollowUpResponse = delegate.askFollowUp(request)
+
+    override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse =
+        delegate.locateBarbellPlate(request)
 }
 
 enum class FakeGeminiBehavior {
@@ -1366,6 +1441,26 @@ class FakeGeminiClient(
     var followUpCallCount: Int = 0
         private set
     var simulatedFollowUpLatencyMs: Long = 900L
+
+    // PLT-1: single-frame barbell plate locator.
+    val recordedPlateLocatorRequests = mutableListOf<PlateLocatorRequest>()
+    var simulatedPlateAnchor: PlateAnchorBox? = null
+    var plateLocatorCallCount: Int = 0
+        private set
+
+    override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse {
+        plateLocatorCallCount += 1
+        recordedPlateLocatorRequests += request
+        val anchor = simulatedPlateAnchor?.copy(timestampMs = request.anchorTimestampRawMs)
+        return PlateLocatorResponse(
+            anchor = anchor,
+            usedGemini = true,
+            modelUsed = request.modelId,
+            latencyMs = 180L,
+            usageMetadata = UsageMetadata(promptTokenCount = 1480, candidatesTokenCount = 72, thoughtsTokenCount = 210),
+            failureReason = if (anchor == null) "no_simulated_plate" else null
+        )
+    }
 
     fun defaultFollowUpReply(request: FollowUpRequest): FollowUpTransportResult.Text = FollowUpTransportResult.Text(
         text = "This is a practice answer about \"${request.context.card.title}\". Keep working on the cue you were given.",
