@@ -9,6 +9,7 @@ import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.PoseGlitchFilter
 import com.example.formcoach.core.pose.PoseFrameSmoother
 import com.example.formcoach.core.pose.SideLandmarkIndices
+import com.example.formcoach.core.pose.StandingSize
 import kotlinx.serialization.Serializable
 import kotlin.math.max
 import kotlin.math.min
@@ -115,7 +116,14 @@ object SetLocalizer {
 
         smoothedFrames.forEach { stateMachine.processFrame(it) }
         stateMachine.finalizeAtStreamEnd()
-        val snap = stateMachine.snapshot()
+        val snap = stateMachine.snapshot().let { s ->
+            // OPS-3: overhead press speeds are re-measured from the hands' travel in the unsmoothed frames.
+            if (liftType == LiftType.OVERHEAD_PRESS) {
+                s.copy(completedReps = OverheadPressSpeed.remeasure(s.completedReps, sanitizedRawFrames, scalePxPerCm, thresholds))
+            } else {
+                s
+            }
+        }
 
         val countOnlyReps = if (snap.completedReps.none { it.counted && !it.isFailedRep }) {
             // Unsmoothed frames: smoothing lags the quick turnaround at the top of touch-and-go reps.
@@ -210,9 +218,19 @@ object SetLocalizer {
         nearSide: BodySide,
         thresholds: ThresholdConfig
     ): CountOnlyRepEstimate? {
-        if (liftType != LiftType.BACK_SQUAT && liftType != LiftType.BENCH_PRESS) return null
         val counted = snap.completedReps.filter { it.counted && !it.isFailedRep }
         if (counted.isEmpty()) return null
+        if (liftType == LiftType.OVERHEAD_PRESS) {
+            // OPS-5: the reps were followed but the lifter's size in the picture cannot be judged: keep the
+            // count, show no distance or speed.
+            if (StandingSize.canBeJudged(sanitizedRawFrames, thresholds)) return null
+            return CountOnlyRepEstimate(
+                repCount = counted.size,
+                reps = counted.map { CountOnlyRep(startMs = it.phaseTimestamps.repStartMs, endMs = it.phaseTimestamps.repEndMs) },
+                sizeNotJudged = true
+            )
+        }
+        if (liftType != LiftType.BACK_SQUAT && liftType != LiftType.BENCH_PRESS) return null
         val setStartMs = counted.first().phaseTimestamps.repStartMs
         val setEndMs = counted.last().phaseTimestamps.repEndMs
         val inSet = smoothedFrames.filter { it.timestampMs in setStartMs..setEndMs }

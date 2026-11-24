@@ -32,6 +32,9 @@ import kotlinx.serialization.json.Json
 object SetAnalysisNotices {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** OPS-5 */
+    const val SIZE_UNKNOWN_WHY = "The camera could not judge your size in the picture, so speeds and distances would be wrong"
+
     fun decodeRepTimes(raw: String?): List<AiRepTime> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString(ListSerializer(AiRepTime.serializer()), raw) }.getOrDefault(emptyList())
@@ -55,6 +58,7 @@ object SetAnalysisNotices {
         val why = when (reason) {
             SetAnalysisReason.NO_REPS_FOUND -> "The phone could not find your reps in this recording"
             SetAnalysisReason.LIFTER_LOST -> "The camera lost sight of you during the set"
+            SetAnalysisReason.SIZE_UNKNOWN -> SIZE_UNKNOWN_WHY
             SetAnalysisReason.AI_COUNT_DIFFERS -> "The AI review counted a different number of reps than the phone measured"
             SetAnalysisReason.DIFFERENT_LIFT -> "The AI review saw a different lift in this video"
             SetAnalysisReason.NONE -> "The phone could not measure this set"

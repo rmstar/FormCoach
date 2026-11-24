@@ -27,6 +27,9 @@ enum class SetAnalysisReason {
     /** The lifter, or a body part the lift is counted from, was out of view for too much of the set. */
     LIFTER_LOST,
 
+    /** OPS-5: the reps were followed, but the lifter's size in the picture could not be judged. */
+    SIZE_UNKNOWN,
+
     /** The AI review counted a different number of reps and could not say which on-device reps were wrong. */
     AI_COUNT_DIFFERS,
 
@@ -68,12 +71,15 @@ object SetTrustCheck {
         lifterSeen: Boolean,
         aiReviewed: Boolean,
         aiObservedRepCount: Int?,
-        aiDetectedLift: LiftType?
+        aiDetectedLift: LiftType?,
+        /** OPS-5: the on-device pass counted the reps but could not judge the lifter's size in the picture. */
+        sizeUnknown: Boolean = false
     ): SetTrustVerdict {
         val reason = when {
             aiReviewed && aiDetectedLift != null && aiDetectedLift != selectedLift -> SetAnalysisReason.DIFFERENT_LIFT
             // Measured reps are shown: the set is measured, whatever the AI counted (its count is a note).
             keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
+            sizeUnknown -> SetAnalysisReason.SIZE_UNKNOWN
             lifterLost -> SetAnalysisReason.LIFTER_LOST
             measuredRepCount == 0 && lifterSeen -> SetAnalysisReason.NO_REPS_FOUND
             // The phone measured reps but the AI's count replaced them (it saw reps the phone missed).

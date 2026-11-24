@@ -404,6 +404,28 @@ class BenchBugsUiAndHistoryRobolectricTest {
     }
 
     @Test
+    fun `OPS-5 a press set whose size could not be judged shows the count and says why nothing was measured`() {
+        val set = benchSet(id = 54L, status = "rules_only", countOnlyReps = 8).copy(
+            lift = LiftType.OVERHEAD_PRESS.name,
+            variant = LiftVariant.STRICT_PRESS.name,
+            analysisSource = "NOT_ANALYZED",
+            analysisReason = "SIZE_UNKNOWN"
+        )
+        showReview(set, cameraFeedback = null, mode = "rules_only")
+        composeRule.onNodeWithTag("review_count_only_reps", useUnmergedTree = true).assertTextContains("8")
+        composeRule.onNodeWithTag("review_count_only_card").performClick()
+        composeRule.onNodeWithTag("review_count_only_reason", useUnmergedTree = true)
+            .assertTextContains("could not judge your size in the picture", substring = true)
+        // No speed is shown for the set.
+        assertTrue(composeRule.onAllNodesWithTag("tile_review_avg_speed").fetchSemanticsNodes().isEmpty())
+        // The rules-only summary of a non-bench count does not blame a hidden arm.
+        val press = com.example.formcoach.gemini.RulesOnlyReportBuilder.buildCountOnlyReport(LiftType.OVERHEAD_PRESS, 8)
+        assertEquals("Counted 8 overhead press reps. Bar speed and form checks weren't possible for this set.", press.summary)
+        val bench = com.example.formcoach.gemini.RulesOnlyReportBuilder.buildCountOnlyReport(LiftType.BENCH_PRESS, 8)
+        assertTrue(bench.summary.contains("lost sight of your arm"))
+    }
+
+    @Test
     fun `FRG-7 camera screen carries the last set of the same lift only when it was followed poorly and is recent`() {
         val now = 1_795_000_000_000L + 10 * 60_000L
         val t = ThresholdConfig.DEFAULTS

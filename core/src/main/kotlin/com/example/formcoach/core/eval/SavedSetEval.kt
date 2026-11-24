@@ -36,7 +36,13 @@ data class SavedSetGroundTruth(
     /** Reps the lifter attempted and did not complete (SEG-7); null when not known. */
     val failedReps: Int? = null,
     val confirmedByLifter: Boolean = false,
-    val note: String = ""
+    val note: String = "",
+    /**
+     * OPS-4: mean bar speed on the way up of each rep in m/s, measured from the set's video independently of
+     * the pose tracking (the plate, with its known diameter as the scale). A null entry is a rep without a
+     * usable reference. Compared rep by rep with the first reps the phone measured.
+     */
+    val videoMeanSpeedsMpS: List<Double?>? = null
 )
 
 @Serializable
@@ -87,7 +93,11 @@ data class SavedSetEvalRow(
      * SQV-3: squats only. True when the phone, from the landmarks alone, labels a set a box squat that the
      * lifter says was not one; null when the lifter's variation is not known.
      */
-    val falseBoxLabel: Boolean? = null
+    val falseBoxLabel: Boolean? = null,
+    /** OPS-4: mean and largest difference (m/s) between the phone's rep speeds and the video reference. */
+    val speedMeanAbsErrorMpS: Double? = null,
+    val speedMaxAbsErrorMpS: Double? = null,
+    val measuredMeanSpeedsMpS: List<Double> = emptyList()
 )
 
 @Serializable
@@ -197,6 +207,10 @@ object SavedSetEval {
         } else {
             null
         }
+        val measuredSpeeds = snap.completedReps.filter { it.counted && !it.isFailedRep }.map { it.meanConcentricVelocityMpS }
+        val speedErrors = truth.videoMeanSpeedsMpS?.let { reference ->
+            reference.zip(measuredSpeeds).mapNotNull { (ref, measured) -> ref?.let { kotlin.math.abs(measured - it) } }
+        }?.takeIf { it.isNotEmpty() }
         val expected = truth.performedReps
         val verdict = when {
             expected == null -> SavedSetVerdict.NOT_SCORED
@@ -223,7 +237,10 @@ object SavedSetEval {
             leastSeenPart = follow?.leastSeenPart,
             lifterHeightFraction = follow?.lifterHeightFraction,
             followBand = follow?.let { FollowScoreCalculator.band(it, thresholds).name },
-            falseBoxLabel = falseBoxLabel
+            falseBoxLabel = falseBoxLabel,
+            speedMeanAbsErrorMpS = speedErrors?.average(),
+            speedMaxAbsErrorMpS = speedErrors?.maxOrNull(),
+            measuredMeanSpeedsMpS = measuredSpeeds
         )
     }
 
@@ -316,6 +333,15 @@ object SavedSetEval {
                     boxScored.count { it.falseBoxLabel == true }, boxScored.size,
                     boxScored.filter { it.falseBoxLabel == true }.joinToString(", ", prefix = " [", postfix = "]") { "set ${it.setId}" }
                         .takeIf { boxScored.any { r -> r.falseBoxLabel == true } } ?: ""
+                )
+            )
+        }
+        for (r in rows.filter { it.speedMeanAbsErrorMpS != null }) {
+            sb.append(
+                String.format(
+                    Locale.US, "bar speed vs video, set %d: average difference %.2f m/s, largest %.2f m/s; phone: %s%n",
+                    r.setId, r.speedMeanAbsErrorMpS, r.speedMaxAbsErrorMpS,
+                    r.measuredMeanSpeedsMpS.joinToString(" ") { String.format(Locale.US, "%.2f", it) }
                 )
             )
         }

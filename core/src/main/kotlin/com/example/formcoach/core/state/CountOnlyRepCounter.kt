@@ -31,7 +31,12 @@ data class CountOnlyRepEstimate(
      * the first and last rep in which the lifter was not tracked. Reps done while nothing was tracked are not in
      * [repCount], so the real number can be higher.
      */
-    val lostTrackingFraction: Double? = null
+    val lostTrackingFraction: Double? = null,
+    /**
+     * OPS-5: the reps were followed, but the lifter's size in the picture could not be judged, so no distance
+     * or speed can be trusted; the count itself stands.
+     */
+    val sizeNotJudged: Boolean = false
 )
 
 /**

@@ -1074,5 +1074,56 @@ class PipelineIntegrationTest {
         assertFalse(stubBundle.usedGemini)
     }
 
+    @Test
+    fun `OPS-5 a press set whose size cannot be judged is stored as a count with the size as the reason`() = runBlocking {
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "ops5_settings.preferences_pb") }
+        )
+        val settingsRepo = SettingsRepository(dataStore = dataStore, apiKeyStore = InMemoryApiKeyStore("AIzaSy_OPS5_TEST_KEY"))
+        val fakeNet = FakeNetworkStatusProvider()
+        fakeNet.update(hasInternet = false, isUnmeteredWifi = false)
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = FakeGeminiClient(),
+            settingsRepository = settingsRepo,
+            networkStatusProvider = fakeNet,
+            clock = FakeClock(1_760_000_000_000L)
+        )
+        val armIdx = setOf(11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)
+        // The tracker draws the body too small in stretches covering about half of the recording.
+        val frames = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 5))
+            .mapIndexed { n, f ->
+                if ((n / 30) % 2 != 0) return@mapIndexed f
+                val cx = (f.imageLandmarks[11].x + f.imageLandmarks[12].x) / 2.0
+                val cy = (f.imageLandmarks[11].y + f.imageLandmarks[12].y) / 2.0
+                f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                    if (i in armIdx) lm else lm.copy(x = cx + (lm.x - cx) * 0.7, y = cy + (lm.y - cy) * 0.7)
+                })
+            }
+        val video = File(tempDir, "ops5_press.mp4")
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
+
+        val bundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.OVERHEAD_PRESS,
+                liftVariant = LiftVariant.STRICT_PRESS,
+                loadKgOrLb = 95.0,
+                rawVideoFile = video,
+                preRecordedFrames = frames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        val set = database.dao().getSetById(bundle.setId)!!
+        assertEquals("the count stands", 5, set.countOnlyReps)
+        assertTrue("no measured rep is stored", database.dao().getRepsForSet(bundle.setId).isEmpty())
+        assertEquals("SIZE_UNKNOWN", set.analysisReason)
+        assertEquals("NOT_ANALYZED", set.analysisSource)
+        val report = database.dao().getLatestReportForSet(bundle.setId)!!
+        assertEquals("Counted 5 overhead press reps. Bar speed and form checks weren't possible for this set.", report.summary)
+    }
+
     private fun pinnedVideo(file: File): File = file
 }

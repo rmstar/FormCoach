@@ -209,9 +209,12 @@ object RulesOnlyReportBuilder {
             val lostPct = (lostTrackingFraction * 100.0).roundToInt()
             "Counted $countOnlyRepCount $liftName $repWord, but the camera lost sight of you for about $lostPct% of the " +
                 "set, so some reps may be missing. Bar speed and form checks weren't possible."
-        } else {
+        } else if (liftType == LiftType.BENCH_PRESS) {
             "Counted $countOnlyRepCount $liftName $repWord. Bar speed and form checks " +
                 "weren't possible because the camera lost sight of your arm during the reps."
+        } else {
+            // The reason is given with the set (FB-7 / OPS-5); it is not always a hidden arm.
+            "Counted $countOnlyRepCount $liftName $repWord. Bar speed and form checks weren't possible for this set."
         }
         return CoachReportDto(
             summary = summary.take(240),

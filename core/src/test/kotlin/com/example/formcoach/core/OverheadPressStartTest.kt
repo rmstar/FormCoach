@@ -34,9 +34,12 @@ class OverheadPressStartTest {
             worldLandmarks = worldLandmarks.mapIndexed { i, lm -> if (i in legs) lm.copy(visibility = 0.0) else lm }
         )
 
-    private fun countedReps(frames: List<PoseFrame>): Int =
-        SetLocalizer.localizeAndSegment(frames, LiftType.OVERHEAD_PRESS).stateMachineSnapshot.completedReps
-            .count { it.counted && !it.isFailedRep }
+    /** Reps the set shows: measured ones, or the count alone when the lifter's size could not be judged (OPS-5). */
+    private fun countedReps(frames: List<PoseFrame>): Int {
+        val loc = SetLocalizer.localizeAndSegment(frames, LiftType.OVERHEAD_PRESS)
+        return loc.countOnlyReps?.repCount
+            ?: loc.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep }
+    }
 
     @Test
     fun `OPS-1 a press set is counted with the legs fully visible`() {
@@ -47,6 +50,9 @@ class OverheadPressStartTest {
     fun `OPS-1 a press set is counted when the legs are hidden for the whole set`() {
         val hidden = pressSet(8).map { f -> f.withLegs { _, lm -> lm.copy(visibility = 0.0) } }
         assertEquals(8, countedReps(hidden))
+        // OPS-5: never seen head to foot, the lifter's size cannot be judged, so the eight reps are a count only.
+        val loc = SetLocalizer.localizeAndSegment(hidden, LiftType.OVERHEAD_PRESS)
+        assertEquals(true, loc.countOnlyReps?.sizeNotJudged)
     }
 
     @Test

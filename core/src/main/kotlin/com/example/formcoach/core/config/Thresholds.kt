@@ -612,6 +612,24 @@ data class ThresholdConfig(
      * the shoulder-to-hip height to the side of the shoulders (0.6 is about 31 degrees from vertical).
      */
     val opStartMaxTorsoLeanRatio: Double = 0.6,
+    /** OPS-5: a standing height counts as steady when it is within this share of the recording's median. */
+    val opSizeSteadyTolerance: Double = 0.10,
+    /** OPS-5: the lifter's size can be judged when at least this share of standing frames is steady (saved press sets: 0.75-0.94 when measured right, 0.44 on the set that was not). */
+    val opSizeSteadyMinFraction: Double = 0.6,
+    /** OPS-5: with fewer frames showing the lifter standing head to foot than this, the size cannot be judged. */
+    val opSizeMinStandingFrames: Double = 30.0,
+    /** OPS-3: the press speed is timed from where the hands leave this share of the rep's travel... */
+    val opSpeedLowTravelFraction: Double = 0.10,
+    /** OPS-3: ...to where they reach this share of it. */
+    val opSpeedHighTravelFraction: Double = 0.90,
+    /** OPS-3: peak speed is the fastest stretch of at least this many seconds on the way up. */
+    val opSpeedPeakWindowSec: Double = 0.2,
+    /** OPS-3: with fewer frames showing a hand than this, the rep's speed is not re-measured. */
+    val opSpeedMinSamples: Double = 6.0,
+    /** OPS-3: with less hand travel than this (cm), the rep's speed is not re-measured. */
+    val opSpeedMinTravelCm: Double = 10.0,
+    /** OPS-3: a way up shorter than this (s) is not a usable measurement. */
+    val opSpeedMinAscentSec: Double = 0.1,
 
     // Section 8 Cue Engine (CUE-1..8), Overlays (OVL-4), VBT (Appendix D), GEM-12..14 & Storage (NFR-5)
     val setupCueRepeatCooldownSec: Double = 3.0,
@@ -729,6 +747,15 @@ data class ThresholdConfig(
         "opBaselineLaybackDeltaDeg" to opBaselineLaybackDeltaDeg,
         "opMinEccentricDurationSec" to opMinEccentricDurationSec,
         "opStartMaxTorsoLeanRatio" to opStartMaxTorsoLeanRatio,
+        "opSizeSteadyTolerance" to opSizeSteadyTolerance,
+        "opSizeSteadyMinFraction" to opSizeSteadyMinFraction,
+        "opSizeMinStandingFrames" to opSizeMinStandingFrames,
+        "opSpeedLowTravelFraction" to opSpeedLowTravelFraction,
+        "opSpeedHighTravelFraction" to opSpeedHighTravelFraction,
+        "opSpeedPeakWindowSec" to opSpeedPeakWindowSec,
+        "opSpeedMinSamples" to opSpeedMinSamples,
+        "opSpeedMinTravelCm" to opSpeedMinTravelCm,
+        "opSpeedMinAscentSec" to opSpeedMinAscentSec,
         "setupCueRepeatCooldownSec" to setupCueRepeatCooldownSec,
         "setupPassHoldSec" to setupPassHoldSec,
         "minPoseFpsForCue" to minPoseFpsForCue,
@@ -1061,6 +1088,15 @@ data class ThresholdConfig(
                 opBaselineLaybackDeltaDeg = map["opBaselineLaybackDeltaDeg"] ?: d.opBaselineLaybackDeltaDeg,
                 opMinEccentricDurationSec = map["opMinEccentricDurationSec"] ?: d.opMinEccentricDurationSec,
                 opStartMaxTorsoLeanRatio = map["opStartMaxTorsoLeanRatio"] ?: d.opStartMaxTorsoLeanRatio,
+                opSizeSteadyTolerance = map["opSizeSteadyTolerance"] ?: d.opSizeSteadyTolerance,
+                opSizeSteadyMinFraction = map["opSizeSteadyMinFraction"] ?: d.opSizeSteadyMinFraction,
+                opSizeMinStandingFrames = map["opSizeMinStandingFrames"] ?: d.opSizeMinStandingFrames,
+                opSpeedLowTravelFraction = map["opSpeedLowTravelFraction"] ?: d.opSpeedLowTravelFraction,
+                opSpeedHighTravelFraction = map["opSpeedHighTravelFraction"] ?: d.opSpeedHighTravelFraction,
+                opSpeedPeakWindowSec = map["opSpeedPeakWindowSec"] ?: d.opSpeedPeakWindowSec,
+                opSpeedMinSamples = map["opSpeedMinSamples"] ?: d.opSpeedMinSamples,
+                opSpeedMinTravelCm = map["opSpeedMinTravelCm"] ?: d.opSpeedMinTravelCm,
+                opSpeedMinAscentSec = map["opSpeedMinAscentSec"] ?: d.opSpeedMinAscentSec,
                 setupCueRepeatCooldownSec = map["setupCueRepeatCooldownSec"] ?: d.setupCueRepeatCooldownSec,
                 setupPassHoldSec = map["setupPassHoldSec"] ?: d.setupPassHoldSec,
                 minPoseFpsForCue = map["minPoseFpsForCue"] ?: d.minPoseFpsForCue,

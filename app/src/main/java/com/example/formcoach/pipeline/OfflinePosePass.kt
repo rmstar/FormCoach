@@ -868,6 +868,7 @@ class OfflinePosePass(
             setId = setId,
             onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
             onDeviceLifterLost = localized.countOnlyReps != null,
+            sizeUnknown = localized.countOnlyReps?.sizeNotJudged == true,
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
             timeMapping = timeMapping,
             followScore = followScore
@@ -992,6 +993,7 @@ class OfflinePosePass(
         setId: Long,
         onDeviceMeasuredReps: Int,
         onDeviceLifterLost: Boolean,
+        sizeUnknown: Boolean,
         lifterSeen: Boolean,
         timeMapping: RecordingTimeMapping,
         followScore: FollowScore?
@@ -1010,6 +1012,7 @@ class OfflinePosePass(
             measuredRepCount = onDeviceMeasuredReps,
             keptMeasuredRepCount = keptMeasuredReps,
             lifterLost = onDeviceLifterLost,
+            sizeUnknown = sizeUnknown,
             lifterSeen = lifterSeen,
             aiReviewed = aiReport != null,
             aiObservedRepCount = aiCount,
@@ -1483,6 +1486,7 @@ class OfflinePosePass(
             setId = setId,
             onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
             onDeviceLifterLost = localized.countOnlyReps != null,
+            sizeUnknown = localized.countOnlyReps?.sizeNotJudged == true,
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
             timeMapping = timeMapping,
             followScore = followScore
@@ -2022,6 +2026,7 @@ class OfflinePosePass(
             setId = setId,
             onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
             onDeviceLifterLost = localized.countOnlyReps != null,
+            sizeUnknown = localized.countOnlyReps?.sizeNotJudged == true,
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
             timeMapping = timeMapping,
             followScore = followScore

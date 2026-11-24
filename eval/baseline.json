@@ -48,7 +48,7 @@
         "51": "CORRECT_COUNT_ONLY",
         "52": "CORRECT_MEASURED",
         "53": "WRONG_COUNT",
-        "54": "CORRECT_MEASURED",
+        "54": "CORRECT_COUNT_ONLY",
         "55": "CORRECT_MEASURED"
     },
     "variantCorrect": {

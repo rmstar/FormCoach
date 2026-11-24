@@ -3328,7 +3328,8 @@ fun PostSetReviewScreen(
                     modifier = Modifier.padding(bottom = 8.dp),
                     // With an AI estimate the card says where the count came from; a count the phone made
                     // itself keeps its lift-specific wording.
-                    analysisSentence = SetAnalysisNotices.analysisSentence(se).takeIf { se.analysisSource == "AI_ESTIMATE" }
+                    analysisSentence = SetAnalysisNotices.analysisSentence(se)
+                        .takeIf { se.analysisSource == "AI_ESTIMATE" || se.analysisReason == "SIZE_UNKNOWN" }
                 )
             } else if (!aiRepCountNote.isNullOrBlank()) {
                 Surface(
