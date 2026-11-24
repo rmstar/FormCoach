@@ -2152,7 +2152,7 @@ class OfflinePosePass(
             storedClipDurationMs = storedClipDurationMs,
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
-        val (ok, anchorJson) = tryPlateTrackAndPersist(
+        val attempt = tryPlateTrackAndPersist(
             setId = setId,
             sessionId = setEntity.sessionId,
             liftType = liftType,
@@ -2170,33 +2170,52 @@ class OfflinePosePass(
             nowMs = clock.nowMs()
         )
         val latestSet = dao.getSetById(setId) ?: setEntity
-        if (ok) {
+        if (attempt.succeeded) {
             dao.updateSet(
                 latestSet.copy(
                     countOnlyReps = 0,
                     analysisSource = SetAnalysisSource.PLATE_TRACKED.name,
                     analysisReason = SetAnalysisReason.NONE.name,
-                    aiPlateBoxJson = anchorJson ?: latestSet.aiPlateBoxJson
+                    aiPlateBoxJson = attempt.anchorJson ?: latestSet.aiPlateBoxJson
                 )
             )
             null
         } else {
-            if (anchorJson != null && anchorJson != latestSet.aiPlateBoxJson) {
-                dao.updateSet(latestSet.copy(aiPlateBoxJson = anchorJson))
+            if (attempt.anchorJson != null && attempt.anchorJson != latestSet.aiPlateBoxJson) {
+                dao.updateSet(latestSet.copy(aiPlateBoxJson = attempt.anchorJson))
             }
-            val decoded = PlateAnchorContract.decode(anchorJson)
-            if (decoded != null && !decoded.isStandard45cm) {
-                "No standard 45 cm barbell plate was found in this video, so bar speed wasn't measured."
-            } else {
-                "Couldn't lock onto the barbell plate reliably across every rep in this video."
+            val reason = attempt.failureReason.orEmpty()
+            android.util.Log.w("OfflinePosePass", "trackPlateForExistingSet(set=$setId) failed: $reason")
+            when {
+                reason == "non_standard_plate" ->
+                    "No standard 45 cm barbell plate was found in this video, so bar speed wasn't measured."
+                reason == "no_api_key" ->
+                    "Add a Gemini API key in Settings to locate the barbell plate."
+                reason.startsWith("http_503") || reason.startsWith("http_429") || reason.startsWith("http_5") ->
+                    "AI service is temporarily busy — tap Measure again in a moment."
+                reason.contains("Timeout", ignoreCase = true) ||
+                    reason.contains("UnknownHost", ignoreCase = true) ||
+                    reason.contains("ConnectException", ignoreCase = true) ||
+                    reason.contains("IOException", ignoreCase = true) ->
+                    "Couldn't reach the AI service to locate the plate — check your connection and tap Measure again."
+                reason == "no_valid_plate_box" ->
+                    "Couldn't clearly spot a barbell plate on the first rep — tap Measure to retry."
+                else ->
+                    "Couldn't lock onto the barbell plate reliably across every rep in this video."
             }
         }
     }
 
+    private data class PlateTrackAttempt(
+        val succeeded: Boolean,
+        val anchorJson: String?,
+        val failureReason: String? = null
+    )
+
     /**
      * PLT-1..PLT-5: Locates the closest 45 cm barbell plate on one upright frame via Gemini (or reuses
      * [cachedAnchorJson]), tracks it across the video at ~30 fps, and writes `RepEntity` rows for every rep
-     * while preserving overlapping MediaPipe joint angles and faults. Returns `(succeeded, anchorJsonToCache)`.
+     * while preserving overlapping MediaPipe joint angles and faults.
      */
     private suspend fun tryPlateTrackAndPersist(
         setId: Long,
@@ -2214,18 +2233,18 @@ class OfflinePosePass(
         existingKinematicPayload: KinematicSetPayload?,
         existingCueLogs: List<CueLogEntry>,
         nowMs: Long
-    ): Pair<Boolean, String?> {
-        if (thresholds.pltEnabled < 0.5) return false to cachedAnchorJson
-        if (videoFile == null || !videoFile.exists()) return false to cachedAnchorJson
-        if (aiRepTimesRaw.isEmpty()) return false to cachedAnchorJson
-        val client = geminiClient ?: return false to cachedAnchorJson
+    ): PlateTrackAttempt {
+        if (thresholds.pltEnabled < 0.5) return PlateTrackAttempt(false, cachedAnchorJson, "disabled")
+        if (videoFile == null || !videoFile.exists()) return PlateTrackAttempt(false, cachedAnchorJson, "missing_video")
+        if (aiRepTimesRaw.isEmpty()) return PlateTrackAttempt(false, cachedAnchorJson, "no_ai_rep_times")
+        val client = geminiClient ?: return PlateTrackAttempt(false, cachedAnchorJson, "no_client")
 
         var anchor = PlateAnchorContract.decode(cachedAnchorJson)
         var anchorJson = cachedAnchorJson
         if (anchor == null) {
             val anchorRawMs = PlateAnchorContract.chooseAnchorTimestampRawMs(liftType, aiRepTimesRaw.first())
             val jpegBytes = plateTrackRunner.extractAnchorJpegBytes(videoFile, anchorRawMs, clipOriginRawMs)
-                ?: return false to cachedAnchorJson
+                ?: return PlateTrackAttempt(false, cachedAnchorJson, "extract_anchor_failed")
             val locatorResp = runCatching {
                 client.locateBarbellPlate(
                     PlateLocatorRequest(
@@ -2236,7 +2255,9 @@ class OfflinePosePass(
                         jpegBytes = jpegBytes
                     )
                 )
-            }.getOrNull() ?: return false to cachedAnchorJson
+            }.onFailure {
+                android.util.Log.w("OfflinePosePass", "locateBarbellPlate threw on set=$setId", it)
+            }.getOrNull() ?: return PlateTrackAttempt(false, cachedAnchorJson, "locator_exception")
 
             if (locatorResp.usedGemini && locatorResp.usageMetadata.promptTokenCount > 0) {
                 val est = CostEstimator(settings.tokenCalibrationMultiplier)
@@ -2263,12 +2284,16 @@ class OfflinePosePass(
                     calibratedMultiplier = null
                 )
             }
-            anchor = locatorResp.anchor ?: return false to cachedAnchorJson
+            anchor = locatorResp.anchor ?: return PlateTrackAttempt(
+                false,
+                cachedAnchorJson,
+                locatorResp.failureReason ?: "no_valid_plate_box"
+            )
             anchorJson = PlateAnchorContract.encode(anchor)
         }
 
         if (!anchor.isStandard45cm) {
-            return false to anchorJson
+            return PlateTrackAttempt(false, anchorJson, "non_standard_plate")
         }
 
         val tracked = runCatching {
@@ -2281,14 +2306,16 @@ class OfflinePosePass(
                 timeMapping = timeMapping,
                 thresholds = thresholds
             )
-        }.getOrNull() ?: return false to anchorJson
+        }.onFailure {
+            android.util.Log.w("OfflinePosePass", "trackPlate threw on set=$setId", it)
+        }.getOrNull() ?: return PlateTrackAttempt(false, anchorJson, "tracker_exception")
 
         android.util.Log.i(
             "OfflinePosePass",
             "PlateTrack(set=$setId, lift=$liftType): usable=${tracked.usable} reps=${tracked.reps.size}/${aiRepTimesRaw.size} lock=${tracked.lockedRepFraction} scale=${tracked.scalePxPerCm} reason=${tracked.rejectionReason}"
         )
         if (!tracked.usable || tracked.reps.isEmpty()) {
-            return false to anchorJson
+            return PlateTrackAttempt(false, anchorJson, tracked.rejectionReason ?: "low_lock_fraction")
         }
 
         val dao = database.dao()
@@ -2362,7 +2389,7 @@ class OfflinePosePass(
                 )
             }
         }
-        return true to anchorJson
+        return PlateTrackAttempt(true, anchorJson, null)
     }
 
     private suspend fun persistRepsAndFaults(

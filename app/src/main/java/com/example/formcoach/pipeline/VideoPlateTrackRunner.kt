@@ -203,7 +203,9 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
 
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
+            var pendingEos = false
             var outputDone = false
+            var drainTriesAfterEos = 0
             var session: BarbellPlateTracker.Session? = null
             val preAnchor = ArrayDeque<RgbFrame>(64)
             val reusableRgb = ByteArray(outW * outH * 3)
@@ -213,21 +215,21 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(inBuf, 0)
-                        if (sampleSize < 0) {
+                        if (pendingEos) {
                             codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val ptsUs = extractor.sampleTime
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
-                            extractor.advance()
-                            if (ptsUs / 1000L > lastClipMs + 500L) {
-                                // Stop feeding well past the last rep
-                                val eosIdx = codec.dequeueInputBuffer(10_000L)
-                                if (eosIdx >= 0) {
-                                    codec.queueInputBuffer(eosIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                    inputDone = true
+                            val inBuf = codec.getInputBuffer(inIdx)!!
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val ptsUs = extractor.sampleTime
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                extractor.advance()
+                                if (ptsUs / 1000L > lastClipMs + 500L) {
+                                    pendingEos = true
                                 }
                             }
                         }
@@ -236,6 +238,7 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
 
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                 if (outIdx >= 0) {
+                    drainTriesAfterEos = 0
                     val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     val clipMs = bufferInfo.presentationTimeUs / 1000L
                     if (bufferInfo.size > 0 && clipMs in firstClipMs..lastClipMs && clipMs > lastDecodedClipMs) {
@@ -271,7 +274,10 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                         outputDone = true
                     }
                 } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
-                    outputDone = true
+                    drainTriesAfterEos += 1
+                    if (drainTriesAfterEos >= 30) {
+                        outputDone = true
+                    }
                 }
             }
 

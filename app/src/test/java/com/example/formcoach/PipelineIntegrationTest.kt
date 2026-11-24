@@ -1280,6 +1280,13 @@ class PipelineIntegrationTest {
         assertEquals(2, fallbackSet.countOnlyReps)
         assertTrue(database.dao().getRepsForSet(fallbackBundle.setId).isEmpty())
 
+        // PLT-7 on-demand backfill: transient HTTP 503 reports service-busy rather than blaming plate lock
+        database.dao().updateSet(fallbackSet.copy(aiPlateBoxJson = null))
+        fakeGemini.simulatedPlateFailureReason = "http_503"
+        val busyErr = pass.trackPlateForExistingSet(fallbackBundle.setId)
+        assertTrue("expected service-busy message, got $busyErr", busyErr?.contains("busy", ignoreCase = true) == true)
+        fakeGemini.simulatedPlateFailureReason = null
+
         // PLT-7 on-demand backfill: trackPlateForExistingSet reuses stored aiRepTimesJson with 0 video debrief uploads
         fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(isStandard45cm = true)
         database.dao().updateSet(fallbackSet.copy(aiPlateBoxJson = null))

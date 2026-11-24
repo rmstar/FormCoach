@@ -1225,8 +1225,12 @@ class RealGeminiClient(
         val jpegBase64 = Base64.getEncoder().encodeToString(request.jpegBytes)
         val payload = PlateAnchorContract.buildRequestPayload(request.liftType, jpegBase64)
         val mediaType = "application/json; charset=utf-8".toMediaType()
+        val plateHttp = httpClient.newBuilder()
+            .readTimeout(35L, TimeUnit.SECONDS)
+            .build()
+        val retryDelaysMs = listOf(1_500L, 3_500L)
         var lastReason = "unknown_error"
-        for (attempt in 1..2) {
+        for (attempt in 1..3) {
             try {
                 // SEC-1: API key in header, never in URL
                 val httpRequest = Request.Builder()
@@ -1234,11 +1238,12 @@ class RealGeminiClient(
                     .header("x-goog-api-key", apiKey)
                     .post(payload.toString().toRequestBody(mediaType))
                     .build()
-                val result: PlateLocatorResponse? = httpClient.newCall(httpRequest).execute().use { response ->
+                val result: PlateLocatorResponse? = plateHttp.newCall(httpRequest).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         lastReason = "http_${response.code}"
-                        if (attempt == 1 && (response.code == 429 || response.code >= 500)) null
+                        android.util.Log.w("GeminiClient", "locateBarbellPlate(set=${request.setId}, attempt=$attempt): $lastReason")
+                        if (attempt < 3 && (response.code == 429 || response.code >= 500)) null
                         else PlateLocatorResponse(
                             anchor = null,
                             usedGemini = true,
@@ -1248,6 +1253,9 @@ class RealGeminiClient(
                         )
                     } else {
                         val (anchor, usage) = PlateAnchorContract.parseEnvelopeReply(body, request.anchorTimestampRawMs)
+                        if (anchor == null) {
+                            android.util.Log.w("GeminiClient", "locateBarbellPlate(set=${request.setId}): no_valid_plate_box body=${body.take(300)}")
+                        }
                         PlateLocatorResponse(
                             anchor = anchor,
                             usedGemini = true,
@@ -1259,11 +1267,12 @@ class RealGeminiClient(
                     }
                 }
                 if (result != null) return@withContext result
-                delay(400L)
+                delay(retryDelaysMs.getOrElse(attempt - 1) { 3_500L })
             } catch (e: Exception) {
                 lastReason = "${e::class.java.simpleName}: ${e.message}"
-                if (attempt == 2) break
-                delay(400L)
+                android.util.Log.w("GeminiClient", "locateBarbellPlate(set=${request.setId}, attempt=$attempt): $lastReason")
+                if (attempt == 3) break
+                delay(retryDelaysMs.getOrElse(attempt - 1) { 3_500L })
             }
         }
         PlateLocatorResponse(
@@ -1445,12 +1454,22 @@ class FakeGeminiClient(
     // PLT-1: single-frame barbell plate locator.
     val recordedPlateLocatorRequests = mutableListOf<PlateLocatorRequest>()
     var simulatedPlateAnchor: PlateAnchorBox? = null
+    var simulatedPlateFailureReason: String? = null
     var plateLocatorCallCount: Int = 0
         private set
 
     override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse {
         plateLocatorCallCount += 1
         recordedPlateLocatorRequests += request
+        simulatedPlateFailureReason?.let { reason ->
+            return PlateLocatorResponse(
+                anchor = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = 120L,
+                failureReason = reason
+            )
+        }
         val anchor = simulatedPlateAnchor?.copy(timestampMs = request.anchorTimestampRawMs)
         return PlateLocatorResponse(
             anchor = anchor,
