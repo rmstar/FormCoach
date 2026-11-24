@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
@@ -169,4 +170,63 @@ fun NotMeasuredNote(what: String, modifier: Modifier = Modifier) {
         fontSize = 13.sp,
         modifier = modifier.fillMaxWidth().padding(12.dp).testTag("text_not_measured_${what.lowercase().replace(' ', '_')}")
     )
+}
+
+/** PLT-1..PLT-4: one-tap bar speed & path measurement on older AI-estimated sets using saved rep times. */
+@Composable
+fun MeasureBarSpeedCard(
+    isMeasuring: Boolean,
+    notice: String?,
+    onMeasure: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xFF102A3A),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth().testTag("card_measure_plate_speed")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Measure bar speed & path",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "Tracks the 45 cm barbell plate from this video — takes ~5 seconds.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp
+                    )
+                }
+                Button(
+                    onClick = onMeasure,
+                    enabled = !isMeasuring,
+                    modifier = Modifier.testTag("btn_measure_plate_speed")
+                ) {
+                    Text(
+                        text = if (isMeasuring) "Measuring…" else "Measure",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            if (!notice.isNullOrBlank()) {
+                Text(
+                    text = notice,
+                    color = Color(0xFFFFCA28),
+                    fontSize = 12.sp,
+                    modifier = Modifier.testTag("text_measure_plate_notice")
+                )
+            }
+        }
+    }
 }

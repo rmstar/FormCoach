@@ -681,6 +681,9 @@ fun FormCoachApp(
                         onAnalyzeNow = { setId ->
                             scope.launch { controller.reanalyzeSet(setId, mode = DebriefMode.DEEP) }
                         },
+                        onMeasurePlateSpeed = { setId ->
+                            scope.launch { controller.measurePlateForSet(setId) }
+                        },
                         onUndoLiftRelabel = { setId -> scope.launch { controller.undoLiftRelabel(setId) } },
                         onQuickFlashDebrief = { setId ->
                             scope.launch { controller.reanalyzeSet(setId, mode = DebriefMode.FLASH) }
@@ -2749,6 +2752,7 @@ fun PostSetReviewScreen(
     onFeedback: (Long, String) -> Unit,
     onIssueFeedback: (Long, Int, String, String) -> Unit = { _, _, _, _ -> },
     onAnalyzeNow: (Long) -> Unit = {},
+    onMeasurePlateSpeed: (Long) -> Unit = {},
     onUndoLiftRelabel: (Long) -> Unit = {},
     onQuickFlashDebrief: (Long) -> Unit = {},
     onReanalyzeDeep: (Long) -> Unit = {},
@@ -3211,7 +3215,11 @@ fun PostSetReviewScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp).testTag("review_metrics_header")
             )
-            val aiRepCountNote = remember(reviewState.report?.rawJson, reviewState.report?.mode, countedReps.size) {
+            val aiRepCountNote = remember(reviewState.report?.rawJson, reviewState.report?.mode, countedReps.size, se.analysisSource) {
+                if (se.analysisSource == "PLATE_TRACKED" && countedReps.isNotEmpty()) {
+                    // PLT-4: bar plate tracking already measured every AI-identified rep; don't show stale "missed reps" note.
+                    return@remember null
+                }
                 val feedback = reviewState.report
                     ?.takeIf { it.mode != "rules_only" }
                     ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson) }
@@ -3377,19 +3385,6 @@ fun PostSetReviewScreen(
             )
         }
 
-        // FRG-3: how much of the set the camera followed; a fix only when that was poor.
-        cameraFollowScore?.takeIf { !fullscreenVideo }?.let { follow ->
-            CameraFollowNote(score = follow, thresholds = thresholds, modifier = Modifier.padding(bottom = 8.dp))
-        }
-        liveCheckNote?.takeIf { !fullscreenVideo }?.let { note ->
-            Text(
-                text = note,
-                color = Color(0xFF94A3B8),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 8.dp).testTag("review_live_checks_note")
-            )
-        }
-
         // Simplified 3-tab IA: Coach (actionable) | Video | Details (rep stats + bar path for power users).
         // Internal indices: 0 = Coach, 2 = Video, 1 = Details › Reps & Speed, 3 = Details › Bar Path.
         val tabPosition = when (selectedTab) {
@@ -3448,6 +3443,14 @@ fun PostSetReviewScreen(
             }
         }
 
+        val canMeasurePlateSpeed = reviewState.setEntity?.let { se ->
+            countedReps.isEmpty() &&
+                !se.aiRepTimesJson.isNullOrBlank() &&
+                !se.videoUri.isNullOrBlank() &&
+                hasApiKey &&
+                thresholds.pltEnabled >= 0.5
+        } == true
+
         when (selectedTab) {
             0 -> Column(
                 modifier = Modifier
@@ -3461,6 +3464,33 @@ fun PostSetReviewScreen(
                     ?.id
                 val failedReasonRaw = reviewState.report?.schemaFailedRawOutput
                 val hasPriorAiFailure = aiReviewSetId != null && !failedReasonRaw.isNullOrBlank()
+
+                // FRG-3 / FRG-10: camera follow & live-check notes live inside the scrollable Coach tab so
+                // Video, Reps & Speed, and Bar Path keep full viewport height.
+                if (setEnt?.analysisSource != "PLATE_TRACKED") {
+                    cameraFollowScore?.let { follow ->
+                        CameraFollowNote(score = follow, thresholds = thresholds)
+                    }
+                }
+                liveCheckNote?.let { note ->
+                    Text(
+                        text = note,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        modifier = Modifier.testTag("review_live_checks_note")
+                    )
+                }
+
+                if (canMeasurePlateSpeed) {
+                    val targetId = setEnt?.id
+                    if (targetId != null) {
+                        MeasureBarSpeedCard(
+                            isMeasuring = reviewState.isMeasuringPlate,
+                            notice = reviewState.plateMeasureNotice,
+                            onMeasure = { onMeasurePlateSpeed(targetId) }
+                        )
+                    }
+                }
 
                 // Surface failed / timed-out / 503-busy AI review right at the top of the Coach tab (above the fold)
                 if (aiReviewSetId != null && hasPriorAiFailure) {
@@ -4444,40 +4474,18 @@ fun PostSetReviewScreen(
                     }
             }
 
-            1 -> Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Your Reps",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                    OutlinedButton(
-                        onClick = { showWhyDialog = true },
-                        modifier = Modifier.testTag("btn_why_cue_log")
-                    ) {
-                        Text("Voice Cues (${reviewState.cueLogs.size})", maxLines = 1, softWrap = false)
-                    }
-                }
-
-                Text(
-                    text = "Each bar shows how fast you drove the weight up. ★ = fastest rep. Bars getting shorter = you were tiring.",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 12.sp
-                )
+            1 -> {
                 val bestRepSpeedForBars = countedReps.maxOfOrNull { it.meanVelocityMpS } ?: 0.0
+                val footerIndex = 1 +
+                    (if (canMeasurePlateSpeed) 1 else 0) +
+                    (if (notMeasuredOnPhone) 1 else 0) +
+                    (if (showAiRepList) aiRepTimes.size else 0) +
+                    reviewState.reps.size
                 LaunchedEffect(pendingRepsScrollTarget, selectedTab, reviewState.reps.size) {
                     when (pendingRepsScrollTarget) {
                         "top" -> repsListState.animateScrollToItem(0)
                         // The rep speed table is the footer item right after the rep cards
-                        "speed_table" -> repsListState.animateScrollToItem(reviewState.reps.size)
+                        "speed_table" -> repsListState.animateScrollToItem(footerIndex)
                     }
                     pendingRepsScrollTarget = null
                 }
@@ -4486,6 +4494,45 @@ fun PostSetReviewScreen(
                     modifier = Modifier.weight(1f).testTag("reps_lazy_list"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item(key = "reps_header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Your Reps",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                                OutlinedButton(
+                                    onClick = { showWhyDialog = true },
+                                    modifier = Modifier.testTag("btn_why_cue_log")
+                                ) {
+                                    Text("Voice Cues (${reviewState.cueLogs.size})", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Text(
+                                text = "Each bar shows how fast you drove the weight up. ★ = fastest rep. Bars getting shorter = you were tiring.",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    if (canMeasurePlateSpeed) {
+                        val targetId = reviewState.setEntity?.id
+                        item(key = "measure_plate_speed_reps") {
+                            if (targetId != null) {
+                                MeasureBarSpeedCard(
+                                    isMeasuring = reviewState.isMeasuringPlate,
+                                    notice = reviewState.plateMeasureNotice,
+                                    onMeasure = { onMeasurePlateSpeed(targetId) }
+                                )
+                            }
+                        }
+                    }
                     if (notMeasuredOnPhone) {
                         item { NotMeasuredNote("Bar speed") }
                     }
@@ -5118,7 +5165,21 @@ fun PostSetReviewScreen(
             }
 
             3 -> if (notMeasuredOnPhone) {
-                NotMeasuredNote("Bar path", modifier = Modifier.weight(1f))
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (canMeasurePlateSpeed) {
+                        reviewState.setEntity?.id?.let { targetId ->
+                            MeasureBarSpeedCard(
+                                isMeasuring = reviewState.isMeasuringPlate,
+                                notice = reviewState.plateMeasureNotice,
+                                onMeasure = { onMeasurePlateSpeed(targetId) }
+                            )
+                        }
+                    }
+                    NotMeasuredNote("Bar path")
+                }
             } else BarPathComparisonTab(
                 reps = reviewState.reps,
                 referenceStillJpeg = reviewState.processedBundle?.phaseStills?.firstOrNull()?.jpegBytes,

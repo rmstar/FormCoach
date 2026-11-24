@@ -2125,6 +2125,75 @@ class OfflinePosePass(
     }
 
     /**
+     * PLT-1..PLT-5 / PLT-7: On-demand barbell plate measurement for an existing set that already has
+     * stored `ai_rep_times_json` — skips re-uploading the full video and only performs the single-frame
+     * plate-box lookup (or reuses cached `ai_plate_box_json`) + on-device 30 fps plate tracking.
+     * Returns `null` on success or a plain-English explanation if tracking could not be trusted.
+     */
+    suspend fun trackPlateForExistingSet(setId: Long): String? = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val setEntity = dao.getSetById(setId) ?: return@withContext "Set not found."
+        val liftType = runCatching { LiftType.valueOf(setEntity.lift) }.getOrNull()
+            ?: return@withContext "Unsupported lift type."
+        val aiRepsRaw = setEntity.aiRepTimesJson
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { json.decodeFromString(ListSerializer(AiRepTime.serializer()), raw) }.getOrNull() }
+            .orEmpty()
+        if (aiRepsRaw.isEmpty()) {
+            return@withContext "No AI rep timings are saved for this set yet."
+        }
+        val videoFile = setEntity.videoUri?.let(::File)?.takeIf { it.exists() }
+            ?: return@withContext "The video for this set is no longer on the phone."
+        val settings = settingsRepository?.getAppSettings() ?: ModelAndAppSettings()
+        val thresholds = settingsRepository?.getThresholds() ?: ThresholdConfig.DEFAULTS
+        val storedClipDurationMs = max(1000L, setEntity.trimmedEndMs - setEntity.trimmedStartMs)
+        val timeMapping = RecordingTimeMapping(
+            actualSyncTrimStartMs = setEntity.trimmedStartMs,
+            storedClipDurationMs = storedClipDurationMs,
+            restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
+        )
+        val (ok, anchorJson) = tryPlateTrackAndPersist(
+            setId = setId,
+            sessionId = setEntity.sessionId,
+            liftType = liftType,
+            videoFile = videoFile,
+            clipOriginRawMs = setEntity.trimmedStartMs.coerceAtLeast(0L),
+            timeMapping = timeMapping,
+            aiRepTimesRaw = aiRepsRaw,
+            cachedAnchorJson = setEntity.aiPlateBoxJson,
+            settings = settings,
+            thresholds = thresholds,
+            existingPoseReps = emptyList(),
+            existingRuleEval = null,
+            existingKinematicPayload = null,
+            existingCueLogs = emptyList(),
+            nowMs = clock.nowMs()
+        )
+        val latestSet = dao.getSetById(setId) ?: setEntity
+        if (ok) {
+            dao.updateSet(
+                latestSet.copy(
+                    countOnlyReps = 0,
+                    analysisSource = SetAnalysisSource.PLATE_TRACKED.name,
+                    analysisReason = SetAnalysisReason.NONE.name,
+                    aiPlateBoxJson = anchorJson ?: latestSet.aiPlateBoxJson
+                )
+            )
+            null
+        } else {
+            if (anchorJson != null && anchorJson != latestSet.aiPlateBoxJson) {
+                dao.updateSet(latestSet.copy(aiPlateBoxJson = anchorJson))
+            }
+            val decoded = PlateAnchorContract.decode(anchorJson)
+            if (decoded != null && !decoded.isStandard45cm) {
+                "No standard 45 cm barbell plate was found in this video, so bar speed wasn't measured."
+            } else {
+                "Couldn't lock onto the barbell plate reliably across every rep in this video."
+            }
+        }
+    }
+
+    /**
      * PLT-1..PLT-5: Locates the closest 45 cm barbell plate on one upright frame via Gemini (or reuses
      * [cachedAnchorJson]), tracks it across the video at ~30 fps, and writes `RepEntity` rows for every rep
      * while preserving overlapping MediaPipe joint angles and faults. Returns `(succeeded, anchorJsonToCache)`.
@@ -2141,8 +2210,8 @@ class OfflinePosePass(
         settings: ModelAndAppSettings,
         thresholds: ThresholdConfig,
         existingPoseReps: List<SegmentedRep>,
-        existingRuleEval: SetRuleEvaluation,
-        existingKinematicPayload: KinematicSetPayload,
+        existingRuleEval: SetRuleEvaluation?,
+        existingKinematicPayload: KinematicSetPayload?,
         existingCueLogs: List<CueLogEntry>,
         nowMs: Long
     ): Pair<Boolean, String?> {
@@ -2238,10 +2307,10 @@ class OfflinePosePass(
                     (ovEnd - ovStart) >= 250L
                 }
             val matchedEval = matchedPose?.let { seg ->
-                existingRuleEval.repEvaluations.firstOrNull { it.repNumber == seg.repNumber && it.counted && !it.isFailedRep }
+                existingRuleEval?.repEvaluations?.firstOrNull { it.repNumber == seg.repNumber && it.counted && !it.isFailedRep }
             }
             val matchedKin = matchedPose?.let { seg ->
-                existingKinematicPayload.reps.firstOrNull { it.repIndex == seg.repNumber }
+                existingKinematicPayload?.reps?.firstOrNull { it.repIndex == seg.repNumber }
             }
 
             val repId = dao.insertRep(

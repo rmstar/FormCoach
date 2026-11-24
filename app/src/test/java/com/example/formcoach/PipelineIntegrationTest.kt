@@ -1279,6 +1279,18 @@ class PipelineIntegrationTest {
         assertEquals("AI_ESTIMATE", fallbackSet.analysisSource)
         assertEquals(2, fallbackSet.countOnlyReps)
         assertTrue(database.dao().getRepsForSet(fallbackBundle.setId).isEmpty())
+
+        // PLT-7 on-demand backfill: trackPlateForExistingSet reuses stored aiRepTimesJson with 0 video debrief uploads
+        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(isStandard45cm = true)
+        database.dao().updateSet(fallbackSet.copy(aiPlateBoxJson = null))
+        val debriefCallsBefore = fakeGemini.callCount
+        val err = pass.trackPlateForExistingSet(fallbackBundle.setId)
+        assertEquals(null, err)
+        assertEquals("no full video re-upload needed", debriefCallsBefore, fakeGemini.callCount)
+        val measuredAfter = database.dao().getSetById(fallbackBundle.setId)!!
+        assertEquals("PLATE_TRACKED", measuredAfter.analysisSource)
+        assertEquals(0, measuredAfter.countOnlyReps)
+        assertEquals(2, database.dao().getRepsForSet(fallbackBundle.setId).size)
     }
 
     private fun pinnedVideo(file: File): File = file

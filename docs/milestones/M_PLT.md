@@ -22,8 +22,10 @@
   - Rejects non-standard plates (`isStandard45cm == false`), missing boxes, rep count mismatch, or `lockedRepFraction < pltMinLockedRepFraction (0.70)`; preserves MediaPipe measured reps or `AI_ESTIMATE`.
 - **`PLT-6` Named constants & Settings:**
   - `ModelAndAppSettings.plateLocatorModelId` (default `gemini-4-hydrogen`) surfaced in Settings (`input_plate_locator_model_id`); `pltEnabled`, `pltStandardPlateDiameterCm`, `pltMinTrackConfidence`, `pltMinLockedRepFraction`, `pltTrackTargetWidthPx` in `ReviewOverlayThresholds` (surfaced in Settings › Thresholds). Usage logged in the usage ledger.
-- **`PLT-7` No silent startup API backfill:**
+- **`PLT-7` No silent startup API backfill + one-tap on-demand backfill:**
   - Landmark-only `repairSetSegmentationFromLandmarks` never calls Gemini and preserves existing `PLATE_TRACKED` `RepEntity` rows.
+  - Added `OfflinePosePass.trackPlateForExistingSet` + `MeasureBarSpeedCard` on older `AI_ESTIMATE` sets with stored `ai_rep_times_json` (reuses saved rep times with 0 full-video re-uploads, ~5 s).
+  - Fixed Post-Set Review layout so `Reps & Speed`, `Bar Path`, and `Video` get full viewport height (moved `"Your Reps"` + legend inside `LazyColumn`, moved camera-follow / live-check notes into the `Coach` tab, and suppressed stale `"missed all reps"` AI count note on `PLATE_TRACKED` sets).
 
 ## 2. Offline Real-Video Verification (`PLT-8`, Pure-Kotlin `BarbellPlateTracker`)
 

@@ -143,6 +143,8 @@ data class SetReviewDetailState(
     val smoothedFrames: List<PoseFrame> = emptyList(),
     val streamingSummary: String = "",
     val isAnalyzing: Boolean = false,
+    val isMeasuringPlate: Boolean = false,
+    val plateMeasureNotice: String? = null,
     val exportedFixtureName: String? = null,
     val groundTruthLabels: List<GroundTruthRepLabelEntity> = emptyList(),
     val feedbackByIssueIndex: Map<Int, String> = emptyMap(),
@@ -599,6 +601,30 @@ class FormCoachController(
             clock = clock
         ).undoLiftRelabel(setId)
         loadSetReview(setId)
+    }
+
+    /** PLT-1..PLT-5: measures bar speed & bar path on an existing AI-estimated set without re-uploading the video. */
+    suspend fun measurePlateForSet(setId: Long): Boolean {
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            isMeasuringPlate = true,
+            plateMeasureNotice = null
+        )
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = geminiClient,
+            settingsRepository = settingsRepository,
+            networkStatusProvider = networkStatusProvider,
+            clock = clock
+        )
+        val failureMessage = runCatching { pass.trackPlateForExistingSet(setId) }
+            .getOrElse { "Couldn't measure bar speed for this set (${it.message ?: "unexpected error"})." }
+        loadSetReview(setId, _reviewDetailState.value.processedBundle)
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            isMeasuringPlate = false,
+            plateMeasureNotice = failureMessage
+        )
+        return failureMessage == null
     }
 
     /**

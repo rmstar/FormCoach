@@ -649,5 +649,36 @@ class BenchBugsUiAndHistoryRobolectricTest {
         composeRule.onNodeWithTag("tile_review_avg_speed", useUnmergedTree = true).assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("review_count_only_card").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("card_set_analysis_notice").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("review_ai_rep_count_note").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("card_measure_plate_speed").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `PLT-7 AI_ESTIMATE set with saved rep times shows one-tap Measure Bar Speed button and invokes callback`() {
+        val clicked = mutableListOf<Long>()
+        val set = aiEstimatedSet().copy(
+            id = 62L,
+            lift = LiftType.DEADLIFT.name,
+            videoUri = "/tmp/set_62_trimmed.mp4"
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    report = reportEntity(setId = 62L, mode = "deep", cameraFeedback = null)
+                ),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onMeasurePlateSpeed = { clicked += it },
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("card_measure_plate_speed").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_measure_plate_speed").performClick()
+        assertEquals(listOf(62L), clicked)
     }
 }
