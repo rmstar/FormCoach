@@ -114,6 +114,11 @@ data class CoachReportValidationResult(
      * usable entry per rep it counted, so a rep list is never shown that disagrees with the count beside it.
      */
     val repTimes: List<ValidatedTimestampRange> = emptyList(),
+    /**
+     * PLT-10: all valid rep timestamp ranges in raw recording time even when `observed_rep_count`
+     * was off by 1, kept as an anchor-frame hint so an LLM arithmetic slip never blocks plate tracking.
+     */
+    val usableRepTimes: List<ValidatedTimestampRange> = emptyList(),
     /** FB-3: where the lifter is in the picture; null when not given or not a usable box. */
     val lifterBox: LifterBoxDto? = null
 )
@@ -316,6 +321,7 @@ object GeminiContract {
             lengthNotes = lengthNotes,
             detectedLift = parseDetectedLift(dto.detectedLift),
             repTimes = repTimes,
+            usableRepTimes = usableRepTimes,
             lifterBox = dto.lifterBox?.takeIf { it.isUsable() }
         )
     }

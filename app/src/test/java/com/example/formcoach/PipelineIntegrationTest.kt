@@ -1185,6 +1185,8 @@ class PipelineIntegrationTest {
         // Runner that feeds our synthetic frames through the REAL BarbellPlateTracker (never mocked)
         val realTrackerRunner = object : com.example.formcoach.pipeline.PlateTrackRunner {
             override fun extractAnchorJpegBytes(videoFile: File, anchorTimestampRawMs: Long, clipOriginRawMs: Long): ByteArray = ByteArray(64) { 0x42 }
+            override fun findPeakMotionAnchorRawMs(videoFile: File, clipOriginRawMs: Long): Pair<Long, Long> =
+                rgbFrames[12].timestampMs to rgbFrames[46].timestampMs
             override fun trackPlate(
                 videoFile: File,
                 anchorBox: com.example.formcoach.core.gemini.PlateAnchorBox,
@@ -1192,7 +1194,10 @@ class PipelineIntegrationTest {
                 liftType: LiftType,
                 clipOriginRawMs: Long,
                 timeMapping: com.example.formcoach.core.time.RecordingTimeMapping,
-                thresholds: ThresholdConfig
+                thresholds: ThresholdConfig,
+                poseScaleNormPerCm: Double?,
+                poseSizeReliable: Boolean,
+                preferWaveSegmentation: Boolean
             ): com.example.formcoach.core.pose.PlateTrackedSetResult {
                 val (samples, plateH) = com.example.formcoach.core.pose.BarbellPlateTracker.trackBatch(rgbFrames, anchorBox, thresholds)
                 return com.example.formcoach.core.pose.BarbellPlateTracker.extractReps(
@@ -1202,7 +1207,11 @@ class PipelineIntegrationTest {
                     plateHeightPx = plateH,
                     isStandard45cm = anchorBox.isStandard45cm,
                     timeMapping = timeMapping,
-                    thresholds = thresholds
+                    thresholds = thresholds,
+                    anchorBox = anchorBox,
+                    poseScaleInTrackFramePxPerCm = poseScaleNormPerCm?.times(h.toDouble()),
+                    poseSizeReliable = poseSizeReliable,
+                    preferWaveSegmentation = preferWaveSegmentation
                 )
             }
         }
@@ -1217,6 +1226,8 @@ class PipelineIntegrationTest {
                 right = (110.0 + radius) / w,
                 bottom = (botY + radius) / h,
                 isStandard45cm = true,
+                estimatedDiameterCm = 45.0,
+                diameterConfidence = "HIGH",
                 label = "yellow 45 cm plate"
             )
         }
@@ -1229,10 +1240,13 @@ class PipelineIntegrationTest {
             clock = FakeClock(1_760_000_000_000L),
             plateTrackRunner = realTrackerRunner
         )
-        // MediaPipe sees 0 reps (lifter occluded behind rack)
+        // MediaPipe briefly sees the lifter walk in (5 frames < opSizeMinStandingFrames=15 -> size unreliable)
+        // then loses sight of the lifter behind the rack (0 reps measured on-device).
         val standing = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 1))
             .first { it.numPosesDetected >= 1 }
-        val zeroPoseFrames = List(rgbFrames.size) { i -> standing.copy(frameIndex = i, timestampMs = i * 33L) }
+        val occludedPoseFrames = List(rgbFrames.size) { i ->
+            standing.copy(frameIndex = i, timestampMs = i * 33L, numPosesDetected = if (i < 5) 1 else 0)
+        }
         val video = File(tempDir, "plt4_squat.mp4")
         VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
         if (video.length() <= 40_000L) video.appendBytes(ByteArray(48_000))
@@ -1243,7 +1257,7 @@ class PipelineIntegrationTest {
                 liftVariant = LiftVariant.HIGH_BAR,
                 loadKgOrLb = 205.0,
                 rawVideoFile = video,
-                preRecordedFrames = zeroPoseFrames,
+                preRecordedFrames = occludedPoseFrames,
                 appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
             )
         )
@@ -1263,15 +1277,87 @@ class PipelineIntegrationTest {
             assertTrue("expected populated barPathJson", rep.barPathJson.length > 40)
         }
 
-        // PLT-5: Non-standard plate (isStandard45cm = false) falls back cleanly to AI_ESTIMATE
-        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(isStandard45cm = false)
+        // PLT-9 / PLT-10: Pure plate-wave segmentation + peak-motion anchor succeeds even when MediaPipe sees 0
+        // poses AND Gemini rep_times is empty (or observed_rep_count is off by 1, e.g. Set 70)!
+        fakeGemini.simulatedObservedRepCount = 3
+        fakeGemini.simulatedRepTimes = emptyList()
+        val waveBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 185.0,
+                rawVideoFile = video,
+                preRecordedFrames = occludedPoseFrames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        val waveSet = database.dao().getSetById(waveBundle.setId)!!
+        assertEquals("PLATE_TRACKED", waveSet.analysisSource)
+        assertEquals(2, database.dao().getRepsForSet(waveBundle.setId).size)
+
+        // PLT-10: 3-model fallback chain — primary locator returns http_503 -> automatically falls back to Flash
+        fakeGemini.simulatedPlateFailureByModel = mapOf(
+            ModelAndAppSettings.DEFAULT_PLATE_LOCATOR_MODEL_ID to "http_503"
+        )
+        val fallbackModelCallsBefore = fakeGemini.plateLocatorCallCount
+        val modelFallbackBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 185.0,
+                rawVideoFile = video,
+                preRecordedFrames = occludedPoseFrames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        assertEquals("PLATE_TRACKED", database.dao().getSetById(modelFallbackBundle.setId)!!.analysisSource)
+        val attemptedModels = fakeGemini.recordedPlateLocatorRequests.drop(fallbackModelCallsBefore).map { it.modelId }
+        assertEquals(
+            listOf(ModelAndAppSettings.DEFAULT_PLATE_LOCATOR_MODEL_ID, ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID),
+            attemptedModels
+        )
+        fakeGemini.simulatedPlateFailureByModel = emptyMap()
+
+        // PLT-13: Small non-45 cm metal plate with HIGH confidence diameter estimate STILL succeeds!
+        fakeGemini.simulatedObservedRepCount = 2
+        fakeGemini.simulatedRepTimes = repTimeDtos
+        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(
+            isStandard45cm = false,
+            estimatedDiameterCm = 23.0,
+            diameterConfidence = "HIGH",
+            label = "10 lb metal plate"
+        )
+        val smallPlateBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 65.0,
+                rawVideoFile = video,
+                preRecordedFrames = occludedPoseFrames,
+                appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
+            )
+        )
+        val smallPlateSet = database.dao().getSetById(smallPlateBundle.setId)!!
+        assertEquals("PLATE_TRACKED", smallPlateSet.analysisSource)
+        val smallPlateReps = database.dao().getRepsForSet(smallPlateBundle.setId)
+        assertEquals(2, smallPlateReps.size)
+        // With 23 cm ruler instead of 45 cm on the same pixel stroke, ROM scales proportionally (~27.6 cm)
+        assertTrue("expected ~27.6 cm ROM, got ${smallPlateReps.first().romCm}", smallPlateReps.first().romCm in 24.0..32.0)
+
+        // PLT-5 / PLT-13 / CUE-7: Uncalibrated LOW-confidence non-standard plate with no steady pose height
+        // falls back cleanly to AI_ESTIMATE rather than fabricating speed.
+        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(
+            isStandard45cm = false,
+            estimatedDiameterCm = null,
+            diameterConfidence = "LOW"
+        )
         val fallbackBundle = pass.processRecordedSet(
             SetProcessingRequest(
                 liftType = LiftType.BACK_SQUAT,
                 liftVariant = LiftVariant.HIGH_BAR,
                 loadKgOrLb = 95.0,
                 rawVideoFile = video,
-                preRecordedFrames = zeroPoseFrames,
+                preRecordedFrames = occludedPoseFrames,
                 appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
             )
         )
@@ -1280,16 +1366,21 @@ class PipelineIntegrationTest {
         assertEquals(2, fallbackSet.countOnlyReps)
         assertTrue(database.dao().getRepsForSet(fallbackBundle.setId).isEmpty())
 
-        // PLT-7 on-demand backfill: transient HTTP 503 reports service-busy rather than blaming plate lock
+        // PLT-7 / PLT-10 on-demand backfill: transient HTTP 503 across all fallback models reports service-busy
         database.dao().updateSet(fallbackSet.copy(aiPlateBoxJson = null))
         fakeGemini.simulatedPlateFailureReason = "http_503"
         val busyErr = pass.trackPlateForExistingSet(fallbackBundle.setId)
         assertTrue("expected service-busy message, got $busyErr", busyErr?.contains("busy", ignoreCase = true) == true)
         fakeGemini.simulatedPlateFailureReason = null
 
-        // PLT-7 on-demand backfill: trackPlateForExistingSet reuses stored aiRepTimesJson with 0 video debrief uploads
-        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(isStandard45cm = true)
-        database.dao().updateSet(fallbackSet.copy(aiPlateBoxJson = null))
+        // PLT-7 / PLT-11 on-demand backfill: trackPlateForExistingSet works EVEN WITH aiRepTimesJson = null
+        // and performs 0 full-video debrief uploads!
+        fakeGemini.simulatedPlateAnchor = fakeGemini.simulatedPlateAnchor!!.copy(
+            isStandard45cm = true,
+            estimatedDiameterCm = 45.0,
+            diameterConfidence = "HIGH"
+        )
+        database.dao().updateSet(fallbackSet.copy(aiPlateBoxJson = null, aiRepTimesJson = null))
         val debriefCallsBefore = fakeGemini.callCount
         val err = pass.trackPlateForExistingSet(fallbackBundle.setId)
         assertEquals(null, err)

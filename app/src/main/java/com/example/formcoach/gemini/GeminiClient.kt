@@ -1451,23 +1451,26 @@ class FakeGeminiClient(
         private set
     var simulatedFollowUpLatencyMs: Long = 900L
 
-    // PLT-1: single-frame barbell plate locator.
+    // PLT-1 / PLT-10: single-frame barbell plate locator.
     val recordedPlateLocatorRequests = mutableListOf<PlateLocatorRequest>()
     var simulatedPlateAnchor: PlateAnchorBox? = null
     var simulatedPlateFailureReason: String? = null
+    /** Optional per-model failure injection for testing the 3-model fallback chain (PLT-10). */
+    var simulatedPlateFailureByModel: Map<String, String> = emptyMap()
     var plateLocatorCallCount: Int = 0
         private set
 
     override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse {
         plateLocatorCallCount += 1
         recordedPlateLocatorRequests += request
-        simulatedPlateFailureReason?.let { reason ->
+        val reason = simulatedPlateFailureByModel[request.modelId] ?: simulatedPlateFailureReason
+        reason?.let { r ->
             return PlateLocatorResponse(
                 anchor = null,
                 usedGemini = false,
                 modelUsed = request.modelId,
                 latencyMs = 120L,
-                failureReason = reason
+                failureReason = r
             )
         }
         val anchor = simulatedPlateAnchor?.copy(timestampMs = request.anchorTimestampRawMs)

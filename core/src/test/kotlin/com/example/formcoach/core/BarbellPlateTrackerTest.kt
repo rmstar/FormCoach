@@ -10,6 +10,7 @@ import com.example.formcoach.core.gemini.SetAnalysisReason
 import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.gemini.SetTrustCheck
 import com.example.formcoach.core.pose.BarbellPlateTracker
+import com.example.formcoach.core.pose.PlateTrackSample
 import com.example.formcoach.core.pose.RgbFrame
 import com.example.formcoach.core.time.RecordingTimeMapping
 import com.example.formcoach.core.time.RestCompressionTable
@@ -362,8 +363,193 @@ class BarbellPlateTrackerTest {
         assertEquals(0.45, map["pltMinTrackConfidence"]!!, 1e-9)
         assertEquals(0.70, map["pltMinLockedRepFraction"]!!, 1e-9)
         assertEquals(270.0, map["pltTrackTargetWidthPx"]!!, 1e-9)
+        assertEquals(360.0, map["pltSmallPlateTargetWidthPx"]!!, 1e-9)
+        assertEquals(12.0, map["pltWaveHysteresisCm"]!!, 1e-9)
+        assertEquals(20.0, map["pltWaveMinRepRomCm"]!!, 1e-9)
+        assertEquals(0.55, map["pltWaveMinRomFractionOfP75"]!!, 1e-9)
         assertEquals(1.0, map["pltEnabled"]!!, 1e-9)
-        val updated = ThresholdConfig.fromMap(map + ("pltStandardPlateDiameterCm" to 40.0))
+        val updated = ThresholdConfig.fromMap(
+            map + mapOf(
+                "pltStandardPlateDiameterCm" to 40.0,
+                "pltSmallPlateTargetWidthPx" to 400.0,
+                "pltWaveHysteresisCm" to 10.0,
+                "pltWaveMinRepRomCm" to 18.0,
+                "pltWaveMinRomFractionOfP75" to 0.50
+            )
+        )
         assertEquals(40.0, updated.pltStandardPlateDiameterCm, 1e-9)
+        assertEquals(400.0, updated.pltSmallPlateTargetWidthPx, 1e-9)
+        assertEquals(10.0, updated.pltWaveHysteresisCm, 1e-9)
+        assertEquals(18.0, updated.pltWaveMinRepRomCm, 1e-9)
+        assertEquals(0.50, updated.pltWaveMinRomFractionOfP75, 1e-9)
+    }
+
+    @Test
+    fun `PLT-9 pure plate-wave segmentation counts 6 bench reps and rejects unrack and rerack`() {
+        // Synthetic 30 fps bench trajectory: unrack drop (10 cm) -> 6 full 36 cm reps -> rerack bump (8 cm)
+        val scalePxPerCm = 2.0
+        val topY = 180.0 // higher in frame = smaller pixel y
+        val samples = mutableListOf<PlateTrackSample>()
+        var tMs = 1_000L
+        fun appendSegment(startCm: Double, endCm: Double, durationMs: Long) {
+            val steps = (durationMs / 33L).toInt().coerceAtLeast(1)
+            for (s in 0 until steps) {
+                val frac = s.toDouble() / steps
+                val depthCm = startCm + (endCm - startCm) * (0.5 - 0.5 * kotlin.math.cos(Math.PI * frac))
+                samples += PlateTrackSample(
+                    timestampMs = tMs,
+                    centerX = 120.0,
+                    centerY = topY + depthCm * scalePxPerCm,
+                    confidence = 0.85,
+                    locked = true
+                )
+                tMs += 33L
+            }
+        }
+        // Rest in rack + small unrack jitter (10 cm < 20 cm min ROM)
+        appendSegment(0.0, 0.0, 600L)
+        appendSegment(0.0, 10.0, 400L)
+        appendSegment(10.0, 0.0, 400L)
+        appendSegment(0.0, 0.0, 500L)
+        // 6 full reps with progressive fatigue on ascent
+        val ascDurations = listOf(750L, 820L, 900L, 1020L, 1180L, 1400L)
+        for (ascMs in ascDurations) {
+            appendSegment(0.0, 36.0, 1100L)
+            appendSegment(36.0, 36.0, 120L)
+            appendSegment(36.0, 0.0, ascMs)
+            appendSegment(0.0, 0.0, 350L)
+        }
+        // Small rerack bump
+        appendSegment(0.0, 9.0, 350L)
+        appendSegment(9.0, 0.0, 400L)
+
+        val anchor = PlateAnchorBox(
+            timestampMs = 4_000L, left = 0.3, top = 0.3, right = 0.5, bottom = 0.5,
+            isStandard45cm = true, estimatedDiameterCm = 45.0, diameterConfidence = "HIGH"
+        )
+        val result = BarbellPlateTracker.extractReps(
+            samples = samples,
+            repWindowsRawMs = emptyList(), // PLT-9: zero Gemini rep_times!
+            liftType = LiftType.BENCH_PRESS,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, tMs, RestCompressionTable.identity(tMs)),
+            thresholds = ThresholdConfig.DEFAULTS,
+            anchorBox = anchor,
+            preferWaveSegmentation = true
+        )
+        assertTrue("Expected usable wave result, got ${result.rejectionReason}", result.usable)
+        assertEquals(6, result.reps.size)
+        assertEquals("standard_45cm", result.scaleSource)
+        assertTrue(result.reps.all { it.romCm in 32.0..40.0 })
+        // Progressive fatigue preserved: rep 1 faster than rep 6
+        assertTrue(
+            "Expected fatigue: rep1=${result.reps.first().meanConcentricVelocityMpS} > rep6=${result.reps.last().meanConcentricVelocityMpS}",
+            result.reps.first().meanConcentricVelocityMpS > result.reps.last().meanConcentricVelocityMpS * 1.4
+        )
+    }
+
+    @Test
+    fun `PLT-9 wave segmentation distinguishes floor deadlift from top-down RDL and handles OHP`() {
+        val scalePxPerCm = 2.0
+        fun buildWave(startBottom: Boolean, repCount: Int, romCm: Double): List<PlateTrackSample> {
+            val baseY = if (startBottom) 320.0 else 200.0
+            val samples = mutableListOf<PlateTrackSample>()
+            var tMs = 1_000L
+            fun seg(startOffsetCm: Double, endOffsetCm: Double, ms: Long) {
+                val n = (ms / 33L).toInt().coerceAtLeast(1)
+                for (i in 0 until n) {
+                    val f = i.toDouble() / n
+                    val d = startOffsetCm + (endOffsetCm - startOffsetCm) * (0.5 - 0.5 * kotlin.math.cos(Math.PI * f))
+                    samples += PlateTrackSample(tMs, 100.0, baseY + d * scalePxPerCm, 0.85, true)
+                    tMs += 33L
+                }
+            }
+            seg(0.0, 0.0, 1200L)
+            repeat(repCount) {
+                if (startBottom) {
+                    // Bottom -> up (-romCm) -> back to floor (0)
+                    seg(0.0, -romCm, 1000L)
+                    seg(-romCm, -romCm, 200L)
+                    seg(-romCm, 0.0, 900L)
+                    seg(0.0, 0.0, 600L)
+                } else {
+                    // Top -> down (+romCm) -> back to top (0)
+                    seg(0.0, romCm, 1300L)
+                    seg(romCm, romCm, 150L)
+                    seg(romCm, 0.0, 1000L)
+                    seg(0.0, 0.0, 500L)
+                }
+            }
+            return samples
+        }
+
+        // Floor Deadlift (starts at bottom)
+        val dlSamples = buildWave(startBottom = true, repCount = 3, romCm = 48.0)
+        val dlWaves = BarbellPlateTracker.segmentRepsFromTrajectory(dlSamples, LiftType.DEADLIFT, scalePxPerCm)
+        assertEquals(3, dlWaves.size)
+
+        // RDL (starts at top, classified as LiftType.DEADLIFT — wave segmenter auto-detects top-start!)
+        val rdlSamples = buildWave(startBottom = false, repCount = 5, romCm = 44.0)
+        val rdlWaves = BarbellPlateTracker.segmentRepsFromTrajectory(rdlSamples, LiftType.DEADLIFT, scalePxPerCm)
+        assertEquals(5, rdlWaves.size)
+
+        // Overhead Press (starts at shoulders/bottom, presses up)
+        val ohpSamples = buildWave(startBottom = true, repCount = 4, romCm = 52.0)
+        val ohpWaves = BarbellPlateTracker.segmentRepsFromTrajectory(ohpSamples, LiftType.OVERHEAD_PRESS, scalePxPerCm)
+        assertEquals(4, ohpWaves.size)
+    }
+
+    @Test
+    fun `PLT-13 3-tier ruler supports small metal plates and rejects uncalibrated low confidence`() {
+        val t = ThresholdConfig.DEFAULTS
+
+        // Tier 1: Standard 45 cm plate -> plateHeightPx / 45.0
+        val box45 = PlateAnchorBox(1000L, 0.3, 0.3, 0.5, 0.5, isStandard45cm = true, estimatedDiameterCm = 45.0, diameterConfidence = "HIGH")
+        val r1 = BarbellPlateTracker.resolveScalePxPerCm(90, box45, poseScaleInTrackFramePxPerCm = 1.9, poseSizeReliable = true, thresholds = t)
+        assertNotNull(r1)
+        assertEquals(2.0, r1!!.scalePxPerCm, 1e-6)
+        assertEquals("standard_45cm", r1.source)
+
+        // Tier 2: 10 lb metal plate (~23 cm) with HIGH confidence -> 46px / 23cm = 2.0 px/cm
+        val box10lb = PlateAnchorBox(1000L, 0.3, 0.3, 0.38, 0.40, isStandard45cm = false, estimatedDiameterCm = 23.0, diameterConfidence = "HIGH")
+        val r2 = BarbellPlateTracker.resolveScalePxPerCm(46, box10lb, poseScaleInTrackFramePxPerCm = null, poseSizeReliable = false, thresholds = t)
+        assertNotNull(r2)
+        assertEquals(2.0, r2!!.scalePxPerCm, 1e-6)
+        assertEquals("small_plate_estimated", r2.source)
+
+        // Tier 2 verified: MEDIUM confidence 10 lb plate agrees with steady pose scale -> keeps plate scale
+        val box10lbMed = box10lb.copy(diameterConfidence = "MEDIUM")
+        val r2Verified = BarbellPlateTracker.resolveScalePxPerCm(46, box10lbMed, poseScaleInTrackFramePxPerCm = 1.9, poseSizeReliable = true, thresholds = t)
+        assertNotNull(r2Verified)
+        assertEquals(2.0, r2Verified!!.scalePxPerCm, 1e-6)
+        assertEquals("small_plate_verified", r2Verified.source)
+
+        // Tier 2 override: MEDIUM confidence 5 lb plate disagrees >35% with steady pose scale -> trusts steady pose scale!
+        val box5lbMed = PlateAnchorBox(1000L, 0.3, 0.3, 0.36, 0.38, isStandard45cm = false, estimatedDiameterCm = 18.0, diameterConfidence = "MEDIUM")
+        val r2Pose = BarbellPlateTracker.resolveScalePxPerCm(42, box5lbMed, poseScaleInTrackFramePxPerCm = 1.2, poseSizeReliable = true, thresholds = t)
+        assertNotNull(r2Pose)
+        assertEquals(1.2, r2Pose!!.scalePxPerCm, 1e-6)
+        assertEquals("standing_height_override", r2Pose.source)
+
+        // Tier 3: LOW confidence + steady pose scale -> uses pose scale
+        val boxLow = PlateAnchorBox(1000L, 0.3, 0.3, 0.35, 0.37, isStandard45cm = false, estimatedDiameterCm = 20.0, diameterConfidence = "LOW")
+        val r3 = BarbellPlateTracker.resolveScalePxPerCm(40, boxLow, poseScaleInTrackFramePxPerCm = 2.1, poseSizeReliable = true, thresholds = t)
+        assertNotNull(r3)
+        assertEquals(2.1, r3!!.scalePxPerCm, 1e-6)
+        assertEquals("standing_height_fallback", r3.source)
+
+        // CUE-7: LOW confidence AND unsteady/missing pose scale -> returns null (never fabricate!)
+        val rFail = BarbellPlateTracker.resolveScalePxPerCm(40, boxLow, poseScaleInTrackFramePxPerCm = 2.1, poseSizeReliable = false, thresholds = t)
+        assertNull(rFail)
+
+        // PlateAnchorContract parses small 5 lb plate box (height 3.2% of frame) + new fields
+        val smallJson = """{"box_2d":[410,480,442,508],"is_standard_45cm":false,"estimated_diameter_cm":20.5,"diameter_confidence":"HIGH","label":"small blue 5lb metal change plate"}"""
+        val parsedSmall = PlateAnchorContract.parseCandidateJson(smallJson, 5_000L)
+        assertNotNull(parsedSmall)
+        assertFalse(parsedSmall!!.isStandard45cm)
+        assertEquals(20.5, parsedSmall.estimatedDiameterCm!!, 1e-6)
+        assertEquals("HIGH", parsedSmall.diameterConfidence)
+        assertEquals(parsedSmall, PlateAnchorContract.decode(PlateAnchorContract.encode(parsedSmall)))
     }
 }

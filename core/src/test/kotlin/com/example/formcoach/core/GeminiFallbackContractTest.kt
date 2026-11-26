@@ -78,10 +78,13 @@ class GeminiFallbackContractTest {
         assertNull(validate(report(detectedLift = "kettlebell swing")).detectedLift)
         assertEquals(LiftType.BACK_SQUAT, validate(report(detectedLift = "back squat")).detectedLift)
 
-        // Rep times that do not add up to the count are not shown at all.
+        // Rep times that do not add up to the count are not shown at all (FB-3), while usableRepTimes
+        // retains valid non-backwards ranges as optional plate-tracker anchor hints (PLT-10).
         val twoTimesForThreeReps = validate(report(repTimes = listOf(IssueTimestampRangeDto(5.0, 8.5), IssueTimestampRangeDto(11.0, 14.5))))
         assertTrue(twoTimesForThreeReps.isValid)
         assertTrue(twoTimesForThreeReps.repTimes.isEmpty())
+        assertEquals(2, twoTimesForThreeReps.usableRepTimes.size)
+        assertEquals(listOf(7_000L to 10_500L, 13_000L to 16_500L), twoTimesForThreeReps.usableRepTimes.map { it.rawStartMs to it.rawEndMs })
         // A backwards entry is dropped, which leaves too few.
         val backwards = validate(report(repTimes = listOf(IssueTimestampRangeDto(5.0, 8.5), IssueTimestampRangeDto(14.5, 11.0), IssueTimestampRangeDto(17.0, 20.5))))
         assertTrue(backwards.isValid)

@@ -275,6 +275,11 @@ fun FramingGuideCard(
                     fontSize = 11.sp
                 )
             }
+            Text(
+                text = "Bar speed & path track the barbell plate directly — keep the nearest weight plate visible in frame.",
+                color = Color(0xFF7DD3FC),
+                fontSize = 11.sp
+            )
         }
     }
 }

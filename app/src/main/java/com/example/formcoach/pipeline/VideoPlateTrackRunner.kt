@@ -17,13 +17,16 @@ import com.example.formcoach.core.pose.RgbFrame
 import com.example.formcoach.core.time.RecordingTimeMapping
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * PLT-1..PLT-5: Extracts the single upright JPEG anchor frame (OPTION_CLOSEST) and streams the recorded video
- * through [BarbellPlateTracker] with bounded memory (<25 MB) to measure every barbell rep.
+ * PLT-1..PLT-5, PLT-9..PLT-13: Extracts the single upright JPEG anchor frame (OPTION_CLOSEST),
+ * optionally selects a peak-motion anchor frame directly from video without Gemini `rep_times`,
+ * and streams the recorded video through [BarbellPlateTracker] with bounded memory (<35 MB)
+ * to measure every barbell rep across all plate sizes.
  */
 interface PlateTrackRunner {
     fun extractAnchorJpegBytes(
@@ -32,6 +35,17 @@ interface PlateTrackRunner {
         clipOriginRawMs: Long
     ): ByteArray?
 
+    /**
+     * PLT-10: Scans the video on-device at ~2 fps (tiny ~90p frames) to locate the active motion
+     * window and a crisp mid-rep peak-motion anchor timestamp in raw recording time `t_rec`,
+     * requiring zero MediaPipe landmarks and zero Gemini `rep_times`.
+     * Returns `Pair(firstActiveRawMs, anchorRawMs)` or `null` if the video cannot be scanned.
+     */
+    fun findPeakMotionAnchorRawMs(
+        videoFile: File,
+        clipOriginRawMs: Long
+    ): Pair<Long, Long>? = null
+
     fun trackPlate(
         videoFile: File,
         anchorBox: PlateAnchorBox,
@@ -39,7 +53,10 @@ interface PlateTrackRunner {
         liftType: LiftType,
         clipOriginRawMs: Long,
         timeMapping: RecordingTimeMapping,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        poseScaleNormPerCm: Double? = null,
+        poseSizeReliable: Boolean = false,
+        preferWaveSegmentation: Boolean = true
     ): PlateTrackedSetResult
 }
 
@@ -47,8 +64,11 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
     private const val TAG = "VideoPlateTrackRunner"
     private const val ANCHOR_MAX_EDGE_PX = 768
     private const val ANCHOR_JPEG_QUALITY = 88
-    private const val PRE_ANCHOR_BUFFER_CAP = 120
-    private const val WINDOW_PAD_MS = 700L
+    private const val BACKWARD_CHUNK_MS = 1_500L
+    private const val MAX_FULL_SCAN_DURATION_MS = 90_000L
+    private const val SMALL_PLATE_HEIGHT_FRAC_THRESHOLD = 0.08
+    private const val MOTION_SCAN_STEP_MS = 500L
+    private const val MOTION_SCAN_SHORT_EDGE_PX = 90
 
     /**
      * PLT-1: Decodes the exact frame at [anchorTimestampRawMs] using `OPTION_CLOSEST` (never sync-frame),
@@ -97,6 +117,117 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
         }
     }
 
+    /**
+     * PLT-10: Lightweight ~2 fps frame-difference scan (~90p) to pick a clean mid-rep anchor frame
+     * directly from motion energy, independent of MediaPipe landmarks and Gemini `rep_times`.
+     */
+    override fun findPeakMotionAnchorRawMs(
+        videoFile: File,
+        clipOriginRawMs: Long
+    ): Pair<Long, Long>? {
+        if (!videoFile.exists() || videoFile.length() < 1024L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (durMs < 500L) return null
+            val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1080
+            val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dispW = if (rot == 90 || rot == 270) metaH else metaW
+            val dispH = if (rot == 90 || rot == 270) metaW else metaH
+            val scale = min(1.0, MOTION_SCAN_SHORT_EDGE_PX.toDouble() / min(dispW, dispH).coerceAtLeast(1))
+            val outW = (dispW * scale).roundToInt().coerceAtLeast(64)
+            val outH = (dispH * scale).roundToInt().coerceAtLeast(64)
+
+            val times = ArrayList<Long>()
+            val energies = ArrayList<Double>()
+            var prevLuma: IntArray? = null
+            var tMs = 0L
+            while (tMs <= durMs) {
+                val rawBmp = retriever.getScaledFrameAtTime(
+                    tMs * 1000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                    outW,
+                    outH
+                )
+                if (rawBmp != null) {
+                    val bmp = if (rawBmp.config != Bitmap.Config.ARGB_8888) {
+                        val c = rawBmp.copy(Bitmap.Config.ARGB_8888, false)
+                        rawBmp.recycle()
+                        c
+                    } else rawBmp
+                    val bw = bmp.width
+                    val bh = bmp.height
+                    val px = IntArray(bw * bh)
+                    bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+                    bmp.recycle()
+                    val luma = IntArray(px.size) { i ->
+                        val c = px[i]
+                        (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                    }
+                    val prev = prevLuma
+                    val energy = if (prev != null && prev.size == luma.size) {
+                        var sum = 0L
+                        for (i in luma.indices) sum += abs(luma[i] - prev[i])
+                        sum.toDouble() / luma.size
+                    } else 0.0
+                    prevLuma = luma
+                    times.add(tMs)
+                    energies.add(energy)
+                }
+                tMs += MOTION_SCAN_STEP_MS
+            }
+            if (times.size < 3) {
+                val mid = durMs / 2L
+                return (clipOriginRawMs) to (clipOriginRawMs + mid)
+            }
+            // 3-point smoothed motion energy, excluding the very first/last 0.8s (camera walk-in/out)
+            val edgePadMs = if (durMs > 5_000L) 800L else 0L
+            val smoothed = DoubleArray(energies.size) { i ->
+                val a = energies[max(0, i - 1)]
+                val b = energies[i]
+                val c = energies[min(energies.lastIndex, i + 1)]
+                0.25 * a + 0.50 * b + 0.25 * c
+            }
+            var bestIdx = times.size / 2
+            var maxEnergy = -1.0
+            for (i in times.indices) {
+                if (times[i] < edgePadMs || times[i] > durMs - edgePadMs) continue
+                if (smoothed[i] > maxEnergy) {
+                    maxEnergy = smoothed[i]
+                    bestIdx = i
+                }
+            }
+            if (maxEnergy < 1.2) {
+                val mid = durMs / 2L
+                return clipOriginRawMs to (clipOriginRawMs + mid)
+            }
+            val activeThresh = maxEnergy * 0.30
+            val firstActiveIdx = times.indices.firstOrNull {
+                times[it] >= edgePadMs && smoothed[it] >= activeThresh
+            } ?: bestIdx
+            val firstActiveClipMs = times[firstActiveIdx]
+            // Prefer the peak motion frame in the opening 5 s of active motion (usually mid-rep 1 or 2)
+            val earlyWindowEnd = min(durMs - edgePadMs, firstActiveClipMs + 5_000L)
+            var anchorIdx = bestIdx
+            var earlyMax = -1.0
+            for (i in firstActiveIdx..times.lastIndex) {
+                if (times[i] > earlyWindowEnd) break
+                if (smoothed[i] > earlyMax) {
+                    earlyMax = smoothed[i]
+                    anchorIdx = i
+                }
+            }
+            (clipOriginRawMs + firstActiveClipMs) to (clipOriginRawMs + times[anchorIdx])
+        } catch (t: Throwable) {
+            Log.w(TAG, "findPeakMotionAnchorRawMs failed for ${videoFile.name}", t)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     override fun trackPlate(
         videoFile: File,
         anchorBox: PlateAnchorBox,
@@ -104,20 +235,47 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
         liftType: LiftType,
         clipOriginRawMs: Long,
         timeMapping: RecordingTimeMapping,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        poseScaleNormPerCm: Double?,
+        poseSizeReliable: Boolean,
+        preferWaveSegmentation: Boolean
     ): PlateTrackedSetResult {
-        if (!anchorBox.isStandard45cm) {
-            return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "non_standard_plate")
+        if (!videoFile.exists() || videoFile.length() < 1024L) {
+            return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "missing_video")
         }
-        if (!videoFile.exists() || videoFile.length() < 1024L || repWindowsRawMs.isEmpty()) {
+        if (!preferWaveSegmentation && repWindowsRawMs.isEmpty()) {
             return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "missing_video_or_reps")
         }
 
-        val minRawMs = min(anchorBox.timestampMs, repWindowsRawMs.minOf { it.startMs })
-        val maxRawMs = max(anchorBox.timestampMs, repWindowsRawMs.maxOf { it.endMs })
-        val firstClipMs = (minRawMs - clipOriginRawMs - WINDOW_PAD_MS).coerceAtLeast(0L)
-        val lastClipMs = (maxRawMs - clipOriginRawMs + WINDOW_PAD_MS).coerceAtLeast(firstClipMs + 500L)
-        val targetShortEdge = thresholds.pltTrackTargetWidthPx.roundToInt().coerceIn(160, 480)
+        val videoDurMs = readVideoDurationMs(videoFile).coerceAtLeast(1_000L)
+        val anchorClipMs = (anchorBox.timestampMs - clipOriginRawMs).coerceIn(0L, (videoDurMs - 33L).coerceAtLeast(0L))
+
+        // PLT-9: When wave segmentation is enabled (default), track the full stored clip (capped at 90s around
+        // the anchor if untrimmed) so every rep is captured even when Gemini rep_times is empty or misses a rep.
+        val firstClipMs: Long
+        val lastClipMs: Long
+        if (preferWaveSegmentation || repWindowsRawMs.isEmpty()) {
+            if (videoDurMs <= MAX_FULL_SCAN_DURATION_MS) {
+                firstClipMs = 0L
+                lastClipMs = videoDurMs
+            } else {
+                firstClipMs = (anchorClipMs - MAX_FULL_SCAN_DURATION_MS / 2L).coerceAtLeast(0L)
+                lastClipMs = min(videoDurMs, firstClipMs + MAX_FULL_SCAN_DURATION_MS)
+            }
+        } else {
+            val minRawMs = min(anchorBox.timestampMs, repWindowsRawMs.minOf { it.startMs })
+            val maxRawMs = max(anchorBox.timestampMs, repWindowsRawMs.maxOf { it.endMs })
+            firstClipMs = (minRawMs - clipOriginRawMs - 700L).coerceAtLeast(0L)
+            lastClipMs = min(videoDurMs, (maxRawMs - clipOriginRawMs + 700L).coerceAtLeast(firstClipMs + 500L))
+        }
+
+        // PLT-13: Adaptive resolution — boost to 360p when tracking smaller plates (< 8% of frame height).
+        val baseShortEdge = if (anchorBox.heightFrac < SMALL_PLATE_HEIGHT_FRAC_THRESHOLD) {
+            thresholds.pltSmallPlateTargetWidthPx
+        } else {
+            thresholds.pltTrackTargetWidthPx
+        }
+        val targetShortEdge = baseShortEdge.roundToInt().coerceIn(160, 480)
 
         val codecResult = runCatching {
             trackViaMediaCodec(
@@ -126,11 +284,15 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 repWindowsRawMs = repWindowsRawMs,
                 liftType = liftType,
                 clipOriginRawMs = clipOriginRawMs,
+                anchorClipMs = anchorClipMs,
                 firstClipMs = firstClipMs,
                 lastClipMs = lastClipMs,
                 targetShortEdge = targetShortEdge,
                 timeMapping = timeMapping,
-                thresholds = thresholds
+                thresholds = thresholds,
+                poseScaleNormPerCm = poseScaleNormPerCm,
+                poseSizeReliable = poseSizeReliable,
+                preferWaveSegmentation = preferWaveSegmentation
             )
         }.onFailure {
             Log.w(TAG, "MediaCodec plate track failed on ${videoFile.name}; trying retriever fallback", it)
@@ -146,25 +308,51 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             repWindowsRawMs = repWindowsRawMs,
             liftType = liftType,
             clipOriginRawMs = clipOriginRawMs,
+            anchorClipMs = anchorClipMs,
             firstClipMs = firstClipMs,
             lastClipMs = lastClipMs,
             targetShortEdge = targetShortEdge,
             timeMapping = timeMapping,
-            thresholds = thresholds
+            thresholds = thresholds,
+            poseScaleNormPerCm = poseScaleNormPerCm,
+            poseSizeReliable = poseSizeReliable,
+            preferWaveSegmentation = preferWaveSegmentation
         )
     }
 
+    private fun readVideoDurationMs(videoFile: File): Long {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(videoFile.absolutePath)
+            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    /**
+     * PLT-2 / PLT-9: Two-pass bounded-memory MediaCodec tracker:
+     * 1) Forward pass from [anchorClipMs] to [lastClipMs] using a single reusable RGB buffer (<1 MB).
+     * 2) Chunked backward pass from [anchorClipMs] back to [firstClipMs] in 1.5s chunks (<30 MB peak)
+     *    so arbitrarily long clips with a mid-video anchor never drop pre-anchor reps or risk OOM.
+     */
     private fun trackViaMediaCodec(
         videoFile: File,
         anchorBox: PlateAnchorBox,
         repWindowsRawMs: List<AiRepTime>,
         liftType: LiftType,
         clipOriginRawMs: Long,
+        anchorClipMs: Long,
         firstClipMs: Long,
         lastClipMs: Long,
         targetShortEdge: Int,
         timeMapping: RecordingTimeMapping,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        poseScaleNormPerCm: Double?,
+        poseSizeReliable: Boolean,
+        preferWaveSegmentation: Boolean
     ): PlateTrackedSetResult {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -199,96 +387,122 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            extractor.seekTo(firstClipMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            fun decodeWindow(
+                windowStartClipMs: Long,
+                windowEndClipMs: Long,
+                onFrame: (clipMs: Long, image: Image) -> Unit
+            ) {
+                extractor.seekTo(windowStartClipMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                val bufferInfo = MediaCodec.BufferInfo()
+                var inputDone = false
+                var pendingEos = false
+                var outputDone = false
+                var drainTriesAfterEos = 0
+                var lastDecodedClipMs = Long.MIN_VALUE
 
-            val bufferInfo = MediaCodec.BufferInfo()
-            var inputDone = false
-            var pendingEos = false
-            var outputDone = false
-            var drainTriesAfterEos = 0
-            var session: BarbellPlateTracker.Session? = null
-            val preAnchor = ArrayDeque<RgbFrame>(64)
-            val reusableRgb = ByteArray(outW * outH * 3)
-            var lastDecodedClipMs = Long.MIN_VALUE
-
-            while (!outputDone) {
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(10_000L)
-                    if (inIdx >= 0) {
-                        if (pendingEos) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            val inBuf = codec.getInputBuffer(inIdx)!!
-                            val sampleSize = extractor.readSampleData(inBuf, 0)
-                            if (sampleSize < 0) {
+                while (!outputDone) {
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            if (pendingEos) {
                                 codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                val ptsUs = extractor.sampleTime
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
-                                extractor.advance()
-                                if (ptsUs / 1000L > lastClipMs + 500L) {
-                                    pendingEos = true
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
-                if (outIdx >= 0) {
-                    drainTriesAfterEos = 0
-                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val clipMs = bufferInfo.presentationTimeUs / 1000L
-                    if (bufferInfo.size > 0 && clipMs in firstClipMs..lastClipMs && clipMs > lastDecodedClipMs) {
-                        lastDecodedClipMs = clipMs
-                        val rawTsMs = clipMs + clipOriginRawMs
-                        val img = codec.getOutputImage(outIdx)
-                        if (img != null) {
-                            try {
-                                if (session == null) {
-                                    val buf = ByteArray(outW * outH * 3)
-                                    yuvImageToUprightRgb(img, rotation, outW, outH, buf)
-                                    val frame = RgbFrame(rawTsMs, outW, outH, buf)
-                                    if (rawTsMs >= anchorBox.timestampMs) {
-                                        val s = BarbellPlateTracker.Session(frame, anchorBox, thresholds)
-                                        s.trackBackward(preAnchor.toList())
-                                        preAnchor.clear()
-                                        session = s
-                                    } else {
-                                        if (preAnchor.size >= PRE_ANCHOR_BUFFER_CAP) preAnchor.removeFirst()
-                                        preAnchor.addLast(frame)
-                                    }
+                                val inBuf = codec.getInputBuffer(inIdx)!!
+                                val sampleSize = extractor.readSampleData(inBuf, 0)
+                                if (sampleSize < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
                                 } else {
-                                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb)
-                                    session.trackForward(RgbFrame(rawTsMs, outW, outH, reusableRgb))
+                                    val ptsUs = extractor.sampleTime
+                                    codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                    extractor.advance()
+                                    if (ptsUs / 1000L > windowEndClipMs + 500L) {
+                                        pendingEos = true
+                                    }
                                 }
-                            } finally {
-                                img.close()
                             }
                         }
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if (isEos || clipMs > lastClipMs) {
-                        outputDone = true
-                    }
-                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
-                    drainTriesAfterEos += 1
-                    if (drainTriesAfterEos >= 30) {
-                        outputDone = true
+
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                    if (outIdx >= 0) {
+                        drainTriesAfterEos = 0
+                        val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val clipMs = bufferInfo.presentationTimeUs / 1000L
+                        if (bufferInfo.size > 0 && clipMs in windowStartClipMs..windowEndClipMs && clipMs > lastDecodedClipMs) {
+                            lastDecodedClipMs = clipMs
+                            val img = codec.getOutputImage(outIdx)
+                            if (img != null) {
+                                try {
+                                    onFrame(clipMs, img)
+                                } finally {
+                                    img.close()
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if (isEos || clipMs > windowEndClipMs) {
+                            outputDone = true
+                        }
+                    } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
+                        drainTriesAfterEos += 1
+                        if (drainTriesAfterEos >= 30) {
+                            outputDone = true
+                        }
                     }
                 }
             }
 
-            // If anchor timestamp was slightly after the last decoded frame, initialize on the last pre-anchor frame
-            val finalSession = session ?: preAnchor.lastOrNull()?.let { lastFrame ->
-                val s = BarbellPlateTracker.Session(lastFrame, anchorBox, thresholds)
-                val prior = preAnchor.toList().dropLast(1)
-                if (prior.isNotEmpty()) s.trackBackward(prior)
-                s
+            // Pass 1: anchorClipMs -> lastClipMs (zero frame buffering, 1 reusable RGB buffer)
+            var session: BarbellPlateTracker.Session? = null
+            var lastFallbackFrame: RgbFrame? = null
+            val reusableRgb = ByteArray(outW * outH * 3)
+            val pass1StartMs = max(firstClipMs, anchorClipMs - 150L)
+            decodeWindow(pass1StartMs, lastClipMs) { clipMs, img ->
+                val rawTsMs = clipMs + clipOriginRawMs
+                if (session == null) {
+                    if (clipMs >= anchorClipMs) {
+                        val anchorBuf = ByteArray(outW * outH * 3)
+                        yuvImageToUprightRgb(img, rotation, outW, outH, anchorBuf)
+                        session = BarbellPlateTracker.Session(RgbFrame(rawTsMs, outW, outH, anchorBuf), anchorBox, thresholds)
+                    } else {
+                        val fb = ByteArray(outW * outH * 3)
+                        yuvImageToUprightRgb(img, rotation, outW, outH, fb)
+                        lastFallbackFrame = RgbFrame(rawTsMs, outW, outH, fb)
+                    }
+                } else {
+                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb)
+                    session!!.trackForward(RgbFrame(rawTsMs, outW, outH, reusableRgb))
+                }
+            }
+
+            val finalSession = session ?: lastFallbackFrame?.let { lf ->
+                BarbellPlateTracker.Session(lf, anchorBox, thresholds)
             } ?: return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "no_frames_decoded")
 
+            // Pass 2: Chunked backward pass from anchor back to firstClipMs in 1.5s slices
+            val anchorActualClipMs = (finalSession.anchorTimestampMs - clipOriginRawMs).coerceAtLeast(firstClipMs)
+            var chunkEndMs = anchorActualClipMs
+            while (chunkEndMs > firstClipMs) {
+                val chunkStartMs = max(firstClipMs, chunkEndMs - BACKWARD_CHUNK_MS)
+                val chunkFrames = ArrayList<RgbFrame>(60)
+                codec.flush()
+                decodeWindow(chunkStartMs, chunkEndMs) { clipMs, img ->
+                    val rawTsMs = clipMs + clipOriginRawMs
+                    if (rawTsMs < finalSession.anchorTimestampMs) {
+                        val buf = ByteArray(outW * outH * 3)
+                        yuvImageToUprightRgb(img, rotation, outW, outH, buf)
+                        chunkFrames.add(RgbFrame(rawTsMs, outW, outH, buf))
+                    }
+                }
+                if (chunkFrames.isNotEmpty()) {
+                    finalSession.trackBackwardChunk(chunkFrames)
+                }
+                chunkEndMs = chunkStartMs
+            }
+
+            val poseScaleInTrackPxPerCm = poseScaleNormPerCm?.takeIf { it > 0.0 }?.times(outH.toDouble())
             return BarbellPlateTracker.extractReps(
                 samples = finalSession.allSamples(),
                 repWindowsRawMs = repWindowsRawMs,
@@ -296,7 +510,11 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 plateHeightPx = finalSession.boxHeightPx,
                 isStandard45cm = anchorBox.isStandard45cm,
                 timeMapping = timeMapping,
-                thresholds = thresholds
+                thresholds = thresholds,
+                anchorBox = anchorBox,
+                poseScaleInTrackFramePxPerCm = poseScaleInTrackPxPerCm,
+                poseSizeReliable = poseSizeReliable,
+                preferWaveSegmentation = preferWaveSegmentation
             )
         } finally {
             runCatching { codec?.stop() }
@@ -311,11 +529,15 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
         repWindowsRawMs: List<AiRepTime>,
         liftType: LiftType,
         clipOriginRawMs: Long,
+        anchorClipMs: Long,
         firstClipMs: Long,
         lastClipMs: Long,
         targetShortEdge: Int,
         timeMapping: RecordingTimeMapping,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        poseScaleNormPerCm: Double?,
+        poseSizeReliable: Boolean,
+        preferWaveSegmentation: Boolean
     ): PlateTrackedSetResult {
         val retriever = MediaMetadataRetriever()
         return try {
@@ -330,61 +552,50 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             val outW = (dispW * scale).roundToInt().coerceAtLeast(96)
             val outH = (dispH * scale).roundToInt().coerceAtLeast(96)
 
-            val endMs = min(lastClipMs, durMs)
-            val stepMs = 50L
-            var session: BarbellPlateTracker.Session? = null
-            val preAnchor = ArrayDeque<RgbFrame>(64)
-            var tMs = firstClipMs
-            while (tMs <= endMs) {
+            fun fetchRgbFrame(tMs: Long): RgbFrame? {
                 val rawBmp = retriever.getScaledFrameAtTime(
                     tMs * 1000L,
                     MediaMetadataRetriever.OPTION_CLOSEST,
                     outW,
                     outH
-                )
-                if (rawBmp != null) {
-                    val bmp = if (rawBmp.config != Bitmap.Config.ARGB_8888) {
-                        val c = rawBmp.copy(Bitmap.Config.ARGB_8888, false)
-                        rawBmp.recycle()
-                        c
-                    } else rawBmp
-                    val bw = bmp.width
-                    val bh = bmp.height
-                    val pixels = IntArray(bw * bh)
-                    bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
-                    bmp.recycle()
-                    val rgb = ByteArray(bw * bh * 3)
-                    var k = 0
-                    for (px in pixels) {
-                        rgb[k++] = ((px shr 16) and 0xFF).toByte()
-                        rgb[k++] = ((px shr 8) and 0xFF).toByte()
-                        rgb[k++] = (px and 0xFF).toByte()
-                    }
-                    val rawTs = tMs + clipOriginRawMs
-                    val frame = RgbFrame(rawTs, bw, bh, rgb)
-                    if (session == null) {
-                        if (rawTs >= anchorBox.timestampMs) {
-                            val s = BarbellPlateTracker.Session(frame, anchorBox, thresholds)
-                            s.trackBackward(preAnchor.toList())
-                            preAnchor.clear()
-                            session = s
-                        } else {
-                            if (preAnchor.size >= PRE_ANCHOR_BUFFER_CAP) preAnchor.removeFirst()
-                            preAnchor.addLast(frame)
-                        }
-                    } else {
-                        session.trackForward(frame)
-                    }
+                ) ?: return null
+                val bmp = if (rawBmp.config != Bitmap.Config.ARGB_8888) {
+                    val c = rawBmp.copy(Bitmap.Config.ARGB_8888, false)
+                    rawBmp.recycle()
+                    c
+                } else rawBmp
+                val bw = bmp.width
+                val bh = bmp.height
+                val pixels = IntArray(bw * bh)
+                bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
+                bmp.recycle()
+                val rgb = ByteArray(bw * bh * 3)
+                var k = 0
+                for (px in pixels) {
+                    rgb[k++] = ((px shr 16) and 0xFF).toByte()
+                    rgb[k++] = ((px shr 8) and 0xFF).toByte()
+                    rgb[k++] = (px and 0xFF).toByte()
                 }
+                return RgbFrame(tMs + clipOriginRawMs, bw, bh, rgb)
+            }
+
+            val endMs = min(lastClipMs, durMs)
+            val stepMs = 50L
+            val anchorFrame = fetchRgbFrame(anchorClipMs.coerceIn(firstClipMs, endMs))
+                ?: return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "retriever_no_frames")
+            val finalSession = BarbellPlateTracker.Session(anchorFrame, anchorBox, thresholds)
+            var tMs = anchorClipMs + stepMs
+            while (tMs <= endMs) {
+                fetchRgbFrame(tMs)?.let { finalSession.trackForward(it) }
                 tMs += stepMs
             }
-            val finalSession = session ?: preAnchor.lastOrNull()?.let { lastFrame ->
-                val s = BarbellPlateTracker.Session(lastFrame, anchorBox, thresholds)
-                val prior = preAnchor.toList().dropLast(1)
-                if (prior.isNotEmpty()) s.trackBackward(prior)
-                s
-            } ?: return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "retriever_no_frames")
+            var bMs = anchorClipMs - stepMs
+            while (bMs >= firstClipMs) {
+                fetchRgbFrame(bMs)?.let { finalSession.trackBackwardChunk(listOf(it)) }
+                bMs -= stepMs
+            }
 
+            val poseScaleInTrackPxPerCm = poseScaleNormPerCm?.takeIf { it > 0.0 }?.times(outH.toDouble())
             BarbellPlateTracker.extractReps(
                 samples = finalSession.allSamples(),
                 repWindowsRawMs = repWindowsRawMs,
@@ -392,7 +603,11 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 plateHeightPx = finalSession.boxHeightPx,
                 isStandard45cm = anchorBox.isStandard45cm,
                 timeMapping = timeMapping,
-                thresholds = thresholds
+                thresholds = thresholds,
+                anchorBox = anchorBox,
+                poseScaleInTrackFramePxPerCm = poseScaleInTrackPxPerCm,
+                poseSizeReliable = poseSizeReliable,
+                preferWaveSegmentation = preferWaveSegmentation
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Retriever fallback failed for ${videoFile.name}", t)

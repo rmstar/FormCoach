@@ -53,6 +53,7 @@ import com.example.formcoach.core.pose.Landmark2D
 import com.example.formcoach.core.pose.Landmark3D
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.StandingSize
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.FaultMoments
@@ -60,6 +61,7 @@ import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SetRuleEvaluation
 import com.example.formcoach.core.state.BenchClassificationResult
 import com.example.formcoach.core.state.BenchVariantClassifier
+import com.example.formcoach.core.state.CountOnlyRepEstimate
 import com.example.formcoach.core.state.LocalizedSetResult
 import com.example.formcoach.core.state.OverheadPressClassificationResult
 import com.example.formcoach.core.state.OverheadPressVariantClassifier
@@ -822,16 +824,24 @@ class OfflinePosePass(
             request.rawVideoFile.absolutePath
         }
 
-        // PLT-1..PLT-5: Primary post-set barbell measurement via single-frame Gemini plate box + 30 fps plate tracker
+        // PLT-1..PLT-5, PLT-9..PLT-13: Primary post-set barbell measurement via single-frame Gemini plate box
+        // + 30 fps plate tracker + pure plate-wave rep segmentation (no MediaPipe or Gemini rep_times dependency).
         var plateTracked = false
         var plateAnchorJson: String? = null
         if (usedGemini) {
             val parsedAi = GeminiContract.validateAndParseReport(effectiveRawReportJson, timeMapping)
             val wrongLiftPending = parsedAi.detectedLift != null && parsedAi.detectedLift != request.liftType
-            val aiRepsRaw = parsedAi.repTimes.map { AiRepTime(it.rawStartMs, it.rawEndMs) }
-            if (!wrongLiftPending && aiRepsRaw.isNotEmpty()) {
+            val aiRepsHint = parsedAi.usableRepTimes.map { AiRepTime(it.rawStartMs, it.rawEndMs) }
+            if (!wrongLiftPending) {
                 val trackVideo = File(storedVideoPath)
                 val clipOriginMs = if (trimmedClipExists) trimResult.actualSyncTrimStartMs else 0L
+                val (poseScaleNormPerCm, poseSizeReliable) = computePoseScaleHint(
+                    frames = sanitizedRawFrames,
+                    liftType = request.liftType,
+                    scalePxPerCm = localized.scalePxPerCm,
+                    countOnlyReps = localized.countOnlyReps,
+                    thresholds = request.thresholds
+                )
                 val (ok, anchorJson) = tryPlateTrackAndPersist(
                     setId = setId,
                     sessionId = sessionId,
@@ -839,7 +849,7 @@ class OfflinePosePass(
                     videoFile = trackVideo,
                     clipOriginRawMs = clipOriginMs,
                     timeMapping = timeMapping,
-                    aiRepTimesRaw = aiRepsRaw,
+                    aiRepTimesRaw = aiRepsHint,
                     cachedAnchorJson = null,
                     settings = request.appSettings,
                     thresholds = request.thresholds,
@@ -847,7 +857,9 @@ class OfflinePosePass(
                     existingRuleEval = effectiveRuleEval,
                     existingKinematicPayload = effectiveKinematicPayload,
                     existingCueLogs = cueLogs,
-                    nowMs = nowMs
+                    nowMs = nowMs,
+                    poseScaleNormPerCm = poseScaleNormPerCm,
+                    poseSizeReliable = poseSizeReliable
                 )
                 plateTracked = ok
                 plateAnchorJson = anchorJson
@@ -1499,13 +1511,20 @@ class OfflinePosePass(
                 }
             }
 
-            // PLT-1..PLT-5: Primary barbell plate measurement from Gemini's rep_times + single-frame box_2d
+            // PLT-1..PLT-5, PLT-9..PLT-13: Primary barbell plate measurement + pure plate-wave segmentation
             val parsedAi = GeminiContract.validateAndParseReport(effectiveRawJson, timeMapping)
             val liftSettled = setEntity.filmedAsLift != null || setEntity.liftRelabelUndone
             val wrongLiftPending = !liftSettled && parsedAi.detectedLift != null && parsedAi.detectedLift != liftType
-            val aiRepsRaw = parsedAi.repTimes.map { AiRepTime(it.rawStartMs, it.rawEndMs) }
-            if (!wrongLiftPending && aiRepsRaw.isNotEmpty()) {
+            val aiRepsHint = parsedAi.usableRepTimes.map { AiRepTime(it.rawStartMs, it.rawEndMs) }
+            if (!wrongLiftPending) {
                 val trackVideo = setEntity.videoUri?.let(::File)?.takeIf { it.exists() } ?: videoFile
+                val (poseScaleNormPerCm, poseSizeReliable) = computePoseScaleHint(
+                    frames = rawFrames,
+                    liftType = liftType,
+                    scalePxPerCm = localized.scalePxPerCm,
+                    countOnlyReps = localized.countOnlyReps,
+                    thresholds = thresholds
+                )
                 val (ok, anchorJson) = tryPlateTrackAndPersist(
                     setId = setId,
                     sessionId = setEntity.sessionId,
@@ -1513,7 +1532,7 @@ class OfflinePosePass(
                     videoFile = trackVideo,
                     clipOriginRawMs = setEntity.trimmedStartMs.coerceAtLeast(0L),
                     timeMapping = timeMapping,
-                    aiRepTimesRaw = aiRepsRaw,
+                    aiRepTimesRaw = aiRepsHint,
                     cachedAnchorJson = setEntity.aiPlateBoxJson,
                     settings = settings,
                     thresholds = thresholds,
@@ -1521,7 +1540,9 @@ class OfflinePosePass(
                     existingRuleEval = syncedRuleEvalForPlate,
                     existingKinematicPayload = syncedKinematicForPlate,
                     existingCueLogs = emptyList(),
-                    nowMs = nowMs
+                    nowMs = nowMs,
+                    poseScaleNormPerCm = poseScaleNormPerCm,
+                    poseSizeReliable = poseSizeReliable
                 )
                 plateTracked = ok
                 plateAnchorJson = anchorJson ?: plateAnchorJson
@@ -2125,23 +2146,20 @@ class OfflinePosePass(
     }
 
     /**
-     * PLT-1..PLT-5 / PLT-7: On-demand barbell plate measurement for an existing set that already has
-     * stored `ai_rep_times_json` — skips re-uploading the full video and only performs the single-frame
-     * plate-box lookup (or reuses cached `ai_plate_box_json`) + on-device 30 fps plate tracking.
+     * PLT-1..PLT-5, PLT-7, PLT-9..PLT-13: On-demand barbell plate measurement for ANY existing set with a
+     * stored video — requires zero Gemini `rep_times` and skips re-uploading the full video. Performs only
+     * the single-frame plate-box lookup (with 3-model fallback chain, or reuses cached `ai_plate_box_json`)
+     * + on-device 30 fps plate tracking + pure plate-wave rep segmentation across all plate sizes.
      * Returns `null` on success or a plain-English explanation if tracking could not be trusted.
      */
-    suspend fun trackPlateForExistingSet(setId: Long): String? = withContext(Dispatchers.IO) {
+    suspend fun trackPlateForExistingSet(
+        setId: Long,
+        forceRelocate: Boolean = false
+    ): String? = withContext(Dispatchers.IO) {
         val dao = database.dao()
         val setEntity = dao.getSetById(setId) ?: return@withContext "Set not found."
         val liftType = runCatching { LiftType.valueOf(setEntity.lift) }.getOrNull()
             ?: return@withContext "Unsupported lift type."
-        val aiRepsRaw = setEntity.aiRepTimesJson
-            ?.takeIf { it.isNotBlank() }
-            ?.let { raw -> runCatching { json.decodeFromString(ListSerializer(AiRepTime.serializer()), raw) }.getOrNull() }
-            .orEmpty()
-        if (aiRepsRaw.isEmpty()) {
-            return@withContext "No AI rep timings are saved for this set yet."
-        }
         val videoFile = setEntity.videoUri?.let(::File)?.takeIf { it.exists() }
             ?: return@withContext "The video for this set is no longer on the phone."
         val settings = settingsRepository?.getAppSettings() ?: ModelAndAppSettings()
@@ -2152,6 +2170,96 @@ class OfflinePosePass(
             storedClipDurationMs = storedClipDurationMs,
             restCompressionTable = RestCompressionTable.identity(storedClipDurationMs)
         )
+
+        // PLT-10/PLT-11: Optional anchor hint from stored rep times or latest AI report's usableRepTimes;
+        // completely optional — when empty, on-device peak-motion anchor selection picks the anchor frame!
+        val storedAiReps = setEntity.aiRepTimesJson
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { json.decodeFromString(ListSerializer(AiRepTime.serializer()), raw) }.getOrNull() }
+            .orEmpty()
+        val aiRepsHint = if (storedAiReps.isNotEmpty()) {
+            storedAiReps
+        } else {
+            dao.getLatestAiReportForSet(setId)?.rawJson?.let { raw ->
+                GeminiContract.validateAndParseReport(raw, timeMapping).usableRepTimes
+                    .map { AiRepTime(it.rawStartMs, it.rawEndMs) }
+            }.orEmpty()
+        }
+
+        // PLT-13: Load saved landmarks (if present) for Tier 2/3 small-plate scale cross-check and to preserve
+        // overlapping MediaPipe joint angles/faults when re-measuring a previously MediaPipe-measured set.
+        var poseScaleNormPerCm: Double? = null
+        var poseSizeReliable = false
+        var existingPoseReps: List<SegmentedRep> = emptyList()
+        var existingRuleEval: SetRuleEvaluation? = null
+        var existingKinematicPayload: KinematicSetPayload? = null
+        val landmarkFile = setEntity.landmarkFileUri?.let(::File)?.takeIf { it.exists() }
+        if (landmarkFile != null) {
+            runCatching {
+                val stream = LandmarkStreamFile.fromJsonString(landmarkFile.readText())
+                val rawFrames = stream.frames.map { it.rawFrame }
+                val scaleHint = computePoseScaleHint(
+                    frames = rawFrames,
+                    liftType = liftType,
+                    scalePxPerCm = setEntity.scalePxPerCm,
+                    countOnlyReps = if (setEntity.analysisReason == SetAnalysisReason.SIZE_UNKNOWN.name) {
+                        CountOnlyRepEstimate(repCount = 0, reps = emptyList(), sizeNotJudged = true)
+                    } else null,
+                    thresholds = thresholds
+                )
+                poseScaleNormPerCm = scaleHint.first
+                poseSizeReliable = scaleHint.second
+                if (dao.getRepsForSet(setId).any { it.counted }) {
+                    val profile = dao.getPrimaryLifterProfile()
+                    val heightCm = profile?.heightCm ?: stream.profileHeightCm
+                    val localized = SetLocalizer.localizeAndSegment(
+                        rawFrames = rawFrames,
+                        liftType = liftType,
+                        profileHeightCm = heightCm,
+                        overrideScalePxPerCm = setEntity.scalePxPerCm,
+                        thresholds = thresholds
+                    )
+                    val variant = runCatching { LiftVariant.valueOf(setEntity.variant) }.getOrDefault(stream.variant)
+                    val units = if (setEntity.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+                    existingPoseReps = localized.stateMachineSnapshot.completedReps
+                    existingRuleEval = RulesEngine.evaluateSet(
+                        reps = existingPoseReps,
+                        liftType = liftType,
+                        nearSide = localized.nearSide,
+                        scalePxPerCm = localized.scalePxPerCm,
+                        profileHeightCm = heightCm,
+                        squatDepthMode = settings.squatDepthMode,
+                        thresholds = thresholds,
+                        variant = variant
+                    )
+                    existingKinematicPayload = KinematicJsonBuilder.buildPayload(
+                        liftType = liftType,
+                        variant = variant,
+                        load = setEntity.load,
+                        units = units,
+                        nearSide = localized.nearSide,
+                        cameraFollow = followScoreOf(rawFrames, liftType, existingPoseReps, thresholds),
+                        scalePxPerCm = localized.scalePxPerCm,
+                        poseFpsStats = PoseFpsStats(30.0, 27.0),
+                        segmentedReps = existingPoseReps,
+                        ruleEvaluation = existingRuleEval!!,
+                        timeMapping = timeMapping,
+                        thresholds = thresholds
+                    )
+                }
+            }
+        }
+
+        // Reuse cached plate anchor only when it carries valid 45 cm or estimated-diameter metadata (and !forceRelocate)
+        val reusableCachedAnchor = if (forceRelocate) {
+            null
+        } else {
+            setEntity.aiPlateBoxJson?.takeIf { raw ->
+                val decoded = PlateAnchorContract.decode(raw)
+                decoded != null && (decoded.isStandard45cm || decoded.estimatedDiameterCm != null)
+            }
+        }
+
         val attempt = tryPlateTrackAndPersist(
             setId = setId,
             sessionId = setEntity.sessionId,
@@ -2159,15 +2267,17 @@ class OfflinePosePass(
             videoFile = videoFile,
             clipOriginRawMs = setEntity.trimmedStartMs.coerceAtLeast(0L),
             timeMapping = timeMapping,
-            aiRepTimesRaw = aiRepsRaw,
-            cachedAnchorJson = setEntity.aiPlateBoxJson,
+            aiRepTimesRaw = aiRepsHint,
+            cachedAnchorJson = reusableCachedAnchor,
             settings = settings,
             thresholds = thresholds,
-            existingPoseReps = emptyList(),
-            existingRuleEval = null,
-            existingKinematicPayload = null,
+            existingPoseReps = existingPoseReps,
+            existingRuleEval = existingRuleEval,
+            existingKinematicPayload = existingKinematicPayload,
             existingCueLogs = emptyList(),
-            nowMs = clock.nowMs()
+            nowMs = clock.nowMs(),
+            poseScaleNormPerCm = poseScaleNormPerCm,
+            poseSizeReliable = poseSizeReliable
         )
         val latestSet = dao.getSetById(setId) ?: setEntity
         if (attempt.succeeded) {
@@ -2187,8 +2297,8 @@ class OfflinePosePass(
             val reason = attempt.failureReason.orEmpty()
             android.util.Log.w("OfflinePosePass", "trackPlateForExistingSet(set=$setId) failed: $reason")
             when {
-                reason == "non_standard_plate" ->
-                    "No standard 45 cm barbell plate was found in this video, so bar speed wasn't measured."
+                reason == "uncalibrated_non_standard_plate" || reason == "non_standard_plate" ->
+                    "Couldn't determine the plate size accurately enough in this video to measure speed reliably."
                 reason == "no_api_key" ->
                     "Add a Gemini API key in Settings to locate the barbell plate."
                 reason.startsWith("http_503") || reason.startsWith("http_429") || reason.startsWith("http_5") ->
@@ -2199,7 +2309,7 @@ class OfflinePosePass(
                     reason.contains("IOException", ignoreCase = true) ->
                     "Couldn't reach the AI service to locate the plate — check your connection and tap Measure again."
                 reason == "no_valid_plate_box" ->
-                    "Couldn't clearly spot a barbell plate on the first rep — tap Measure to retry."
+                    "Couldn't clearly spot a barbell plate in this video — tap Measure to retry."
                 else ->
                     "Couldn't lock onto the barbell plate reliably across every rep in this video."
             }
@@ -2213,9 +2323,31 @@ class OfflinePosePass(
     )
 
     /**
-     * PLT-1..PLT-5: Locates the closest 45 cm barbell plate on one upright frame via Gemini (or reuses
-     * [cachedAnchorJson]), tracks it across the video at ~30 fps, and writes `RepEntity` rows for every rep
-     * while preserving overlapping MediaPipe joint angles and faults.
+     * PLT-13: Converts the pose-derived `scalePxPerCm` into resolution-independent normalized frame height
+     * fraction per cm (`scalePxPerCm / poseFrameHeightPx`) together with whether the pose scale is steady.
+     */
+    private fun computePoseScaleHint(
+        frames: List<PoseFrame>,
+        liftType: LiftType,
+        scalePxPerCm: Double,
+        countOnlyReps: CountOnlyRepEstimate?,
+        thresholds: ThresholdConfig
+    ): Pair<Double?, Boolean> {
+        val frameH = frames.firstOrNull { it.frameHeightPx > 0 }?.frameHeightPx ?: return null to false
+        if (scalePxPerCm <= 0.1 || countOnlyReps?.sizeNotJudged == true) return null to false
+        val reliable = when (liftType) {
+            LiftType.BENCH_PRESS -> countOnlyReps == null && frames.count { it.numPosesDetected > 0 } >= 20
+            else -> StandingSize.canBeJudged(frames, thresholds)
+        }
+        return (scalePxPerCm / frameH.toDouble()) to reliable
+    }
+
+    /**
+     * PLT-1..PLT-5, PLT-9..PLT-13: Locates the largest visible barbell plate on one upright frame via Gemini
+     * (using a 3-model fallback chain: `plateLocatorModelId` -> `flashModelId` -> `debriefModelId`, or reusing
+     * [cachedAnchorJson]), tracks it across the video at ~30 fps, segments reps directly from the 1D plate
+     * height wave across all plate sizes, and writes `RepEntity` rows while preserving overlapping MediaPipe
+     * joint angles and faults.
      */
     private suspend fun tryPlateTrackAndPersist(
         setId: Long,
@@ -2232,79 +2364,111 @@ class OfflinePosePass(
         existingRuleEval: SetRuleEvaluation?,
         existingKinematicPayload: KinematicSetPayload?,
         existingCueLogs: List<CueLogEntry>,
-        nowMs: Long
+        nowMs: Long,
+        poseScaleNormPerCm: Double? = null,
+        poseSizeReliable: Boolean = false
     ): PlateTrackAttempt {
         if (thresholds.pltEnabled < 0.5) return PlateTrackAttempt(false, cachedAnchorJson, "disabled")
         if (videoFile == null || !videoFile.exists()) return PlateTrackAttempt(false, cachedAnchorJson, "missing_video")
-        if (aiRepTimesRaw.isEmpty()) return PlateTrackAttempt(false, cachedAnchorJson, "no_ai_rep_times")
         val client = geminiClient ?: return PlateTrackAttempt(false, cachedAnchorJson, "no_client")
 
         var anchor = PlateAnchorContract.decode(cachedAnchorJson)
         var anchorJson = cachedAnchorJson
         if (anchor == null) {
-            val anchorRawMs = PlateAnchorContract.chooseAnchorTimestampRawMs(liftType, aiRepTimesRaw.first())
+            // PLT-10: Use first AI rep timing as a fast anchor hint when present; otherwise pick a mid-rep
+            // peak-motion anchor frame directly on-device with zero dependency on MediaPipe or Gemini rep_times.
+            val anchorRawMs = if (aiRepTimesRaw.isNotEmpty()) {
+                PlateAnchorContract.chooseAnchorTimestampRawMs(liftType, aiRepTimesRaw.first())
+            } else {
+                plateTrackRunner.findPeakMotionAnchorRawMs(videoFile, clipOriginRawMs)?.second
+                    ?: (clipOriginRawMs + (timeMapping.storedClipDurationMs / 2L).coerceAtLeast(500L))
+            }
             val jpegBytes = plateTrackRunner.extractAnchorJpegBytes(videoFile, anchorRawMs, clipOriginRawMs)
                 ?: return PlateTrackAttempt(false, cachedAnchorJson, "extract_anchor_failed")
-            val locatorResp = runCatching {
-                client.locateBarbellPlate(
-                    PlateLocatorRequest(
-                        setId = setId,
-                        liftType = liftType,
-                        modelId = settings.plateLocatorModelId,
-                        anchorTimestampRawMs = anchorRawMs,
-                        jpegBytes = jpegBytes
-                    )
-                )
-            }.onFailure {
-                android.util.Log.w("OfflinePosePass", "locateBarbellPlate threw on set=$setId", it)
-            }.getOrNull() ?: return PlateTrackAttempt(false, cachedAnchorJson, "locator_exception")
 
-            if (locatorResp.usedGemini && locatorResp.usageMetadata.promptTokenCount > 0) {
-                val est = CostEstimator(settings.tokenCalibrationMultiplier)
-                val cost = est.calculateActualCostUsd(locatorResp.modelUsed, locatorResp.usageMetadata)
-                settingsRepository?.recordDetailedGeminiUsage(
-                    entry = UsageLedgerEntry(
-                        setId = setId,
-                        sessionId = sessionId,
-                        timestampMs = nowMs,
-                        modelId = locatorResp.modelUsed,
-                        mode = "plate_locator",
-                        estimatedInputTokens = locatorResp.usageMetadata.promptTokenCount,
-                        promptTokens = locatorResp.usageMetadata.promptTokenCount,
-                        candidatesTokens = locatorResp.usageMetadata.candidatesTokenCount,
-                        thoughtsTokens = locatorResp.usageMetadata.thoughtsTokenCount,
-                        cachedTokens = locatorResp.usageMetadata.cachedContentTokenCount,
-                        costUsd = cost,
-                        timeToSummaryMs = locatorResp.latencyMs,
-                        latencyMs = locatorResp.latencyMs,
-                        trigger = "plate_locator",
-                        attempts = 1,
-                        attemptMs = listOf(locatorResp.latencyMs)
-                    ),
-                    calibratedMultiplier = null
+            // PLT-10: 3-model fallback chain so transient 503/timeout on the primary locator model never drops bar speed.
+            val candidateModels = listOf(
+                settings.plateLocatorModelId,
+                settings.flashModelId,
+                settings.debriefModelId
+            ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+            var lastFailureReason: String? = null
+            for (modelId in candidateModels) {
+                val locatorResp = runCatching {
+                    client.locateBarbellPlate(
+                        PlateLocatorRequest(
+                            setId = setId,
+                            liftType = liftType,
+                            modelId = modelId,
+                            anchorTimestampRawMs = anchorRawMs,
+                            jpegBytes = jpegBytes
+                        )
+                    )
+                }.onFailure {
+                    android.util.Log.w("OfflinePosePass", "locateBarbellPlate($modelId) threw on set=$setId", it)
+                }.getOrNull()
+
+                if (locatorResp == null) {
+                    lastFailureReason = "locator_exception"
+                    continue
+                }
+                if (locatorResp.usedGemini && locatorResp.usageMetadata.promptTokenCount > 0) {
+                    val est = CostEstimator(settings.tokenCalibrationMultiplier)
+                    val cost = est.calculateActualCostUsd(locatorResp.modelUsed, locatorResp.usageMetadata)
+                    settingsRepository?.recordDetailedGeminiUsage(
+                        entry = UsageLedgerEntry(
+                            setId = setId,
+                            sessionId = sessionId,
+                            timestampMs = nowMs,
+                            modelId = locatorResp.modelUsed,
+                            mode = "plate_locator",
+                            estimatedInputTokens = locatorResp.usageMetadata.promptTokenCount,
+                            promptTokens = locatorResp.usageMetadata.promptTokenCount,
+                            candidatesTokens = locatorResp.usageMetadata.candidatesTokenCount,
+                            thoughtsTokens = locatorResp.usageMetadata.thoughtsTokenCount,
+                            cachedTokens = locatorResp.usageMetadata.cachedContentTokenCount,
+                            costUsd = cost,
+                            timeToSummaryMs = locatorResp.latencyMs,
+                            latencyMs = locatorResp.latencyMs,
+                            trigger = "plate_locator",
+                            attempts = 1,
+                            attemptMs = listOf(locatorResp.latencyMs)
+                        ),
+                        calibratedMultiplier = null
+                    )
+                }
+                val foundAnchor = locatorResp.anchor
+                if (foundAnchor != null) {
+                    anchor = foundAnchor
+                    anchorJson = PlateAnchorContract.encode(foundAnchor)
+                    break
+                }
+                lastFailureReason = locatorResp.failureReason ?: "no_valid_plate_box"
+                if (lastFailureReason == "no_api_key") break
+                android.util.Log.w(
+                    "OfflinePosePass",
+                    "locateBarbellPlate($modelId) failed on set=$setId ($lastFailureReason); trying next fallback model"
                 )
             }
-            anchor = locatorResp.anchor ?: return PlateTrackAttempt(
-                false,
-                cachedAnchorJson,
-                locatorResp.failureReason ?: "no_valid_plate_box"
-            )
-            anchorJson = PlateAnchorContract.encode(anchor)
+            if (anchor == null) {
+                return PlateTrackAttempt(false, cachedAnchorJson, lastFailureReason ?: "no_valid_plate_box")
+            }
         }
-
-        if (!anchor.isStandard45cm) {
-            return PlateTrackAttempt(false, anchorJson, "non_standard_plate")
-        }
+        val resolvedAnchor = anchor ?: return PlateTrackAttempt(false, cachedAnchorJson, "no_valid_plate_box")
 
         val tracked = runCatching {
             plateTrackRunner.trackPlate(
                 videoFile = videoFile,
-                anchorBox = anchor,
+                anchorBox = resolvedAnchor,
                 repWindowsRawMs = aiRepTimesRaw,
                 liftType = liftType,
                 clipOriginRawMs = clipOriginRawMs,
                 timeMapping = timeMapping,
-                thresholds = thresholds
+                thresholds = thresholds,
+                poseScaleNormPerCm = poseScaleNormPerCm,
+                poseSizeReliable = poseSizeReliable,
+                preferWaveSegmentation = true
             )
         }.onFailure {
             android.util.Log.w("OfflinePosePass", "trackPlate threw on set=$setId", it)
@@ -2312,7 +2476,7 @@ class OfflinePosePass(
 
         android.util.Log.i(
             "OfflinePosePass",
-            "PlateTrack(set=$setId, lift=$liftType): usable=${tracked.usable} reps=${tracked.reps.size}/${aiRepTimesRaw.size} lock=${tracked.lockedRepFraction} scale=${tracked.scalePxPerCm} reason=${tracked.rejectionReason}"
+            "PlateTrack(set=$setId, lift=$liftType): usable=${tracked.usable} reps=${tracked.reps.size} lock=${tracked.lockedRepFraction} scale=${tracked.scalePxPerCm} (${tracked.scaleSource}) reason=${tracked.rejectionReason}"
         )
         if (!tracked.usable || tracked.reps.isEmpty()) {
             return PlateTrackAttempt(false, anchorJson, tracked.rejectionReason ?: "low_lock_fraction")

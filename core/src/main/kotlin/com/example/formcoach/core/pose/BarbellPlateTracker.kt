@@ -54,7 +54,14 @@ data class PlateTrackedSetResult(
     val lockedRepFraction: Double,
     val totalFramesTracked: Int,
     val usable: Boolean,
-    val rejectionReason: String? = null
+    val rejectionReason: String? = null,
+    val scaleSource: String = "standard_45cm"
+)
+
+/** PLT-13: resolved pixel-to-cm scale and where the physical ruler came from. */
+data class PlateScaleResolution(
+    val scalePxPerCm: Double,
+    val source: String
 )
 
 /**
@@ -136,10 +143,13 @@ object BarbellPlateTracker {
         private val tmplH: Int
         private val initTmpl: FloatArray
         private var fwdTmpl: FloatArray
+        private var bwdTmpl: FloatArray
         private var fwdLastX: Double
         private var fwdLastY: Double
+        private var bwdLastX: Double
+        private var bwdLastY: Double
 
-        private val backwardSamples = mutableListOf<PlateTrackSample>()
+        private val backwardSamplesRev = mutableListOf<PlateTrackSample>()
         private val forwardSamples = mutableListOf<PlateTrackSample>()
 
         init {
@@ -147,8 +157,8 @@ object BarbellPlateTracker {
             val y1 = (anchorBox.top * frameHeight).roundToInt().coerceIn(0, frameHeight - 1)
             val x2 = (anchorBox.right * frameWidth).roundToInt().coerceIn(x1 + 1, frameWidth)
             val y2 = (anchorBox.bottom * frameHeight).roundToInt().coerceIn(y1 + 1, frameHeight)
-            boxWidthPx = max(12, x2 - x1).coerceAtMost(frameWidth)
-            boxHeightPx = max(12, y2 - y1).coerceAtMost(frameHeight)
+            boxWidthPx = max(10, x2 - x1).coerceAtMost(frameWidth)
+            boxHeightPx = max(10, y2 - y1).coerceAtMost(frameHeight)
             val bx1 = x1.coerceAtMost(frameWidth - boxWidthPx)
             val by1 = y1.coerceAtMost(frameHeight - boxHeightPx)
             anchorCenterX = bx1 + boxWidthPx / 2.0
@@ -266,8 +276,11 @@ object BarbellPlateTracker {
             tmplH = max(8, boxHeightPx - 2 * insetY)
             initTmpl = extractRgbPatch(anchorFrame, bx1 + insetX, by1 + insetY, tmplW, tmplH)
             fwdTmpl = initTmpl.copyOf()
+            bwdTmpl = initTmpl.copyOf()
             fwdLastX = anchorCenterX
             fwdLastY = anchorCenterY
+            bwdLastX = anchorCenterX
+            bwdLastY = anchorCenterY
 
             forwardSamples.add(
                 PlateTrackSample(
@@ -280,25 +293,31 @@ object BarbellPlateTracker {
             )
         }
 
-        /** Tracks backward across frames BEFORE [anchorTimestampMs] (passed in chronological order, oldest first). */
+        /** Tracks backward across ALL frames BEFORE [anchorTimestampMs] (passed in chronological order, oldest first). */
         fun trackBackward(preAnchorFramesChronological: List<RgbFrame>) {
-            var lx = anchorCenterX
-            var ly = anchorCenterY
-            val tmpl = initTmpl.copyOf()
-            val rev = ArrayList<PlateTrackSample>(preAnchorFramesChronological.size)
-            for (i in preAnchorFramesChronological.lastIndex downTo 0) {
-                val fr = preAnchorFramesChronological[i]
+            bwdLastX = anchorCenterX
+            bwdLastY = anchorCenterY
+            initTmpl.copyInto(bwdTmpl)
+            backwardSamplesRev.clear()
+            trackBackwardChunk(preAnchorFramesChronological)
+        }
+
+        /**
+         * PLT-9: Streaming chunked backward pass. Call repeatedly with chronologically ordered chunks moving
+         * progressively earlier before [anchorTimestampMs] (e.g. `[t-2s..t)`, then `[t-4s..t-2s)`, ...) so
+         * long clips with a mid-video anchor keep RAM bounded (<25 MB) with zero frame loss.
+         */
+        fun trackBackwardChunk(chunkChronological: List<RgbFrame>) {
+            for (i in chunkChronological.lastIndex downTo 0) {
+                val fr = chunkChronological[i]
                 if (fr.timestampMs >= anchorTimestampMs) continue
-                val s = stepFrame(fr, lx, ly, tmpl)
-                rev.add(s)
+                val s = stepFrame(fr, bwdLastX, bwdLastY, bwdTmpl)
+                backwardSamplesRev.add(s)
                 if (s.locked) {
-                    lx = s.centerX
-                    ly = s.centerY
+                    bwdLastX = s.centerX
+                    bwdLastY = s.centerY
                 }
             }
-            rev.reverse()
-            backwardSamples.clear()
-            backwardSamples.addAll(rev)
         }
 
         /** Tracks one streaming frame AFTER [anchorTimestampMs]. */
@@ -312,7 +331,7 @@ object BarbellPlateTracker {
             return s
         }
 
-        fun allSamples(): List<PlateTrackSample> = backwardSamples + forwardSamples
+        fun allSamples(): List<PlateTrackSample> = backwardSamplesRev.asReversed() + forwardSamples
 
         private fun stepFrame(frame: RgbFrame, lastX: Double, lastY: Double, tmpl: FloatArray): PlateTrackSample {
             val w = frame.width
@@ -567,22 +586,274 @@ object BarbellPlateTracker {
     }
 
     /**
-     * PLT-3/PLT-4/PLT-5: turns the 30 fps tracked plate trajectory + Gemini's rep windows (in raw recording
-     * time `t_rec`) into per-rep ROM, mean & peak bar speed, tempo durations, and ~20 Hz bar paths.
+     * PLT-13: 3-tier physical ruler supporting ALL plate sizes (45 cm Olympic bumpers/45 lb iron,
+     * 35/25/10/5/2.5 lb smaller metal & change plates) while upholding CUE-7 (never inventing `m/s`
+     * when neither plate diameter nor steady standing size is known).
+     */
+    fun resolveScalePxPerCm(
+        plateHeightPx: Int,
+        anchorBox: PlateAnchorBox,
+        poseScaleInTrackFramePxPerCm: Double? = null,
+        poseSizeReliable: Boolean = false,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): PlateScaleResolution? {
+        if (plateHeightPx < 8) return null
+        val steadyPoseScale = poseScaleInTrackFramePxPerCm
+            ?.takeIf { poseSizeReliable && it.isFinite() && it > 0.3 }
+        if (anchorBox.isStandard45cm) {
+            return PlateScaleResolution(
+                scalePxPerCm = plateHeightPx / thresholds.pltStandardPlateDiameterCm,
+                source = "standard_45cm"
+            )
+        }
+        val estDiam = anchorBox.estimatedDiameterCm?.takeIf { it.isFinite() && it in 10.0..44.9 }
+        val conf = anchorBox.diameterConfidence.uppercase()
+        if (estDiam != null && (conf == "HIGH" || conf == "MEDIUM")) {
+            val plateScale = plateHeightPx / estDiam
+            if (steadyPoseScale != null) {
+                val relDiff = abs(plateScale - steadyPoseScale) / max(plateScale, steadyPoseScale)
+                return if (relDiff <= 0.35 || conf == "HIGH") {
+                    PlateScaleResolution(plateScale, "small_plate_verified")
+                } else {
+                    PlateScaleResolution(steadyPoseScale, "standing_height_override")
+                }
+            }
+            return PlateScaleResolution(plateScale, "small_plate_estimated")
+        }
+        if (steadyPoseScale != null) {
+            return PlateScaleResolution(steadyPoseScale, "standing_height_fallback")
+        }
+        return null
+    }
+
+    /**
+     * PLT-9: Pure 1D plate-height rep segmenter (ZERO MediaPipe, ZERO Gemini `rep_times`).
+     * Detects alternating peaks & valleys on the calibrated vertical plate trajectory `y_cm(t)`
+     * using hysteresis + P75 ROM gating, auto-detecting top-first (Squat, Bench, RDL) vs bottom-first
+     * (OHP, floor Deadlift) and rejecting short unrack/re-rack moves.
+     */
+    fun segmentRepsFromTrajectory(
+        samples: List<PlateTrackSample>,
+        liftType: LiftType,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): List<AiRepTime> {
+        if (samples.size < 20 || !scalePxPerCm.isFinite() || scalePxPerCm <= 0.1) return emptyList()
+        val lockedIndices = samples.indices.filter {
+            samples[it].locked && samples[it].centerX.isFinite() && samples[it].centerY.isFinite()
+        }
+        if (lockedIndices.size < 10) return emptyList()
+        val n = samples.size
+        val tsMs = LongArray(n) { samples[it].timestampMs }
+        val rawY = interpolateLockedY(samples, lockedIndices, tsMs)
+        val maxY = rawY.max()
+        val yCm = DoubleArray(n) { (maxY - rawY[it]) / scalePxPerCm }
+        return segmentRepsFromYCm(tsMs, yCm, liftType, thresholds)
+    }
+
+    private data class WaveExtremum(val idx: Int, val isHigh: Boolean, val valueCm: Double)
+    private data class WaveCycle(val i0: Int, val i1: Int, val i2: Int, val romUp: Double, val romDown: Double)
+
+    private fun segmentRepsFromYCm(
+        tsMs: LongArray,
+        yCm: DoubleArray,
+        liftType: LiftType,
+        thresholds: ThresholdConfig
+    ): List<AiRepTime> {
+        val n = yCm.size
+        if (n < 20) return emptyList()
+        // Smooth ~0.15 s centered window to remove sub-pixel jitter before extrema detection
+        val dts = mutableListOf<Long>()
+        for (i in 1 until n) {
+            val d = tsMs[i] - tsMs[i - 1]
+            if (d in 5L..500L) dts += d
+        }
+        dts.sort()
+        val medianDtMs = if (dts.isNotEmpty()) dts[dts.size / 2].toDouble() else 33.3
+        val halfWin = max(1, (75.0 / medianDtMs).roundToInt()).coerceAtMost(8)
+        val ySm = DoubleArray(n)
+        for (i in 0 until n) {
+            var s = 0.0
+            var c = 0
+            for (d in -halfWin..halfWin) {
+                s += yCm[(i + d).coerceIn(0, n - 1)]
+                c++
+            }
+            ySm[i] = s / c
+        }
+
+        // Hysteresis peak/valley zigzag (default H = 12 cm)
+        val hCm = thresholds.pltWaveHysteresisCm.coerceAtLeast(5.0)
+        val extrema = mutableListOf<WaveExtremum>()
+        var minI = 0
+        var maxI = 0
+        var minV = ySm[0]
+        var maxV = ySm[0]
+        var mode = 0 // 0 = unknown, 1 = looking for peak, -1 = looking for valley
+        for (i in 1 until n) {
+            val v = ySm[i]
+            when (mode) {
+                0 -> {
+                    if (v < minV) { minV = v; minI = i }
+                    if (v > maxV) { maxV = v; maxI = i }
+                    if (v - minV >= hCm) {
+                        extrema += WaveExtremum(minI, isHigh = false, valueCm = minV)
+                        maxV = v; maxI = i; mode = 1
+                    } else if (maxV - v >= hCm) {
+                        extrema += WaveExtremum(maxI, isHigh = true, valueCm = maxV)
+                        minV = v; minI = i; mode = -1
+                    }
+                }
+                1 -> {
+                    if (v > maxV) {
+                        maxV = v; maxI = i
+                    } else if (maxV - v >= hCm) {
+                        extrema += WaveExtremum(maxI, isHigh = true, valueCm = maxV)
+                        minV = v; minI = i; mode = -1
+                    }
+                }
+                else -> {
+                    if (v < minV) {
+                        minV = v; minI = i
+                    } else if (v - minV >= hCm) {
+                        extrema += WaveExtremum(minI, isHigh = false, valueCm = minV)
+                        maxV = v; maxI = i; mode = 1
+                    }
+                }
+            }
+        }
+        if (mode == 1) extrema += WaveExtremum(maxI, isHigh = true, valueCm = maxV)
+        else if (mode == -1) extrema += WaveExtremum(minI, isHigh = false, valueCm = minV)
+
+        if (extrema.size < 3) return emptyList()
+
+        val topFirstCycles = mutableListOf<WaveCycle>()
+        val botFirstCycles = mutableListOf<WaveCycle>()
+        for (j in 0 until extrema.size - 2) {
+            val e0 = extrema[j]
+            val e1 = extrema[j + 1]
+            val e2 = extrema[j + 2]
+            if (e0.isHigh && !e1.isHigh && e2.isHigh) {
+                val romDown = e0.valueCm - e1.valueCm
+                val romUp = e2.valueCm - e1.valueCm
+                if (min(romDown, romUp) >= 16.0) {
+                    topFirstCycles += WaveCycle(e0.idx, e1.idx, e2.idx, romUp, romDown)
+                }
+            } else if (!e0.isHigh && e1.isHigh && !e2.isHigh) {
+                val romUp = e1.valueCm - e0.valueCm
+                val romDown = e1.valueCm - e2.valueCm
+                if (min(romUp, romDown) >= 16.0) {
+                    botFirstCycles += WaveCycle(e0.idx, e1.idx, e2.idx, romUp, romDown)
+                }
+            }
+        }
+
+        val (rawCycles, startsLow) = when (liftType) {
+            LiftType.OVERHEAD_PRESS -> botFirstCycles to true
+            LiftType.BACK_SQUAT, LiftType.BENCH_PRESS -> topFirstCycles to false
+            LiftType.DEADLIFT -> {
+                // Auto-detect top-first RDL vs bottom-first floor deadlift from the first major excursion
+                var firstBigIsHigh: Boolean? = null
+                val bigThresh = max(22.0, thresholds.pltWaveMinRepRomCm)
+                for (j in 0 until extrema.size - 1) {
+                    if (abs(extrema[j + 1].valueCm - extrema[j].valueCm) >= bigThresh) {
+                        firstBigIsHigh = extrema[j].isHigh
+                        break
+                    }
+                }
+                if (firstBigIsHigh == true) topFirstCycles to false else botFirstCycles to true
+            }
+        }
+        if (rawCycles.isEmpty()) return emptyList()
+
+        val roms = rawCycles.map { min(it.romUp, it.romDown) }.sorted()
+        val p75Rom = roms[((roms.size - 1) * 3) / 4]
+        val minRom = max(thresholds.pltWaveMinRepRomCm, thresholds.pltWaveMinRomFractionOfP75 * p75Rom)
+
+        val out = mutableListOf<AiRepTime>()
+        for (c in rawCycles) {
+            if (min(c.romUp, c.romDown) < minRom) continue
+            val durMs = tsMs[c.i2] - tsMs[c.i0]
+            if (durMs < 650L || durMs > 16_000L) continue
+            var s = c.i0
+            var e = c.i2
+            if (!startsLow) {
+                while (s < c.i1 && (ySm[c.i0] - ySm[s]) < 2.5) s++
+                s = max(c.i0, s - 3)
+                while (e > c.i1 && (ySm[c.i2] - ySm[e]) < 2.5) e--
+                e = min(c.i2, e + 3)
+            } else {
+                while (s < c.i1 && (ySm[s] - ySm[c.i0]) < 2.5) s++
+                s = max(c.i0, s - 3)
+                while (e > c.i1 && (ySm[e] - ySm[c.i2]) < 2.5) e--
+                e = min(c.i2, e + 3)
+            }
+            if (tsMs[e] > tsMs[s]) {
+                out += AiRepTime(startMs = tsMs[s], endMs = tsMs[e])
+            }
+        }
+        return out
+    }
+
+    private fun interpolateLockedY(samples: List<PlateTrackSample>, lockedIndices: List<Int>, tsMs: LongArray): DoubleArray {
+        val n = samples.size
+        val rawY = DoubleArray(n)
+        var prevLockPtr = 0
+        for (i in 0 until n) {
+            while (prevLockPtr + 1 < lockedIndices.size && lockedIndices[prevLockPtr + 1] <= i) prevLockPtr++
+            val li = lockedIndices[prevLockPtr]
+            rawY[i] = when {
+                samples[i].locked && samples[i].centerY.isFinite() -> samples[i].centerY
+                i <= lockedIndices.first() -> samples[lockedIndices.first()].centerY
+                i >= lockedIndices.last() -> samples[lockedIndices.last()].centerY
+                else -> {
+                    val ri = lockedIndices[prevLockPtr + 1]
+                    val span = (tsMs[ri] - tsMs[li]).coerceAtLeast(1L).toDouble()
+                    val frac = ((tsMs[i] - tsMs[li]) / span).coerceIn(0.0, 1.0)
+                    samples[li].centerY + frac * (samples[ri].centerY - samples[li].centerY)
+                }
+            }
+        }
+        return rawY
+    }
+
+    /**
+     * PLT-3/PLT-4/PLT-5/PLT-9/PLT-13: turns the 30 fps tracked plate trajectory into per-rep ROM,
+     * mean & peak bar speed, tempo durations, and ~20 Hz bar paths. Works across all plate sizes
+     * via [resolveScalePxPerCm] and segments reps directly from the plate wave when [preferWaveSegmentation]
+     * is true or [repWindowsRawMs] is empty.
      */
     fun extractReps(
         samples: List<PlateTrackSample>,
-        repWindowsRawMs: List<AiRepTime>,
+        repWindowsRawMs: List<AiRepTime> = emptyList(),
         liftType: LiftType,
         plateHeightPx: Int,
         isStandard45cm: Boolean,
         timeMapping: RecordingTimeMapping,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        anchorBox: PlateAnchorBox? = null,
+        poseScaleInTrackFramePxPerCm: Double? = null,
+        poseSizeReliable: Boolean = false,
+        preferWaveSegmentation: Boolean = false
     ): PlateTrackedSetResult {
-        if (!isStandard45cm) {
-            return PlateTrackedSetResult(emptyList(), 0.0, 0.0, samples.size, usable = false, rejectionReason = "non_standard_plate")
+        val scaleRes = if (anchorBox != null) {
+            resolveScalePxPerCm(
+                plateHeightPx = plateHeightPx,
+                anchorBox = anchorBox,
+                poseScaleInTrackFramePxPerCm = poseScaleInTrackFramePxPerCm,
+                poseSizeReliable = poseSizeReliable,
+                thresholds = thresholds
+            ) ?: return PlateTrackedSetResult(emptyList(), 0.0, 0.0, samples.size, usable = false, rejectionReason = "non_standard_plate")
+        } else {
+            if (!isStandard45cm) {
+                return PlateTrackedSetResult(emptyList(), 0.0, 0.0, samples.size, usable = false, rejectionReason = "non_standard_plate")
+            }
+            if (plateHeightPx < 8) {
+                return PlateTrackedSetResult(emptyList(), 0.0, 0.0, samples.size, usable = false, rejectionReason = "insufficient_samples")
+            }
+            PlateScaleResolution(plateHeightPx / thresholds.pltStandardPlateDiameterCm, "standard_45cm")
         }
-        if (samples.size < 10 || repWindowsRawMs.isEmpty() || plateHeightPx < 8) {
+        if (samples.size < 10 || plateHeightPx < 8) {
             return PlateTrackedSetResult(emptyList(), 0.0, 0.0, samples.size, usable = false, rejectionReason = "insufficient_samples")
         }
         val lockedIndices = samples.indices.filter { samples[it].locked && samples[it].centerX.isFinite() && samples[it].centerY.isFinite() }
@@ -590,7 +861,7 @@ object BarbellPlateTracker {
             return PlateTrackedSetResult(emptyList(), 0.0, 0.0, samples.size, usable = false, rejectionReason = "tracking_lost")
         }
 
-        val scalePxPerCm = plateHeightPx / thresholds.pltStandardPlateDiameterCm
+        val scalePxPerCm = scaleRes.scalePxPerCm
         val n = samples.size
         val tsMs = LongArray(n) { samples[it].timestampMs }
         val rawX = DoubleArray(n)
@@ -639,7 +910,18 @@ object BarbellPlateTracker {
         val xCm = DoubleArray(n) { (smX[it] - smX[0]) / scalePxPerCm }
         val yCm = DoubleArray(n) { (maxY - smY[it]) / scalePxPerCm } // upward is positive
 
-        val sortedWindows = repWindowsRawMs.sortedBy { it.startMs }
+        val effectiveWindows = if (preferWaveSegmentation || repWindowsRawMs.isEmpty()) {
+            segmentRepsFromYCm(tsMs, yCm, liftType, thresholds).ifEmpty { repWindowsRawMs }
+        } else {
+            repWindowsRawMs
+        }
+        if (effectiveWindows.isEmpty()) {
+            return PlateTrackedSetResult(
+                emptyList(), round2(scalePxPerCm), 0.0, samples.size,
+                usable = false, rejectionReason = "no_reps_found", scaleSource = scaleRes.source
+            )
+        }
+        val sortedWindows = effectiveWindows.sortedBy { it.startMs }
         val outReps = mutableListOf<PlateTrackedRep>()
         var totalRepFrames = 0
         var lockedRepFrames = 0
@@ -788,7 +1070,8 @@ object BarbellPlateTracker {
             lockedRepFraction = round2(overallLockedFrac),
             totalFramesTracked = samples.size,
             usable = usable,
-            rejectionReason = reason
+            rejectionReason = reason,
+            scaleSource = scaleRes.source
         )
     }
 

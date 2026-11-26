@@ -296,6 +296,14 @@ data class ReviewOverlayThresholds(
     val pltMinLockedRepFraction: Double = 0.70,
     /** PLT-2/PLT-8: downscaled frame width (px) used for on-device plate tracking. */
     val pltTrackTargetWidthPx: Double = 270.0,
+    /** PLT-13: higher downscaled short-edge (px) used automatically when the boxed plate is small (<8% of frame height). */
+    val pltSmallPlateTargetWidthPx: Double = 360.0,
+    /** PLT-9: minimum vertical reversal (cm) to register a peak/valley in pure plate-wave rep segmentation. */
+    val pltWaveHysteresisCm: Double = 12.0,
+    /** PLT-9: minimum vertical travel (cm) for a plate-wave cycle to count as a rep (rejects unracks & re-racks). */
+    val pltWaveMinRepRomCm: Double = 20.0,
+    /** PLT-9: minimum fraction of the set's 75th-percentile ROM for a plate-wave cycle to count as a rep. */
+    val pltWaveMinRomFractionOfP75: Double = 0.55,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0
 )
@@ -829,6 +837,10 @@ data class ThresholdConfig(
         "pltMinTrackConfidence" to pltMinTrackConfidence,
         "pltMinLockedRepFraction" to pltMinLockedRepFraction,
         "pltTrackTargetWidthPx" to pltTrackTargetWidthPx,
+        "pltSmallPlateTargetWidthPx" to pltSmallPlateTargetWidthPx,
+        "pltWaveHysteresisCm" to pltWaveHysteresisCm,
+        "pltWaveMinRepRomCm" to pltWaveMinRepRomCm,
+        "pltWaveMinRomFractionOfP75" to pltWaveMinRomFractionOfP75,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
@@ -924,6 +936,10 @@ data class ThresholdConfig(
     val pltMinTrackConfidence: Double get() = reviewOverlay.pltMinTrackConfidence
     val pltMinLockedRepFraction: Double get() = reviewOverlay.pltMinLockedRepFraction
     val pltTrackTargetWidthPx: Double get() = reviewOverlay.pltTrackTargetWidthPx
+    val pltSmallPlateTargetWidthPx: Double get() = reviewOverlay.pltSmallPlateTargetWidthPx
+    val pltWaveHysteresisCm: Double get() = reviewOverlay.pltWaveHysteresisCm
+    val pltWaveMinRepRomCm: Double get() = reviewOverlay.pltWaveMinRepRomCm
+    val pltWaveMinRomFractionOfP75: Double get() = reviewOverlay.pltWaveMinRomFractionOfP75
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
@@ -1161,6 +1177,10 @@ data class ThresholdConfig(
                     pltMinTrackConfidence = map["pltMinTrackConfidence"] ?: d.reviewOverlay.pltMinTrackConfidence,
                     pltMinLockedRepFraction = map["pltMinLockedRepFraction"] ?: d.reviewOverlay.pltMinLockedRepFraction,
                     pltTrackTargetWidthPx = map["pltTrackTargetWidthPx"] ?: d.reviewOverlay.pltTrackTargetWidthPx,
+                    pltSmallPlateTargetWidthPx = map["pltSmallPlateTargetWidthPx"] ?: d.reviewOverlay.pltSmallPlateTargetWidthPx,
+                    pltWaveHysteresisCm = map["pltWaveHysteresisCm"] ?: d.reviewOverlay.pltWaveHysteresisCm,
+                    pltWaveMinRepRomCm = map["pltWaveMinRepRomCm"] ?: d.reviewOverlay.pltWaveMinRepRomCm,
+                    pltWaveMinRomFractionOfP75 = map["pltWaveMinRomFractionOfP75"] ?: d.reviewOverlay.pltWaveMinRomFractionOfP75,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(

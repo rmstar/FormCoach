@@ -3445,7 +3445,6 @@ fun PostSetReviewScreen(
 
         val canMeasurePlateSpeed = reviewState.setEntity?.let { se ->
             countedReps.isEmpty() &&
-                !se.aiRepTimesJson.isNullOrBlank() &&
                 !se.videoUri.isNullOrBlank() &&
                 hasApiKey &&
                 thresholds.pltEnabled >= 0.5
@@ -4398,6 +4397,43 @@ fun PostSetReviewScreen(
                                             maxLines = 1,
                                             softWrap = false
                                         )
+                                    }
+
+                                    // PLT-11: Allow re-measuring any non-plate-tracked set directly from the barbell plate
+                                    val canRemeasureFromPlate = reviewState.setEntity?.let { se ->
+                                        se.analysisSource != "PLATE_TRACKED" &&
+                                            !se.videoUri.isNullOrBlank() &&
+                                            hasApiKey &&
+                                            thresholds.pltEnabled >= 0.5
+                                    } == true
+                                    if (canRemeasureFromPlate) {
+                                        val targetSetId = reviewState.setEntity?.id
+                                        OutlinedButton(
+                                            onClick = { if (targetSetId != null) onMeasurePlateSpeed(targetSetId) },
+                                            enabled = !reviewState.isMeasuringPlate,
+                                            modifier = Modifier.fillMaxWidth().testTag("btn_remeasure_from_plate")
+                                        ) {
+                                            Text(
+                                                text = if (reviewState.isMeasuringPlate) {
+                                                    "Measuring from barbell plate…"
+                                                } else {
+                                                    "Re-measure from Barbell Plate"
+                                                },
+                                                color = Color(0xFF00E5FF),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        if (!reviewState.plateMeasureNotice.isNullOrBlank()) {
+                                            Text(
+                                                text = reviewState.plateMeasureNotice,
+                                                color = Color(0xFFFFCA28),
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.testTag("text_remeasure_plate_notice")
+                                            )
+                                        }
                                     }
                                 }
 

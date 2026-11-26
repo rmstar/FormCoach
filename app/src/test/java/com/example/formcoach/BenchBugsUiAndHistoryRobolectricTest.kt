@@ -681,4 +681,86 @@ class BenchBugsUiAndHistoryRobolectricTest {
         composeRule.onNodeWithTag("btn_measure_plate_speed").performClick()
         assertEquals(listOf(62L), clicked)
     }
+
+    @Test
+    fun `PLT-11 AI_ESTIMATE set without saved aiRepTimesJson still displays Measure Bar Speed card`() {
+        val clicked = mutableListOf<Long>()
+        val set = aiEstimatedSet().copy(
+            id = 70L,
+            lift = LiftType.BENCH_PRESS.name,
+            aiRepTimesJson = null, // Set 70 scenario: observed_rep_count mismatch cleared strict rep_times
+            videoUri = "/tmp/set_70_trimmed.mp4"
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    report = reportEntity(setId = 70L, mode = "deep", cameraFeedback = null)
+                ),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onMeasurePlateSpeed = { clicked += it },
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("card_measure_plate_speed").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_measure_plate_speed").performClick()
+        assertEquals(listOf(70L), clicked)
+    }
+
+    @Test
+    fun `PLT-11 MEASURED set exposes Re-measure from Barbell Plate inside More options`() {
+        val clicked = mutableListOf<Long>()
+        val set = benchSet(id = 72L, status = "analyzed", countOnlyReps = 0).copy(
+            lift = LiftType.BENCH_PRESS.name,
+            variant = LiftVariant.INCLINE_BENCH.name,
+            analysisSource = "MEASURED",
+            analysisReason = "NONE",
+            videoUri = "/tmp/set_72_trimmed.mp4"
+        )
+        val reps = listOf(
+            com.example.formcoach.data.db.RepEntity(
+                id = 1L,
+                setId = 72L,
+                repIndex = 1,
+                counted = true,
+                phaseTimestampsJson = """{"repStartMs":2000,"concentricStartMs":3200,"midPointMs":3200,"lockoutMs":4100,"eccentricStartMs":2000,"repEndMs":4100}""",
+                durationsJson = """{"eccentricSec":1.2,"concentricSec":0.9,"bottomDwellSec":0.1,"pauseAfterSec":0.5}""",
+                romCm = 35.0,
+                barPathJson = """[{"timeClipSec":2.0,"xCm":0.0,"yCm":0.0},{"timeClipSec":3.2,"xCm":1.5,"yCm":-35.0},{"timeClipSec":4.1,"xCm":0.0,"yCm":0.0}]""",
+                maxBarDeviationCm = 1.5,
+                peakVelocityMpS = 0.55,
+                meanVelocityMpS = 0.40,
+                anglesAtKeyInstantsJson = "{}",
+                hipShoulderRiseRatio = null,
+                faultsSummaryJson = "[]",
+                notEvaluatedJson = "[]",
+                isReference = true
+            )
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    reps = reps,
+                    report = reportEntity(setId = 72L, mode = "deep", cameraFeedback = null)
+                ),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onMeasurePlateSpeed = { clicked += it },
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_remeasure_from_plate").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(listOf(72L), clicked)
+    }
 }

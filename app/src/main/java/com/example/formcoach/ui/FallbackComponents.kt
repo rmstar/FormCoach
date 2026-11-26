@@ -202,7 +202,7 @@ fun MeasureBarSpeedCard(
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Tracks the 45 cm barbell plate from this video — takes ~5 seconds.",
+                        text = "Tracks the barbell plate from this video — works with any plate size, takes ~5 seconds.",
                         color = Color(0xFF94A3B8),
                         fontSize = 12.sp
                     )
