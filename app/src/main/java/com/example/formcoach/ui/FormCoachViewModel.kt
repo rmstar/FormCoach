@@ -603,7 +603,7 @@ class FormCoachController(
         loadSetReview(setId)
     }
 
-    /** PLT-1..PLT-5: measures bar speed & bar path on an existing AI-estimated set without re-uploading the video. */
+    /** PLT-1..PLT-5, PLT-14..PLT-16: measures bar speed & bar path on an existing set (offline-first, zero upload). */
     suspend fun measurePlateForSet(setId: Long): Boolean {
         _reviewDetailState.value = _reviewDetailState.value.copy(
             isMeasuringPlate = true,
@@ -619,6 +619,33 @@ class FormCoachController(
         )
         val failureMessage = runCatching { pass.trackPlateForExistingSet(setId) }
             .getOrElse { "Couldn't measure bar speed for this set (${it.message ?: "unexpected error"})." }
+        loadSetReview(setId, _reviewDetailState.value.processedBundle)
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            isMeasuringPlate = false,
+            plateMeasureNotice = failureMessage
+        )
+        return failureMessage == null
+    }
+
+    /** PLT-17: 100% offline measurement from a user-tapped barbell plate anchor & diameter. */
+    suspend fun measurePlateWithManualAnchor(
+        setId: Long,
+        anchorBox: com.example.formcoach.core.gemini.PlateAnchorBox
+    ): Boolean {
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            isMeasuringPlate = true,
+            plateMeasureNotice = null
+        )
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = geminiClient,
+            settingsRepository = settingsRepository,
+            networkStatusProvider = networkStatusProvider,
+            clock = clock
+        )
+        val failureMessage = runCatching { pass.trackPlateWithManualAnchor(setId, anchorBox) }
+            .getOrElse { "Couldn't measure bar speed from the marked plate (${it.message ?: "unexpected error"})." }
         loadSetReview(setId, _reviewDetailState.value.processedBundle)
         _reviewDetailState.value = _reviewDetailState.value.copy(
             isMeasuringPlate = false,

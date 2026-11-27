@@ -46,6 +46,15 @@ interface PlateTrackRunner {
         clipOriginRawMs: Long
     ): Pair<Long, Long>? = null
 
+    /**
+     * PLT-14: Returns up to 3 well-spaced high-motion timestamps in raw recording time `t_rec`
+     * for offline D-FINE plate detection (early rep 1 peak, global peak, and third distinct peak).
+     */
+    fun findPeakMotionAnchorCandidatesRawMs(
+        videoFile: File,
+        clipOriginRawMs: Long
+    ): List<Long> = findPeakMotionAnchorRawMs(videoFile, clipOriginRawMs)?.let { listOf(it.second) } ?: emptyList()
+
     fun trackPlate(
         videoFile: File,
         anchorBox: PlateAnchorBox,
@@ -118,6 +127,49 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
     }
 
     /**
+     * PLT-17: Extracts an upright `OPTION_CLOSEST` bitmap (<= 768 px long edge) at [anchorTimestampRawMs]
+     * for the manual 1-tap barbell plate picker dialog.
+     */
+    fun extractAnchorBitmap(
+        videoFile: File,
+        anchorTimestampRawMs: Long,
+        clipOriginRawMs: Long
+    ): Bitmap? {
+        if (!videoFile.exists() || videoFile.length() < 1024L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1080
+            val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dispW = if (rot == 90 || rot == 270) metaH else metaW
+            val dispH = if (rot == 90 || rot == 270) metaW else metaH
+            val scale = (ANCHOR_MAX_EDGE_PX.toDouble() / max(dispW, dispH).coerceAtLeast(1)).coerceAtMost(1.0)
+            val targetW = (dispW * scale).roundToInt().coerceAtLeast(160)
+            val targetH = (dispH * scale).roundToInt().coerceAtLeast(160)
+            val clipMs = (anchorTimestampRawMs - clipOriginRawMs)
+                .coerceIn(0L, (durMs - 33L).coerceAtLeast(0L))
+            val raw = retriever.getScaledFrameAtTime(
+                clipMs * 1000L,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+                targetW,
+                targetH
+            ) ?: retriever.getFrameAtTime(clipMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+            if (raw != null && raw.config != Bitmap.Config.ARGB_8888) {
+                val copy = raw.copy(Bitmap.Config.ARGB_8888, false)
+                raw.recycle()
+                copy
+            } else raw
+        } catch (t: Throwable) {
+            Log.w(TAG, "extractAnchorBitmap failed for ${videoFile.name}", t)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
      * PLT-10: Lightweight ~2 fps frame-difference scan (~90p) to pick a clean mid-rep anchor frame
      * directly from motion energy, independent of MediaPipe landmarks and Gemini `rep_times`.
      */
@@ -125,6 +177,22 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
         videoFile: File,
         clipOriginRawMs: Long
     ): Pair<Long, Long>? {
+        val scan = scanMotionCandidates(videoFile, clipOriginRawMs) ?: return null
+        return scan.first to scan.second.first()
+    }
+
+    /**
+     * PLT-14: Returns up to 3 well-spaced high-motion raw timestamps for offline plate detection.
+     */
+    override fun findPeakMotionAnchorCandidatesRawMs(
+        videoFile: File,
+        clipOriginRawMs: Long
+    ): List<Long> = scanMotionCandidates(videoFile, clipOriginRawMs)?.second ?: emptyList()
+
+    private fun scanMotionCandidates(
+        videoFile: File,
+        clipOriginRawMs: Long
+    ): Pair<Long, List<Long>>? {
         if (!videoFile.exists() || videoFile.length() < 1024L) return null
         val retriever = MediaMetadataRetriever()
         return try {
@@ -180,9 +248,8 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             }
             if (times.size < 3) {
                 val mid = durMs / 2L
-                return (clipOriginRawMs) to (clipOriginRawMs + mid)
+                return clipOriginRawMs to listOf(clipOriginRawMs + mid)
             }
-            // 3-point smoothed motion energy, excluding the very first/last 0.8s (camera walk-in/out)
             val edgePadMs = if (durMs > 5_000L) 800L else 0L
             val smoothed = DoubleArray(energies.size) { i ->
                 val a = energies[max(0, i - 1)]
@@ -201,27 +268,48 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             }
             if (maxEnergy < 1.2) {
                 val mid = durMs / 2L
-                return clipOriginRawMs to (clipOriginRawMs + mid)
+                return clipOriginRawMs to listOf(clipOriginRawMs + mid)
             }
             val activeThresh = maxEnergy * 0.30
             val firstActiveIdx = times.indices.firstOrNull {
                 times[it] >= edgePadMs && smoothed[it] >= activeThresh
             } ?: bestIdx
             val firstActiveClipMs = times[firstActiveIdx]
-            // Prefer the peak motion frame in the opening 5 s of active motion (usually mid-rep 1 or 2)
             val earlyWindowEnd = min(durMs - edgePadMs, firstActiveClipMs + 5_000L)
-            var anchorIdx = bestIdx
+            var earlyBestIdx = bestIdx
             var earlyMax = -1.0
             for (i in firstActiveIdx..times.lastIndex) {
                 if (times[i] > earlyWindowEnd) break
                 if (smoothed[i] > earlyMax) {
                     earlyMax = smoothed[i]
-                    anchorIdx = i
+                    earlyBestIdx = i
                 }
             }
-            (clipOriginRawMs + firstActiveClipMs) to (clipOriginRawMs + times[anchorIdx])
+            val cands = ArrayList<Long>(3)
+            val t1 = times[earlyBestIdx]
+            val t2 = times[bestIdx]
+            cands.add(clipOriginRawMs + t1)
+            if (abs(t2 - t1) >= 1_000L) {
+                cands.add(clipOriginRawMs + t2)
+            }
+            // Third well-spaced high-motion frame (>= 2s from t1 and t2) for multi-frame resilience
+            var thirdIdx = -1
+            var thirdMax = -1.0
+            for (i in times.indices) {
+                val tm = times[i]
+                if (tm < edgePadMs || tm > durMs - edgePadMs) continue
+                if (abs(tm - t1) < 2_000L || abs(tm - t2) < 2_000L) continue
+                if (smoothed[i] > thirdMax) {
+                    thirdMax = smoothed[i]
+                    thirdIdx = i
+                }
+            }
+            if (thirdIdx >= 0) {
+                cands.add(clipOriginRawMs + times[thirdIdx])
+            }
+            (clipOriginRawMs + firstActiveClipMs) to cands
         } catch (t: Throwable) {
-            Log.w(TAG, "findPeakMotionAnchorRawMs failed for ${videoFile.name}", t)
+            Log.w(TAG, "scanMotionCandidates failed for ${videoFile.name}", t)
             null
         } finally {
             runCatching { retriever.release() }

@@ -104,6 +104,14 @@ enum class UploadPolicy(val label: String) {
     NEVER("Never upload (stay offline)")
 }
 
+/** PLT-16: Controls whether barbell plate localization runs on-device first, via cloud AI first, or strictly offline. */
+@Serializable
+enum class PlateDetectionMode(val label: String) {
+    OFFLINE_FIRST("On-device first (Recommended)"),
+    GEMINI_FIRST("Cloud AI first"),
+    OFFLINE_ONLY("On-device only (offline)")
+}
+
 @Serializable
 enum class RecordingPreset(
     val label: String,
@@ -179,7 +187,9 @@ data class ModelAndAppSettings(
     /** TRK-4: after the first rep of a set, say so when the camera lost the lifter during it. */
     val firstRepTrackingCheckEnabled: Boolean = true,
     /** PLT-1/PLT-8: model used for the single-frame barbell plate bounding-box lookup. */
-    val plateLocatorModelId: String = DEFAULT_PLATE_LOCATOR_MODEL_ID
+    val plateLocatorModelId: String = DEFAULT_PLATE_LOCATOR_MODEL_ID,
+    /** PLT-16: offline-first (default), cloud-first, or offline-only barbell plate localization. */
+    val plateDetectionMode: PlateDetectionMode = PlateDetectionMode.OFFLINE_FIRST
 ) {
     fun effectiveSamplingFps(clipDurationSec: Double): Int {
         return if (clipDurationSec <= ThresholdConfig.DEFAULT_SHORT_CLIP_MAX_SEC) {
@@ -304,6 +314,16 @@ data class ReviewOverlayThresholds(
     val pltWaveMinRepRomCm: Double = 20.0,
     /** PLT-9: minimum fraction of the set's 75th-percentile ROM for a plate-wave cycle to count as a rep. */
     val pltWaveMinRomFractionOfP75: Double = 0.55,
+    /** PLT-14: minimum D-FINE sigmoid confidence score to consider an offline plate detection. */
+    val pltOfflineMinScore: Double = 0.25,
+    /** PLT-14: minimum local frame-diff motion energy (0..255) required to reject stationary rack plates. */
+    val pltOfflineMinMotionEnergy: Double = 8.0,
+    /** PLT-14: confidence threshold for early-exiting after frame 1 when a crisp moving plate is found. */
+    val pltOfflineEarlyExitScore: Double = 0.35,
+    /** PLT-14: motion energy threshold for early-exiting after frame 1 when a crisp moving plate is found. */
+    val pltOfflineEarlyExitMotion: Double = 20.0,
+    /** PLT-15: default plate diameter (cm) used offline when standing height is occluded (0.0 = strict CUE-7 rejection). */
+    val pltOfflineDefaultPlateDiameterCm: Double = 45.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0
 )
@@ -841,6 +861,11 @@ data class ThresholdConfig(
         "pltWaveHysteresisCm" to pltWaveHysteresisCm,
         "pltWaveMinRepRomCm" to pltWaveMinRepRomCm,
         "pltWaveMinRomFractionOfP75" to pltWaveMinRomFractionOfP75,
+        "pltOfflineMinScore" to pltOfflineMinScore,
+        "pltOfflineMinMotionEnergy" to pltOfflineMinMotionEnergy,
+        "pltOfflineEarlyExitScore" to pltOfflineEarlyExitScore,
+        "pltOfflineEarlyExitMotion" to pltOfflineEarlyExitMotion,
+        "pltOfflineDefaultPlateDiameterCm" to pltOfflineDefaultPlateDiameterCm,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
@@ -940,6 +965,11 @@ data class ThresholdConfig(
     val pltWaveHysteresisCm: Double get() = reviewOverlay.pltWaveHysteresisCm
     val pltWaveMinRepRomCm: Double get() = reviewOverlay.pltWaveMinRepRomCm
     val pltWaveMinRomFractionOfP75: Double get() = reviewOverlay.pltWaveMinRomFractionOfP75
+    val pltOfflineMinScore: Double get() = reviewOverlay.pltOfflineMinScore
+    val pltOfflineMinMotionEnergy: Double get() = reviewOverlay.pltOfflineMinMotionEnergy
+    val pltOfflineEarlyExitScore: Double get() = reviewOverlay.pltOfflineEarlyExitScore
+    val pltOfflineEarlyExitMotion: Double get() = reviewOverlay.pltOfflineEarlyExitMotion
+    val pltOfflineDefaultPlateDiameterCm: Double get() = reviewOverlay.pltOfflineDefaultPlateDiameterCm
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
@@ -1181,6 +1211,11 @@ data class ThresholdConfig(
                     pltWaveHysteresisCm = map["pltWaveHysteresisCm"] ?: d.reviewOverlay.pltWaveHysteresisCm,
                     pltWaveMinRepRomCm = map["pltWaveMinRepRomCm"] ?: d.reviewOverlay.pltWaveMinRepRomCm,
                     pltWaveMinRomFractionOfP75 = map["pltWaveMinRomFractionOfP75"] ?: d.reviewOverlay.pltWaveMinRomFractionOfP75,
+                    pltOfflineMinScore = map["pltOfflineMinScore"] ?: d.reviewOverlay.pltOfflineMinScore,
+                    pltOfflineMinMotionEnergy = map["pltOfflineMinMotionEnergy"] ?: d.reviewOverlay.pltOfflineMinMotionEnergy,
+                    pltOfflineEarlyExitScore = map["pltOfflineEarlyExitScore"] ?: d.reviewOverlay.pltOfflineEarlyExitScore,
+                    pltOfflineEarlyExitMotion = map["pltOfflineEarlyExitMotion"] ?: d.reviewOverlay.pltOfflineEarlyExitMotion,
+                    pltOfflineDefaultPlateDiameterCm = map["pltOfflineDefaultPlateDiameterCm"] ?: d.reviewOverlay.pltOfflineDefaultPlateDiameterCm,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
@@ -1270,6 +1305,7 @@ data class ThresholdConfig(
                     key.startsWith("op") -> "Overhead Press"
                     key.startsWith("vbt") -> "VBT & Trends"
                     key.startsWith("ovl") -> "Overlays"
+                    key.startsWith("plt") -> "Plate Tracking"
                     key.startsWith("gem") || key.startsWith("nfr") -> "Gemini & Storage"
                     else -> "Cue Engine"
                 }

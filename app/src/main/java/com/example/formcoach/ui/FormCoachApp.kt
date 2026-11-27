@@ -117,6 +117,7 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.MediaResolution
 import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.PlateDetectionMode
 import com.example.formcoach.core.config.SquatDepthMode
 import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.config.ThresholdConfig
@@ -130,6 +131,7 @@ import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.gemini.CoachReportIssueDto
 import com.example.formcoach.core.gemini.CostEstimator
 import com.example.formcoach.core.gemini.KinematicRepDurationsSec
+import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.RepCountReconciler
 import com.example.formcoach.core.live.LiveCoachingSession
 import com.example.formcoach.core.live.LiveCompletedSetSummary
@@ -683,6 +685,9 @@ fun FormCoachApp(
                         },
                         onMeasurePlateSpeed = { setId ->
                             scope.launch { controller.measurePlateForSet(setId) }
+                        },
+                        onMeasurePlateManually = { setId, anchorBox ->
+                            scope.launch { controller.measurePlateWithManualAnchor(setId, anchorBox) }
                         },
                         onUndoLiftRelabel = { setId -> scope.launch { controller.undoLiftRelabel(setId) } },
                         onQuickFlashDebrief = { setId ->
@@ -2753,6 +2758,7 @@ fun PostSetReviewScreen(
     onIssueFeedback: (Long, Int, String, String) -> Unit = { _, _, _, _ -> },
     onAnalyzeNow: (Long) -> Unit = {},
     onMeasurePlateSpeed: (Long) -> Unit = {},
+    onMeasurePlateManually: (Long, PlateAnchorBox) -> Unit = { _, _ -> },
     onUndoLiftRelabel: (Long) -> Unit = {},
     onQuickFlashDebrief: (Long) -> Unit = {},
     onReanalyzeDeep: (Long) -> Unit = {},
@@ -2882,6 +2888,7 @@ fun PostSetReviewScreen(
     // Clickable header tiles: Reps / Avg bar speed jump into Details › Reps & Speed; Slowdown opens the effort sheet
     var showEffortSheet by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
     var showVariationPicker by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
+    var showPlatePickerDialog by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
     // Video tab Issues: selected issue/rep, exact moment to auto-pause on, and a pending seek for paused playback
     var selectedIssueKey by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf<String?>(null) }
     var selectedIssueRepNum by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf<Int?>(null) }
@@ -3443,12 +3450,29 @@ fun PostSetReviewScreen(
             }
         }
 
+        // PLT-14..PLT-17: Available offline too — no API key required!
         val canMeasurePlateSpeed = reviewState.setEntity?.let { se ->
             countedReps.isEmpty() &&
                 !se.videoUri.isNullOrBlank() &&
-                hasApiKey &&
                 thresholds.pltEnabled >= 0.5
         } == true
+
+        if (showPlatePickerDialog) {
+            val se = reviewState.setEntity
+            if (se != null && !se.videoUri.isNullOrBlank()) {
+                PlatePickerDialog(
+                    videoPath = se.videoUri,
+                    clipOriginRawMs = se.trimmedStartMs.coerceAtLeast(0L),
+                    clipDurationMs = (se.trimmedEndMs - se.trimmedStartMs).coerceAtLeast(1_000L),
+                    thresholds = thresholds,
+                    onDismiss = { showPlatePickerDialog = false },
+                    onConfirm = { box ->
+                        showPlatePickerDialog = false
+                        onMeasurePlateManually(se.id, box)
+                    }
+                )
+            }
+        }
 
         when (selectedTab) {
             0 -> Column(
@@ -3486,7 +3510,8 @@ fun PostSetReviewScreen(
                         MeasureBarSpeedCard(
                             isMeasuring = reviewState.isMeasuringPlate,
                             notice = reviewState.plateMeasureNotice,
-                            onMeasure = { onMeasurePlateSpeed(targetId) }
+                            onMeasure = { onMeasurePlateSpeed(targetId) },
+                            onPickManually = { showPlatePickerDialog = true }
                         )
                     }
                 }
@@ -4399,11 +4424,10 @@ fun PostSetReviewScreen(
                                         )
                                     }
 
-                                    // PLT-11: Allow re-measuring any non-plate-tracked set directly from the barbell plate
+                                    // PLT-11 / PLT-17: Allow re-measuring any set from the barbell plate (offline-first, no API key required)
                                     val canRemeasureFromPlate = reviewState.setEntity?.let { se ->
                                         se.analysisSource != "PLATE_TRACKED" &&
                                             !se.videoUri.isNullOrBlank() &&
-                                            hasApiKey &&
                                             thresholds.pltEnabled >= 0.5
                                     } == true
                                     if (canRemeasureFromPlate) {
@@ -4432,6 +4456,25 @@ fun PostSetReviewScreen(
                                                 color = Color(0xFFFFCA28),
                                                 fontSize = 12.sp,
                                                 modifier = Modifier.testTag("text_remeasure_plate_notice")
+                                            )
+                                        }
+                                    }
+                                    val canPickPlateManually = reviewState.setEntity?.let { se ->
+                                        !se.videoUri.isNullOrBlank() && thresholds.pltEnabled >= 0.5
+                                    } == true
+                                    if (canPickPlateManually) {
+                                        OutlinedButton(
+                                            onClick = { showPlatePickerDialog = true },
+                                            enabled = !reviewState.isMeasuringPlate,
+                                            modifier = Modifier.fillMaxWidth().testTag("btn_pick_plate_manually_tools")
+                                        ) {
+                                            Text(
+                                                text = "Pick Barbell Plate Manually (Offline)",
+                                                color = Color(0xFFCBD5E1),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -4564,7 +4607,8 @@ fun PostSetReviewScreen(
                                 MeasureBarSpeedCard(
                                     isMeasuring = reviewState.isMeasuringPlate,
                                     notice = reviewState.plateMeasureNotice,
-                                    onMeasure = { onMeasurePlateSpeed(targetId) }
+                                    onMeasure = { onMeasurePlateSpeed(targetId) },
+                                    onPickManually = { showPlatePickerDialog = true }
                                 )
                             }
                         }
@@ -5210,7 +5254,8 @@ fun PostSetReviewScreen(
                             MeasureBarSpeedCard(
                                 isMeasuring = reviewState.isMeasuringPlate,
                                 notice = reviewState.plateMeasureNotice,
-                                onMeasure = { onMeasurePlateSpeed(targetId) }
+                                onMeasure = { onMeasurePlateSpeed(targetId) },
+                                onPickManually = { showPlatePickerDialog = true }
                             )
                         }
                     }
@@ -6439,13 +6484,27 @@ fun SettingsScreen(
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("input_ask_ai_model_id")
                     )
+                    Text("Barbell plate detection (PLT-16)", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (mode in PlateDetectionMode.entries) {
+                            FilterChip(
+                                selected = appSettings.plateDetectionMode == mode,
+                                onClick = { onUpdateSettings { s -> s.copy(plateDetectionMode = mode) } },
+                                label = { Text(mode.label, fontSize = 12.sp) },
+                                modifier = Modifier.testTag("chip_plate_mode_${mode.name}")
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = plateLocatorModelInput,
                         onValueChange = {
                             plateLocatorModelInput = it
                             onUpdateSettings { s -> s.copy(plateLocatorModelId = it) }
                         },
-                        label = { Text("Barbell Plate Locator Model ID") },
+                        label = { Text("Barbell Plate Locator Model ID (Cloud fallback)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),

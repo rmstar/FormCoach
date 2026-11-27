@@ -1,6 +1,7 @@
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -37,6 +38,10 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            // 64-bit ABIs only (minSdk 31): covers Pixel / arm64 devices + arm64/x86_64 emulators, dropping >105 MB of 32-bit .so libs
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
         val escapedGeminiKey = localPropsGeminiKey.get()
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
@@ -184,6 +189,58 @@ tasks.register<DownloadMediaPipeModelsTask>("downloadMediaPipeModels") {
     assetsDir.set(layout.projectDirectory.dir("src/main/assets"))
 }
 
+abstract class DownloadPlateDetectorModelTask : DefaultTask() {
+    @get:OutputDirectory
+    abstract val assetsDir: DirectoryProperty
+
+    @TaskAction
+    fun downloadIfMissing() {
+        val outDir = assetsDir.get().asFile
+        outDir.mkdirs()
+        val fileName = "plate_detector_dfine.onnx"
+        val urlStr = "https://huggingface.co/aguxez/snap-plate-dfine-small-v87-gt25/resolve/main/onnx/model.onnx"
+        val expectedSha256 = "b01028663e128c04449daee161c8e60d982b923d413093c293bdc2a9e7dbe084"
+        val target = File(outDir, fileName)
+        fun sha256(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(65_536)
+                var n = input.read(buf)
+                while (n > 0) {
+                    md.update(buf, 0, n)
+                    n = input.read(buf)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+        if (target.exists() && target.length() > 10_000_000L && sha256(target) == expectedSha256) {
+            logger.lifecycle("Plate detector ONNX already staged: ${target.name} (${target.length()} bytes)")
+            return
+        }
+        logger.lifecycle("Downloading Apache-2.0 $fileName from $urlStr ...")
+        val tmp = File(outDir, "$fileName.part")
+        URI(urlStr).toURL().openStream().use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output) }
+        }
+        val actual = sha256(tmp)
+        if (actual != expectedSha256) {
+            tmp.delete()
+            throw GradleException("SHA-256 mismatch for $fileName: expected $expectedSha256, got $actual")
+        }
+        tmp.renameTo(target)
+        logger.lifecycle("Staged ${target.name} (${target.length()} bytes, sha256 verified)")
+    }
+}
+
+tasks.register<DownloadPlateDetectorModelTask>("downloadPlateDetectorModel") {
+    description = "Stages untracked Apache-2.0 D-FINE weight-plate detector ONNX into app/src/main/assets/ for offline plate detection (PLT-14)."
+    assetsDir.set(layout.projectDirectory.dir("src/main/assets"))
+}
+
+tasks.matching { it.name.contains("Assets") }.configureEach {
+    mustRunAfter("downloadMediaPipeModels", "downloadPlateDetectorModel")
+}
+
 abstract class Verify16KbAlignmentTask : DefaultTask() {
     @get:InputFile
     abstract val apkFile: RegularFileProperty
@@ -277,6 +334,7 @@ dependencies {
     implementation(libs.androidx.media3.common)
 
     implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.onnxruntime.android)
     implementation(libs.androidx.graphics.path)
     implementation(libs.okhttp)
 

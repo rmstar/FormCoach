@@ -172,12 +172,13 @@ fun NotMeasuredNote(what: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** PLT-1..PLT-4: one-tap bar speed & path measurement on older AI-estimated sets using saved rep times. */
+/** PLT-1..PLT-4, PLT-14..PLT-17: one-tap bar speed & path measurement directly on-device (plus optional manual plate pick). */
 @Composable
 fun MeasureBarSpeedCard(
     isMeasuring: Boolean,
     notice: String?,
     onMeasure: () -> Unit,
+    onPickManually: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -202,7 +203,7 @@ fun MeasureBarSpeedCard(
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Tracks the barbell plate from this video — works with any plate size, takes ~5 seconds.",
+                        text = "Tracks the barbell plate directly on your phone — works offline with any plate size.",
                         color = Color(0xFF94A3B8),
                         fontSize = 12.sp
                     )
@@ -217,6 +218,15 @@ fun MeasureBarSpeedCard(
                         maxLines = 1,
                         softWrap = false
                     )
+                }
+            }
+            if (onPickManually != null) {
+                OutlinedButton(
+                    onClick = onPickManually,
+                    enabled = !isMeasuring,
+                    modifier = Modifier.fillMaxWidth().testTag("btn_pick_plate_manually")
+                ) {
+                    Text("Pick Plate Manually (Offline)", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
             if (!notice.isNullOrBlank()) {

@@ -763,4 +763,42 @@ class BenchBugsUiAndHistoryRobolectricTest {
         composeRule.onNodeWithTag("btn_remeasure_from_plate").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(listOf(72L), clicked)
     }
+
+    @Test
+    fun `PLT-17 offline Measure card and 1-tap PlatePickerDialog work without Gemini API key`() {
+        val manualPicks = mutableListOf<Pair<Long, com.example.formcoach.core.gemini.PlateAnchorBox>>()
+        val set = aiEstimatedSet().copy(
+            id = 74L,
+            lift = LiftType.BENCH_PRESS.name,
+            aiRepTimesJson = null,
+            videoUri = "/tmp/set_74_offline.mp4"
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    report = reportEntity(setId = 74L, mode = "rules_only", cameraFeedback = null)
+                ),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = false, // PLT-17: strictly NO Gemini API key!
+                onMeasurePlateManually = { setId, box -> manualPicks += setId to box },
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        // Measure card and Pick Plate Manually button appear even with hasApiKey = false
+        composeRule.onNodeWithTag("card_measure_plate_speed").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_pick_plate_manually").performClick()
+        composeRule.onNodeWithTag("dialog_manual_plate_picker").assertIsDisplayed()
+        // Pick 23 cm (10 lb) metal plate preset and confirm
+        composeRule.onNodeWithTag("plate_preset_23").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_confirm_manual_plate").performScrollTo().performClick()
+        assertEquals(1, manualPicks.size)
+        assertEquals(74L, manualPicks.first().first)
+        assertEquals(23.0, manualPicks.first().second.estimatedDiameterCm!!, 1e-6)
+        assertEquals(false, manualPicks.first().second.isStandard45cm)
+    }
 }

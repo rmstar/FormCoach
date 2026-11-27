@@ -1389,6 +1389,85 @@ class PipelineIntegrationTest {
         assertEquals("PLATE_TRACKED", measuredAfter.analysisSource)
         assertEquals(0, measuredAfter.countOnlyReps)
         assertEquals(2, database.dao().getRepsForSet(fallbackBundle.setId).size)
+
+        // PLT-14 / PLT-16: 100% OFFLINE set end (UploadPolicy.NEVER, geminiClient = null) uses OfflinePlateDetector
+        // + real BarbellPlateTracker with ZERO network calls and produces full PLATE_TRACKED reps, speed & bar path!
+        var offlineDetectCalls = 0
+        val syntheticOfflineDetector = object : com.example.formcoach.pipeline.OfflinePlateDetector {
+            override fun isModelAvailable(): Boolean = true
+            override fun detectMovingPlate(
+                videoFile: File,
+                clipOriginRawMs: Long,
+                candidateTimestampsRawMs: List<Long>,
+                poseScaleNormPerCm: Double?,
+                poseSizeReliable: Boolean,
+                thresholds: ThresholdConfig
+            ): com.example.formcoach.core.gemini.PlateAnchorBox {
+                offlineDetectCalls += 1
+                val ts = candidateTimestampsRawMs.firstOrNull() ?: rgbFrames[46].timestampMs
+                return com.example.formcoach.core.pose.OfflinePlateSelector.buildOfflineAnchorBox(
+                    timestampMs = ts,
+                    candidate = com.example.formcoach.core.pose.RawPlateDetection(
+                        left = (110.0 - radius) / w,
+                        top = (botY - radius) / h,
+                        right = (110.0 + radius) / w,
+                        bottom = (botY + radius) / h,
+                        score = 0.52,
+                        motionEnergy = 34.0
+                    ),
+                    poseScaleNormPerCm = poseScaleNormPerCm,
+                    poseSizeReliable = poseSizeReliable,
+                    thresholds = thresholds
+                )
+            }
+        }
+        val offlineOnlyPass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = null, // strictly zero cloud client!
+            settingsRepository = settingsRepo,
+            networkStatusProvider = fakeNet.apply { update(hasInternet = false, isUnmeteredWifi = false) },
+            clock = FakeClock(1_760_000_050_000L),
+            plateTrackRunner = realTrackerRunner,
+            offlinePlateDetector = syntheticOfflineDetector
+        )
+        val offlineBundle = offlineOnlyPass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 225.0,
+                rawVideoFile = video,
+                preRecordedFrames = occludedPoseFrames,
+                appSettings = ModelAndAppSettings(
+                    uploadPolicy = com.example.formcoach.core.config.UploadPolicy.NEVER,
+                    plateDetectionMode = com.example.formcoach.core.config.PlateDetectionMode.OFFLINE_FIRST,
+                    retainUntrimmedRecordingHours = 24
+                )
+            )
+        )
+        assertEquals(1, offlineDetectCalls)
+        assertFalse(offlineBundle.usedGemini)
+        val offlineSet = database.dao().getSetById(offlineBundle.setId)!!
+        assertEquals("PLATE_TRACKED", offlineSet.analysisSource)
+        assertEquals("NONE", offlineSet.analysisReason)
+        val offlineReps = database.dao().getRepsForSet(offlineBundle.setId)
+        assertEquals(2, offlineReps.size)
+        assertTrue("expected ~54 cm offline ROM, got ${offlineReps.first().romCm}", offlineReps.first().romCm in 48.0..60.0)
+
+        // PLT-17: 100% offline manual 1-tap plate anchor with a small 10 lb (23 cm) metal plate scales ROM accurately
+        val manualBox10lb = com.example.formcoach.core.pose.OfflinePlateSelector.buildManualAnchorBox(
+            timestampMs = rgbFrames[46].timestampMs,
+            centerXNorm = 110.0 / w,
+            centerYNorm = botY / h,
+            radiusYNorm = radius / h,
+            aspectRatioWOverH = w.toDouble() / h.toDouble(),
+            diameterCm = 23.0
+        )
+        val manualErr = offlineOnlyPass.trackPlateWithManualAnchor(offlineBundle.setId, manualBox10lb)
+        assertEquals(null, manualErr)
+        val manualReps = database.dao().getRepsForSet(offlineBundle.setId)
+        assertEquals(2, manualReps.size)
+        assertTrue("expected ~27.6 cm ROM with 23 cm manual plate, got ${manualReps.first().romCm}", manualReps.first().romCm in 24.0..32.0)
     }
 
     private fun pinnedVideo(file: File): File = file

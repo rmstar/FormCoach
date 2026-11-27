@@ -26,6 +26,10 @@
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
 
+# ONNX Runtime Android & JNI (PLT-14)
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
 # OkHttp / Okio
 -dontwarn okhttp3.**
 -dontwarn okio.**
