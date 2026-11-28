@@ -1591,6 +1591,10 @@ class FormCoachController(
             }
         }
 
+        // 1b. Recover any orphaned real `live_set_*.mp4` files in `files/sets/` FIRST so a missing recording
+        // is never blocked behind legacy history repairs (REC-2/REC-3).
+        recoverOrphanedLiveSetVideosLocked()
+
         val pass = OfflinePosePass(
             context = context,
             database = database,
@@ -1673,7 +1677,9 @@ class FormCoachController(
                 hasImpossibleVelocityOrDefaultLoad ||
                 hasLegacyFakeOrJargonReport
             val isLiveRecordedSet = s.videoUri?.contains("live_set_") == true || s.landmarkFileUri?.contains("live_set_") == true
+            val isAlreadyPlateTracked = s.analysisSource == "PLATE_TRACKED" && reps.any { it.counted }
             val needsRepair = !isShortAbortedNoVideoClip &&
+                !isAlreadyPlateTracked &&
                 lmFile != null && lmFile.exists() && lmFile.length() > 4096L &&
                 appliedRepairVersion < HISTORY_REPAIR_LOGIC_VERSION &&
                 (hasLegacyArtifact || isLiveRecordedSet)
@@ -1708,8 +1714,6 @@ class FormCoachController(
             }
         }
 
-        // 3. Recover any orphaned real `live_set_*.mp4` files in `files/sets/` not yet recorded in Room
-        recoverOrphanedLiveSetVideosLocked()
         val openSetId = _reviewDetailState.value.setEntity?.id
         if (openSetId != null) {
             loadSetReview(openSetId)
