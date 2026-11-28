@@ -19,11 +19,16 @@ import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.time.FakeClock
+import com.example.formcoach.core.live.LiveCoachingSession
 import com.example.formcoach.data.db.BaselineEntity
+import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.db.GroundTruthRepLabelEntity
+import com.example.formcoach.data.db.SessionEntity
+import com.example.formcoach.data.db.SetEntity
 import com.example.formcoach.data.settings.InMemoryApiKeyStore
 import com.example.formcoach.data.settings.SettingsRepository
+import com.example.formcoach.ui.FormCoachController
 import com.example.formcoach.dev.CorpusBundleExporter
 import com.example.formcoach.dev.LandmarkRecorder
 import com.example.formcoach.dev.LandmarkReplayer
@@ -1468,6 +1473,182 @@ class PipelineIntegrationTest {
         val manualReps = database.dao().getRepsForSet(offlineBundle.setId)
         assertEquals(2, manualReps.size)
         assertTrue("expected ~27.6 cm ROM with 23 cm manual plate, got ${manualReps.first().romCm}", manualReps.first().romCm in 24.0..32.0)
+    }
+
+    @Test
+    fun `REC-2 REC-3 VAR-1 controller finalize hook, flat bench repair, and orphan recovery work`() = runBlocking {
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(scope = dsScope) {
+            File(tempDir, "nov27_fix_prefs.preferences_pb")
+        }
+        val settingsRepo = SettingsRepository(dataStore, InMemoryApiKeyStore())
+        val controller = FormCoachController(
+            context = context,
+            database = database,
+            settingsRepository = settingsRepo,
+            geminiClient = FakeGeminiClient(),
+            clock = FakeClock(1_795_843_500_000L),
+            preferLiveCameraByDefault = false,
+            scope = controllerScope
+        )
+        // 1. Seed an unpinned INCLINE_BENCH set whose Gemini report explicitly detected FLAT_BENCH
+        //    and a user-pinned INCLINE_BENCH set (which must stay INCLINE_BENCH).
+        val dao = database.dao()
+        val lifterId = dao.upsertLifterProfile(
+            com.example.formcoach.data.db.LifterProfileEntity(
+                heightCm = 175.0,
+                createdAt = 1_795_842_000_000L
+            )
+        )
+        val sessionId = dao.insertSession(
+            SessionEntity(lifterId = lifterId, startedAt = 1_795_842_600_000L, endedAt = null, notes = "bench")
+        )
+        val unpinnedId = dao.insertSet(
+            SetEntity(
+                sessionId = sessionId,
+                lift = LiftType.BENCH_PRESS.name,
+                variant = LiftVariant.INCLINE_BENCH.name,
+                variantUserSelected = false,
+                load = 190.0,
+                units = "lb",
+                targetReps = 5,
+                cueMode = "MODE_A",
+                cameraFacing = "REAR",
+                nearSide = "RIGHT",
+                framingStatus = "RED",
+                scalePxPerCm = 2.74,
+                videoUri = null,
+                proxyVideoUri = null,
+                landmarkFileUri = null,
+                videoDurationMs = 19_000L,
+                trimmedStartMs = 0L,
+                trimmedEndMs = 19_000L,
+                recordingFps = 30,
+                poseFpsStatsJson = "{}",
+                status = "analyzed",
+                notes = "",
+                createdAt = 1_795_842_692_037L
+            )
+        )
+        dao.insertCoachReport(
+            CoachReportEntity(
+                setId = unpinnedId,
+                model = "gemini-4-carbon",
+                mode = "deep",
+                requestTokenEstimate = 100,
+                promptTokenCount = 100,
+                candidatesTokenCount = 50,
+                latencyMs = 1000L,
+                rawJson = """{"detected_variant":"FLAT_BENCH","rep_count":4}""",
+                summary = "Solid 4-rep flat bench set.",
+                issuesJson = "[]",
+                positivesJson = "[]",
+                nextSetFocus = "",
+                safetyFlag = false,
+                disagreementNotes = null,
+                cameraFeedback = null,
+                createdAt = 1_795_842_692_037L
+            )
+        )
+        val pinnedId = dao.insertSet(
+            SetEntity(
+                sessionId = sessionId,
+                lift = LiftType.BENCH_PRESS.name,
+                variant = LiftVariant.INCLINE_BENCH.name,
+                variantUserSelected = true,
+                load = 135.0,
+                units = "lb",
+                targetReps = 5,
+                cueMode = "MODE_A",
+                cameraFacing = "REAR",
+                nearSide = "RIGHT",
+                framingStatus = "GREEN",
+                scalePxPerCm = 3.0,
+                videoUri = null,
+                proxyVideoUri = null,
+                landmarkFileUri = null,
+                videoDurationMs = 19_000L,
+                trimmedStartMs = 0L,
+                trimmedEndMs = 19_000L,
+                recordingFps = 30,
+                poseFpsStatsJson = "{}",
+                status = "analyzed",
+                notes = "",
+                createdAt = 1_795_842_600_000L
+            )
+        )
+        dao.insertCoachReport(
+            CoachReportEntity(
+                setId = pinnedId,
+                model = "gemini-4-carbon",
+                mode = "deep",
+                requestTokenEstimate = 100,
+                promptTokenCount = 100,
+                candidatesTokenCount = 50,
+                latencyMs = 1000L,
+                rawJson = """{"detected_variant":"FLAT_BENCH","rep_count":5}""",
+                summary = "User pinned incline.",
+                issuesJson = "[]",
+                positivesJson = "[]",
+                nextSetFocus = "",
+                safetyFlag = false,
+                disagreementNotes = null,
+                cameraFeedback = null,
+                createdAt = 1_795_842_600_000L
+            )
+        )
+
+        // 2. Plant an orphaned live_set_*_overhead_press.mp4 (>32 KB) in files/sets/
+        val setsDir = File(context.filesDir, "sets").apply { mkdirs() }
+        val orphanOhp = File(setsDir, "live_set_1795843418608_overhead_press.mp4")
+        orphanOhp.writeBytes(ByteArray(40_000) { 0x11 })
+
+        controller.reconcileAndRepairRealWorkoutHistory()
+
+        assertEquals(LiftVariant.FLAT_BENCH.name, dao.getSetById(unpinnedId)?.variant)
+        assertEquals(LiftVariant.INCLINE_BENCH.name, dao.getSetById(pinnedId)?.variant)
+        val recoveredOhp = dao.getAllSets().firstOrNull {
+            it.lift == LiftType.OVERHEAD_PRESS.name && it.createdAt == 1_795_843_418_608L
+        }
+        assertNotNull("Orphaned OHP mp4 must be recovered into Room with filename epoch timestamp", recoveredOhp)
+
+        // 3. Controller-scoped startBackgroundLiveSetAnalysis runs beforeAnalyze (finalize) before persisting
+        var finalizedOnControllerScope = false
+        val frames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, variant = LiftVariant.STRICT_PRESS, repCount = 2)
+        )
+        val liveSession = LiveCoachingSession(
+            liftType = LiftType.OVERHEAD_PRESS,
+            variant = LiftVariant.STRICT_PRESS,
+            profileHeightCm = 175.0
+        )
+        frames.forEach { liveSession.processFrame(it) }
+        val summary = liveSession.triggerManualEndSet(frames.last().timestampMs)
+        val rawFile = File(setsDir, "live_set_1795843600000_overhead_press.mp4")
+        controller.startBackgroundLiveSetAnalysis(
+            liveSummary = summary,
+            rawVideoFile = rawFile,
+            beforeAnalyze = {
+                finalizedOnControllerScope = true
+                VideoProcessor.writeSyntheticTestMp4IfNeeded(rawFile)
+            }
+        )
+        var waitedMs = 0L
+        while (waitedMs < 5_000L && (!finalizedOnControllerScope || dao.getAllSets().none { it.videoUri?.contains("1795843600000") == true })) {
+            kotlinx.coroutines.delay(50L)
+            waitedMs += 50L
+        }
+        assertTrue("beforeAnalyze finalize hook must execute on controller scope", finalizedOnControllerScope)
+        assertTrue(
+            "Finalized live set must be persisted in Room",
+            dao.getAllSets().any { it.videoUri?.contains("1795843600000") == true }
+        )
+        controllerScope.cancel()
+        dsScope.cancel()
+        orphanOhp.delete()
+        rawFile.delete()
+        Unit
     }
 
     private fun pinnedVideo(file: File): File = file

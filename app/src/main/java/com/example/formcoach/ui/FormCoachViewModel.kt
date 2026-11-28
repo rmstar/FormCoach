@@ -1519,17 +1519,38 @@ class FormCoachController(
      */
     fun startBackgroundLiveSetAnalysis(
         liveSummary: LiveCompletedSetSummary,
-        rawVideoFile: File?
+        rawVideoFile: File?,
+        beforeAnalyze: (suspend () -> Unit)? = null
     ) {
         _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
         scope.launch {
             runCatching {
+                beforeAnalyze?.invoke()
                 executeSetAnalysisFromLiveSummary(
                     liveSummary = liveSummary,
                     rawVideoFile = rawVideoFile
                 )
-            }.onFailure {
+            }.onFailure { err ->
+                android.util.Log.e("FormCoach", "Background live set analysis failed for ${rawVideoFile?.name}", err)
                 _reviewDetailState.value = _reviewDetailState.value.copy(isAnalyzing = false)
+            }
+        }
+    }
+
+    /**
+     * REC-2/REC-3: Triggers lightweight orphan `live_set_*.mp4` recovery from Home/History revisits
+     * (in addition to cold app launch) so a finalized recording is never left unimported while the
+     * Android process stays warm.
+     */
+    fun recoverOrphanedLiveSetVideosAsync() {
+        scope.launch(Dispatchers.IO) {
+            if (!repairHistoryMutex.tryLock()) return@launch
+            try {
+                recoverOrphanedLiveSetVideosLocked()
+            } catch (err: Throwable) {
+                android.util.Log.e("FormCoach", "Orphan live set video recovery failed", err)
+            } finally {
+                repairHistoryMutex.unlock()
             }
         }
     }
@@ -1550,7 +1571,6 @@ class FormCoachController(
 
     private suspend fun reconcileAndRepairRealWorkoutHistoryLocked() {
         val dao = database.dao()
-        val settings = settingsRepository.getAppSettings()
         val existingSets = dao.getAllSets()
 
         // 1. Remove synthetic placeholder sets (24-byte dummy MP4s) on real device launch
@@ -1582,12 +1602,22 @@ class FormCoachController(
 
         // 2a. Low Bar is only kept when the lifter picked it: relabel earlier auto-detected Low Bar squats as High Bar
         // and re-run their on-device form checks (idempotent; no AI call).
+        // Also restore any unpinned INCLINE_BENCH set whose Gemini report explicitly detected FLAT_BENCH
+        // (foot-end perspective bug fixed in BenchVariantClassifier).
         for (s in dao.getAllSets()) {
             // NFR-8: never re-check saved sets while a set is being filmed.
             com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             if (s.lift == LiftType.BACK_SQUAT.name && s.variant == LiftVariant.LOW_BAR.name && !s.variantUserSelected) {
                 dao.updateSetVariant(s.id, LiftVariant.HIGH_BAR.name, userSelected = false)
                 runCatching { pass.repairSetSegmentationFromLandmarks(s.id, allowAiReanalysis = false) }
+            } else if (s.lift == LiftType.BENCH_PRESS.name && s.variant == LiftVariant.INCLINE_BENCH.name && !s.variantUserSelected) {
+                val rep = dao.getLatestReportForSet(s.id)
+                val modelDet = rep?.rawJson?.let { raw ->
+                    Regex("\"detected_variant\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.getOrNull(1)
+                }
+                if (com.example.formcoach.core.state.BenchVariantClassifier.parseModelVariant(modelDet) == LiftVariant.FLAT_BENCH) {
+                    dao.updateSetVariant(s.id, LiftVariant.FLAT_BENCH.name, userSelected = false)
+                }
             }
         }
 
@@ -1679,58 +1709,81 @@ class FormCoachController(
         }
 
         // 3. Recover any orphaned real `live_set_*.mp4` files in `files/sets/` not yet recorded in Room
-        val setsDir = File(context.filesDir, "sets")
-        if (setsDir.exists()) {
-            val updatedSets = dao.getAllSets()
-            val trackedPrefixes = updatedSets.mapNotNull { s ->
-                s.videoUri?.let(::File)?.nameWithoutExtension?.removeSuffix("_trimmed")
-            }.toSet()
-            val orphanVideos = setsDir.listFiles { f ->
-                f.isFile &&
-                    f.name.startsWith("live_set_") &&
-                    f.extension.equals("mp4", ignoreCase = true) &&
-                    !f.nameWithoutExtension.endsWith("_trimmed") &&
-                    !f.nameWithoutExtension.contains("_snippet_") &&
-                    f.length() > 32_768L &&
-                    f.nameWithoutExtension !in trackedPrefixes
-            }?.sortedBy { it.name }.orEmpty()
-
-            val fallbackLift = updatedSets.firstOrNull()?.lift?.let {
-                runCatching { LiftType.valueOf(it) }.getOrNull()
-            } ?: LiftType.DEADLIFT
-
-            for (orphan in orphanVideos) {
-                val lowerName = orphan.nameWithoutExtension.lowercase()
-                val inferredLift = when {
-                    lowerName.contains("squat") -> LiftType.BACK_SQUAT
-                    lowerName.contains("bench") -> LiftType.BENCH_PRESS
-                    lowerName.contains("overhead") || lowerName.contains("press") -> LiftType.OVERHEAD_PRESS
-                    lowerName.contains("deadlift") -> LiftType.DEADLIFT
-                    else -> fallbackLift
-                }
-                val profileHeight = dao.getPrimaryLifterProfile()?.heightCm ?: 175.0
-                val recordedEpochMs = SetProcessingRequest.extractEpochMsFromFileName(orphan)
-                runCatching {
-                    pass.processRecordedSet(
-                        request = SetProcessingRequest(
-                            liftType = inferredLift,
-                            liftVariant = SetProcessingRequest.defaultVariantFor(inferredLift),
-                            lifterHeightCm = profileHeight,
-                            rawVideoFile = orphan,
-                            thresholds = settingsRepository.getThresholds(),
-                            appSettings = settings,
-                            debriefMode = DebriefMode.DEEP,
-                            runGeminiDebrief = true,
-                            preferOfflineVideoPosePass = true,
-                            overrideCreatedAtMs = recordedEpochMs
-                        )
-                    )
-                }
-            }
-        }
+        recoverOrphanedLiveSetVideosLocked()
         val openSetId = _reviewDetailState.value.setEntity?.id
         if (openSetId != null) {
             loadSetReview(openSetId)
+        }
+    }
+
+    private suspend fun recoverOrphanedLiveSetVideosLocked() {
+        val setsDir = File(context.filesDir, "sets")
+        if (!setsDir.exists()) return
+        com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
+        val dao = database.dao()
+        val updatedSets = dao.getAllSets()
+        val trackedPrefixes = updatedSets.mapNotNull { s ->
+            s.videoUri?.let(::File)?.nameWithoutExtension?.removeSuffix("_trimmed")
+        }.toSet()
+        val orphanVideos = setsDir.listFiles { f ->
+            f.isFile &&
+                f.name.startsWith("live_set_") &&
+                f.extension.equals("mp4", ignoreCase = true) &&
+                !f.nameWithoutExtension.endsWith("_trimmed") &&
+                !f.nameWithoutExtension.contains("_snippet_") &&
+                f.length() > 32_768L &&
+                f.nameWithoutExtension !in trackedPrefixes
+        }?.sortedBy { it.name }.orEmpty()
+        if (orphanVideos.isEmpty()) return
+
+        val settings = settingsRepository.getAppSettings()
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = geminiClient,
+            settingsRepository = settingsRepository,
+            networkStatusProvider = networkStatusProvider,
+            clock = clock
+        )
+        val fallbackLift = updatedSets.firstOrNull()?.lift?.let {
+            runCatching { LiftType.valueOf(it) }.getOrNull()
+        } ?: LiftType.DEADLIFT
+
+        for (orphan in orphanVideos) {
+            com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
+            // Re-check DB in case background live analysis finished writing this file while waiting
+            val stillUntracked = dao.getAllSets().none { s ->
+                s.videoUri?.let(::File)?.nameWithoutExtension?.removeSuffix("_trimmed") == orphan.nameWithoutExtension
+            }
+            if (!stillUntracked) continue
+            val lowerName = orphan.nameWithoutExtension.lowercase()
+            val inferredLift = when {
+                lowerName.contains("squat") -> LiftType.BACK_SQUAT
+                lowerName.contains("bench") -> LiftType.BENCH_PRESS
+                lowerName.contains("overhead") || lowerName.contains("press") -> LiftType.OVERHEAD_PRESS
+                lowerName.contains("deadlift") -> LiftType.DEADLIFT
+                else -> fallbackLift
+            }
+            val profileHeight = dao.getPrimaryLifterProfile()?.heightCm ?: 175.0
+            val recordedEpochMs = SetProcessingRequest.extractEpochMsFromFileName(orphan)
+            runCatching {
+                pass.processRecordedSet(
+                    request = SetProcessingRequest(
+                        liftType = inferredLift,
+                        liftVariant = SetProcessingRequest.defaultVariantFor(inferredLift),
+                        lifterHeightCm = profileHeight,
+                        rawVideoFile = orphan,
+                        thresholds = settingsRepository.getThresholds(),
+                        appSettings = settings,
+                        debriefMode = DebriefMode.DEEP,
+                        runGeminiDebrief = true,
+                        preferOfflineVideoPosePass = true,
+                        overrideCreatedAtMs = recordedEpochMs
+                    )
+                )
+            }.onFailure { err ->
+                android.util.Log.e("FormCoach", "Failed to recover orphan video ${orphan.name}", err)
+            }
         }
     }
 

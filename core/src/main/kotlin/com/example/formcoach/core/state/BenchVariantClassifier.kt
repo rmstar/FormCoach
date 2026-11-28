@@ -21,7 +21,8 @@ data class BenchClassificationResult(
     val isPausedDetected: Boolean,
     val isCloseGripDetected: Boolean,
     val medianTorsoAngleDeg: Double?,
-    val medianTouchDwellMs: Double?
+    val medianTouchDwellMs: Double?,
+    val hasHighConfidenceTorsoTracking: Boolean = true
 )
 
 /**
@@ -104,9 +105,22 @@ object BenchVariantClassifier {
         }
         val medianTorsoDeg = medianOrNull(inclineBackAngles)
         val medianShoulderElevation3DCm = medianOrNull(shoulderElevations3DCm)
+        val torsoTrackingCoverage = if (validFrames.isNotEmpty()) {
+            inclineBackAngles.size.toDouble() / validFrames.size.toDouble()
+        } else {
+            0.0
+        }
+        // CUE-7: require enough visible shoulder/hip samples so noisy low-visibility / black-on-black frames
+        // never trigger a false INCLINE_BENCH label.
+        val hasSufficientTorsoSamples = inclineBackAngles.size >= 10 &&
+            (countedReps.isNotEmpty() || (inclineBackAngles.size >= 15 && torsoTrackingCoverage >= 0.35))
+        val hasHighConfidenceTorsoTracking = hasSufficientTorsoSamples &&
+            viewAngle == CameraViewAngle.SIDE &&
+            countedReps.isNotEmpty()
         val meetsElevationGate = medianShoulderElevation3DCm == null ||
             medianShoulderElevation3DCm >= thresholds.bpInclineMinShoulderElevationCm
         val isIncline = viewAngle != CameraViewAngle.FRONT_REAR &&
+            hasSufficientTorsoSamples &&
             medianTorsoDeg != null &&
             medianTorsoDeg in thresholds.bpInclineMinTorsoAngleDeg..55.0 &&
             meetsElevationGate
@@ -195,7 +209,8 @@ object BenchVariantClassifier {
             isPausedDetected = isPaused,
             isCloseGripDetected = isCloseGrip,
             medianTorsoAngleDeg = medianTorsoDeg,
-            medianTouchDwellMs = medianDwellMs
+            medianTouchDwellMs = medianDwellMs,
+            hasHighConfidenceTorsoTracking = hasHighConfidenceTorsoTracking
         )
     }
 
@@ -222,7 +237,10 @@ object BenchVariantClassifier {
         }
         val modelVariant = parseModelVariant(modelDetectedVariantRaw) ?: return kinematic.detectedVariant
         return when {
-            kinematic.isInclineDetected || modelVariant == LiftVariant.INCLINE_BENCH -> LiftVariant.INCLINE_BENCH
+            modelVariant == LiftVariant.INCLINE_BENCH -> LiftVariant.INCLINE_BENCH
+            // Only let kinematic incline override an explicit Gemini FLAT_BENCH when side-view torso tracking
+            // is high-confidence; oblique/foot-end perspective foreshortening must never override Gemini FLAT_BENCH.
+            kinematic.isInclineDetected && kinematic.hasHighConfidenceTorsoTracking -> LiftVariant.INCLINE_BENCH
             modelVariant == LiftVariant.CLOSE_GRIP_BENCH || kinematic.isCloseGripDetected -> LiftVariant.CLOSE_GRIP_BENCH
             kinematic.isPausedDetected -> LiftVariant.PAUSED_BENCH
             modelVariant == LiftVariant.PAUSED_BENCH -> {

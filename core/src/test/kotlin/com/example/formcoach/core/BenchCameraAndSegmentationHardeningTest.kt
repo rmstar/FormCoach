@@ -703,4 +703,76 @@ class BenchCameraAndSegmentationHardeningTest {
         val bothWeak = Geometry.barProxy(frame.copy(imageLandmarks = bothWeakLms), BodySide.LEFT, preferHigherWristOnDisagreement = true)
         assertEquals(nearY + limit * 0.45, bothWeak!!.normalizedPoint.y, 1e-9)
     }
+
+    @Test
+    fun `VAR-1 CUE-7 low-visibility or oblique bench incline never overrides Gemini FLAT_BENCH`() {
+        // 1. Oblique incline classification has hasHighConfidenceTorsoTracking = false so Gemini FLAT_BENCH wins
+        val rawInclineOblique = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                cameraViewAngle = CameraViewAngle.OBLIQUE,
+                repCount = 3
+            )
+        )
+        val locOblique = SetLocalizer.localizeAndSegment(rawInclineOblique, LiftType.BENCH_PRESS, 175.0)
+        val clsOblique = BenchVariantClassifier.classify(
+            frames = locOblique.smoothedFrames,
+            completedReps = locOblique.stateMachineSnapshot.completedReps,
+            nearSide = locOblique.nearSide
+        )
+        assertTrue("Oblique incline is still detected offline (no Gemini)", clsOblique.isInclineDetected)
+        assertFalse("Oblique angle must not claim high-confidence side torso tracking", clsOblique.hasHighConfidenceTorsoTracking)
+        assertEquals(
+            "Explicit Gemini FLAT_BENCH must not be overridden by oblique perspective",
+            LiftVariant.FLAT_BENCH,
+            BenchVariantClassifier.reconcileWithModelVariant(clsOblique, "FLAT_BENCH", userPinnedVariant = false)
+        )
+        assertEquals(
+            "When Gemini confirms INCLINE_BENCH, INCLINE_BENCH is preserved",
+            LiftVariant.INCLINE_BENCH,
+            BenchVariantClassifier.reconcileWithModelVariant(clsOblique, "INCLINE_BENCH", userPinnedVariant = false)
+        )
+
+        // 2. Low-visibility / black-on-black bench frames (< 35% torso coverage, 0 counted reps) never trigger isInclineDetected
+        val sparseNoisyFrames = rawInclineOblique.mapIndexed { idx, f ->
+            if (idx < 12) {
+                f
+            } else {
+                f.copy(
+                    imageLandmarks = f.imageLandmarks.map { it.copy(visibility = 0.1) },
+                    worldLandmarks = f.worldLandmarks.map { it.copy(visibility = 0.1) }
+                )
+            }
+        }
+        val clsSparse = BenchVariantClassifier.classify(
+            frames = sparseNoisyFrames,
+            completedReps = emptyList(),
+            nearSide = BodySide.RIGHT
+        )
+        assertFalse("Low-visibility sparse frames must not false-trigger INCLINE_BENCH", clsSparse.isInclineDetected)
+        assertEquals(LiftVariant.FLAT_BENCH, clsSparse.detectedVariant)
+
+        // 3. Genuine side-view incline with counted reps keeps hasHighConfidenceTorsoTracking = true
+        val rawInclineSide = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(
+                liftType = LiftType.BENCH_PRESS,
+                variant = LiftVariant.INCLINE_BENCH,
+                cameraViewAngle = CameraViewAngle.SIDE,
+                repCount = 3
+            )
+        )
+        val locSide = SetLocalizer.localizeAndSegment(rawInclineSide, LiftType.BENCH_PRESS, 175.0)
+        val clsSide = BenchVariantClassifier.classify(
+            frames = locSide.smoothedFrames,
+            completedReps = locSide.stateMachineSnapshot.completedReps,
+            nearSide = locSide.nearSide
+        )
+        assertTrue(clsSide.isInclineDetected)
+        assertTrue(clsSide.hasHighConfidenceTorsoTracking)
+        assertEquals(
+            LiftVariant.INCLINE_BENCH,
+            BenchVariantClassifier.reconcileWithModelVariant(clsSide, "INCLINE_BENCH", userPinnedVariant = false)
+        )
+    }
 }

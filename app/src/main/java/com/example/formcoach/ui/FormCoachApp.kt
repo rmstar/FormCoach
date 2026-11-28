@@ -498,6 +498,9 @@ fun FormCoachApp(
                 contextState = VoiceCommandContextState.INACTIVE_SCREEN
             )
         }
+        if (controller.preferLiveCameraByDefault && (currentScreen == AppScreen.HOME || currentScreen == AppScreen.HISTORY)) {
+            controller.recoverOrphanedLiveSetVideosAsync()
+        }
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -624,18 +627,20 @@ fun FormCoachApp(
                                 }
                             }
                         },
-                        onFinishLiveSummary = { liveSummary, recordedVideoFile ->
+                        onFinishLiveSummary = { liveSummary, recordedVideoFile, finalizeRecording ->
                             initialReviewTab = 0
                             reviewBackTargetName = AppScreen.HOME.name
                             if (controller.preferLiveCameraByDefault) {
-                                // Navigate immediately & analyze on controller SupervisorJob scope so sets are never orphaned
+                                // Navigate immediately & finalize + analyze on controller SupervisorJob scope so sets are never orphaned
                                 controller.startBackgroundLiveSetAnalysis(
                                     liveSummary = liveSummary,
-                                    rawVideoFile = recordedVideoFile
+                                    rawVideoFile = recordedVideoFile,
+                                    beforeAnalyze = finalizeRecording
                                 )
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             } else {
                                 scope.launch {
+                                    finalizeRecording?.invoke()
                                     controller.executeSetAnalysisFromLiveSummary(
                                         liveSummary = liveSummary,
                                         rawVideoFile = recordedVideoFile
@@ -1565,7 +1570,7 @@ fun FramingAndActiveSetScreen(
     onUpdateSetup: ((SetSetupUiState) -> SetSetupUiState) -> Unit = {},
     onUpdateAppSettings: ((ModelAndAppSettings) -> ModelAndAppSettings) -> Unit = {},
     onToggleDimPreview: (Boolean) -> Unit = {},
-    onFinishLiveSummary: ((LiveCompletedSetSummary, File?) -> Unit)? = null,
+    onFinishLiveSummary: ((LiveCompletedSetSummary, File?, (suspend () -> Unit)?) -> Unit)? = null,
     onFinishAndAnalyzeSet: (List<PoseFrame>, File?) -> Unit,
     onCancel: () -> Unit,
     /** FRG-7: the last set of this lift, when the camera followed it poorly; null shows nothing. */
@@ -1792,19 +1797,22 @@ fun FramingAndActiveSetScreen(
         val summary = liveSession.triggerManualEndSet(endTs)
         val collectedCopy = liveCollectedFrames.toList()
         if (useLiveCameraSource && camRef != null) {
-            activeScope.launch {
-                // Wait for CameraX VideoRecordEvent.Finalize so the MP4 moov atom is flushed before analysis
-                camRef.stopRecordingAndAwaitFinalize(2_500L)
-                if (onFinishLiveSummary != null && (summary.recordedFrames.isNotEmpty() || (outFile != null && outFile.exists() && outFile.length() > 1024L))) {
-                    onFinishLiveSummary(summary, outFile)
-                } else {
+            if (onFinishLiveSummary != null && (summary.recordedFrames.isNotEmpty() || outFile != null)) {
+                // Hand off CameraX finalize + analysis directly to controller SupervisorJob scope so leaving the camera screen
+                // can never cancel MP4 finalization or lose a recorded set (REC-2/REC-3).
+                onFinishLiveSummary(summary, outFile) {
+                    camRef.stopRecordingAndAwaitFinalize(3_000L)
+                }
+            } else {
+                activeScope.launch {
+                    camRef.stopRecordingAndAwaitFinalize(2_500L)
                     onFinishAndAnalyzeSet(collectedCopy, outFile)
                 }
             }
         } else {
             camRef?.stopRecording()
             if (onFinishLiveSummary != null && summary.recordedFrames.isNotEmpty()) {
-                onFinishLiveSummary(summary, outFile)
+                onFinishLiveSummary(summary, outFile, null)
             } else {
                 onFinishAndAnalyzeSet(collectedCopy, outFile)
             }
