@@ -16,7 +16,6 @@ import com.example.formcoach.core.config.PlateDetectionMode
 import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.config.UploadPolicy
-import com.example.formcoach.core.cues.CueArbiter
 import com.example.formcoach.core.cues.CueLogEntry
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.dev.RecordedLandmarkFrame
@@ -407,29 +406,10 @@ class OfflinePosePass(
             estimatedBoxDepthBelowKneeCm = estimatedBoxDepthCm
         )
 
-        // 5. Run CueArbiter for end-of-rep and set-summary cue logs (Section 8)
-        val cueArbiter = CueArbiter(
-            cueTimingMode = request.cueTimingMode,
-            positiveReinforcementEnabled = request.appSettings.positiveReinforcementEnabled,
-            thresholds = request.thresholds
-        )
-        for (repEval in ruleEval.repEvaluations) {
-            val repSeg = segmentedReps.firstOrNull { it.repNumber == repEval.repNumber }
-            val repEndTs = repSeg?.phaseTimestamps?.repEndMs ?: 0L
-            cueArbiter.onRepCompleted(
-                timestampMs = repEndTs,
-                repEval = repEval,
-                inDetectedPause = true,
-                framingGreen = true,
-                poseFps = 30.0,
-                landmarksValid = true
-            )
-        }
-        val cueLogs = if (!request.liveCueLogs.isNullOrEmpty()) {
-            request.liveCueLogs
-        } else {
-            cueArbiter.getCueLog()
-        }
+        // 5. Cue logs (Section 8, CUE-10): only what the live session actually logged is stored. A set processed
+        // without a live session (orphan import, repair, upload) stores none: nothing was spoken, so the post-set
+        // pass must not simulate cues or mark them as delivered.
+        val cueLogs = request.liveCueLogs.orEmpty()
 
         // 6. Extract 4 exact-frame phase stills per rep (GEM-3, MediaMetadataRetriever.OPTION_CLOSEST)
         val repTimestamps = segmentedReps.filter { it.counted && !it.isFailedRep }
@@ -524,7 +504,8 @@ class OfflinePosePass(
                         text = log.text,
                         triggerValues = log.triggerValues,
                         delivered = log.delivered,
-                        suppressedReason = log.suppressedReason
+                        suppressedReason = log.suppressedReason,
+                        spoken = log.spoken
                     )
                 }
             )
@@ -2633,7 +2614,7 @@ class OfflinePosePass(
             if (matchedEval != null && matchedEval.faults.isNotEmpty()) {
                 dao.insertFaults(
                     matchedEval.faults.map { f ->
-                        val spokenCue = existingCueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.delivered }
+                        val spokenCue = existingCueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.spoken }
                         FaultEntity(
                             repId = repId,
                             faultId = f.faultId,
@@ -2720,7 +2701,7 @@ class OfflinePosePass(
             )
             if (repEval != null && repEval.faults.isNotEmpty()) {
                 val faultEntities = repEval.faults.map { f ->
-                    val spokenCue = cueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.delivered }
+                    val spokenCue = cueLogs.firstOrNull { it.faultIdOrEvent == f.faultId && it.spoken }
                     FaultEntity(
                         repId = repId,
                         faultId = f.faultId,

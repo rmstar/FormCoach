@@ -1913,7 +1913,9 @@ fun FramingAndActiveSetScreen(
                     setupGhostFrame = out.smoothedFrame
                 }
                 for (utt in out.utterancesToSpeak) {
-                    cueAudioPlayer.playCue(utt.text, utt.frameTimestampMs, appSettings.cueVolume)
+                    val played = cueAudioPlayer.playCue(utt.text, utt.frameTimestampMs, appSettings.cueVolume)
+                    // CUE-10: only a cue whose audio actually started is logged as spoken
+                    if (played?.audioStarted == true) liveSession.markUtteranceSpoken(utt)
                     displayedCueText = utt.text
                     displayedCueNonce += 1
                 }
@@ -2000,7 +2002,9 @@ fun FramingAndActiveSetScreen(
                         for (utt in out.utterancesToSpeak) {
                             // Do not repeat "Ready." once already recording
                             if (utt.eventOrFaultId != "FRAMING_READY") {
-                                cueAudioPlayer.playCue(utt.text, utt.frameTimestampMs, appSettings.cueVolume)
+                                val played = cueAudioPlayer.playCue(utt.text, utt.frameTimestampMs, appSettings.cueVolume)
+                                // CUE-10: only a cue whose audio actually started is logged as spoken
+                                if (played?.audioStarted == true) liveSession.markUtteranceSpoken(utt)
                                 displayedCueText = utt.text
                                 displayedCueNonce += 1
                             }
@@ -4594,11 +4598,15 @@ fun PostSetReviewScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp
                                 )
-                                OutlinedButton(
-                                    onClick = { showWhyDialog = true },
-                                    modifier = Modifier.testTag("btn_why_cue_log")
-                                ) {
-                                    Text("Voice Cues (${reviewState.cueLogs.size})", maxLines = 1, softWrap = false)
+                                // CUE-10: shown only when a cue's audio actually played during this set
+                                val spokenCueCount = reviewState.cueLogs.count { it.spoken }
+                                if (spokenCueCount > 0) {
+                                    OutlinedButton(
+                                        onClick = { showWhyDialog = true },
+                                        modifier = Modifier.testTag("btn_why_cue_log")
+                                    ) {
+                                        Text("Voice Cues ($spokenCueCount)", maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                             Text(
@@ -4655,9 +4663,12 @@ fun PostSetReviewScreen(
                             json.decodeFromString(ListSerializer(String.serializer()), rep.faultsSummaryJson)
                         }.getOrDefault(emptyList())
                         val humanFaultNames = faultIds.map { FaultDisplayNames.shortLabelForFaultId(it) }
+                        // CUE-10: the rep card only quotes a cue that was actually spoken during the set
                         val matchingCue = reviewState.cueLogs.firstOrNull { log ->
-                            log.triggerValues.contains("rep=${rep.repIndex}") ||
-                                (faultIds.isNotEmpty() && log.faultIdOrEvent in faultIds)
+                            log.spoken && (
+                                log.triggerValues.contains("rep=${rep.repIndex}") ||
+                                    (faultIds.isNotEmpty() && log.faultIdOrEvent in faultIds)
+                                )
                         }
                         Card(
                             colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
@@ -5336,12 +5347,18 @@ fun PostSetReviewScreen(
             title = { Text("Voice Cues During This Set") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    if (reviewState.cueLogs.isEmpty()) {
+                    // CUE-10: lifters see only cues whose audio actually played; developer mode lists every logged cue
+                    val shownCueLogs = if (appSettings.developerModeEnabled) {
+                        reviewState.cueLogs
+                    } else {
+                        reviewState.cueLogs.filter { it.spoken }
+                    }
+                    if (shownCueLogs.isEmpty()) {
                         Text("No live voice cues were spoken during this set.")
                     } else {
-                        for (log in reviewState.cueLogs) {
+                        for (log in shownCueLogs) {
                             val label = FaultDisplayNames.shortLabelForFaultId(log.faultIdOrEvent)
-                            val statusLabel = if (log.delivered) "Spoken aloud" else "Muted during set"
+                            val statusLabel = if (log.spoken) "Spoken aloud" else "Not spoken"
                             val lineText = if (appSettings.developerModeEnabled) {
                                 "[${log.timestampMs}ms] $label: \"${log.text}\" ($statusLabel • ${log.triggerValues})"
                             } else {

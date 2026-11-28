@@ -159,7 +159,10 @@ class LivePipelineAndThermalTest {
                 observedGhost = out.setupGhostSpec
             }
             for (utt in out.utterancesToSpeak) {
-                fakeCuePlayer.playCue(utt.text, utt.frameTimestampMs, 1.0f)
+                // CUE-10: simulate the audio engine failing to start the DL-7 between-rep cue; every other cue plays
+                fakeCuePlayer.audioStarts = utt.eventOrFaultId != "DL-7"
+                val played = fakeCuePlayer.playCue(utt.text, utt.frameTimestampMs, 1.0f)
+                if (played?.audioStarted == true) session.markUtteranceSpoken(utt)
             }
         }
 
@@ -200,6 +203,19 @@ class LivePipelineAndThermalTest {
             persistedCueLogs.any { it.faultIdOrEvent == "FRAMING_READY" } &&
                 persistedCueLogs.any { it.faultIdOrEvent == "DL-2" }
         )
+        // CUE-10: only cues whose audio actually started are stored as spoken
+        val spokenLogs = persistedCueLogs.filter { it.spoken }
+        assertTrue(
+            "CUE-10: cues that played must be stored as spoken, got $persistedCueLogs",
+            spokenLogs.any { it.faultIdOrEvent == "FRAMING_READY" } && spokenLogs.any { it.faultIdOrEvent == "DL-2" }
+        )
+        val dl7Logs = persistedCueLogs.filter { it.faultIdOrEvent == "DL-7" }
+        assertTrue("CUE-10: the arbiter delivered the DL-7 cue", dl7Logs.any { it.delivered })
+        assertTrue("CUE-10: DL-7 audio never started, so it is not spoken", dl7Logs.none { it.spoken })
+        assertTrue("CUE-10: an undelivered cue is never spoken", persistedCueLogs.filter { !it.delivered }.none { it.spoken })
+        val persistedFaults = database.dao().getFaultsForSet(bundle.setId)
+        assertTrue("CUE-10: faults carry cue_spoken only for spoken cues", persistedFaults.filter { it.faultId == "DL-7" }.none { it.cueSpoken })
+        assertTrue(persistedFaults.filter { it.cueSpoken }.all { f -> spokenLogs.any { it.faultIdOrEvent == f.faultId } })
 
         // Verify OVL-3 bar path trajectories are persisted for every counted rep
         val json = Json { ignoreUnknownKeys = true }

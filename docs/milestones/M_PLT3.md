@@ -61,7 +61,10 @@
 | `set_66` (Nov 24 6:23 PM) | Overhead Press | 6 | **6 (EXACT)** | 100.0% | 55 ms | 56.5–63.2 cm · 0.39→0.24 m/s |
 | `set_72` (Nov 24 9:04 PM) | Incline Bench | 10 | **10 (EXACT)** | 100.0% | 56 ms | 39.4–42.0 cm · 0.43→0.21 m/s |
 
-**Total:** **11 / 11 exact rep counts**, **100.0% frame lock**, **55–164 ms** detection latency, **0 Gemini API calls**, **0 MediaPipe landmarks**.
+**Total:** **11 / 11 exact rep counts**, **100.0% frame lock**, **55–164 ms** detection latency (development Mac CPU, not the Pixel 9), **0 Gemini API calls**, **0 MediaPipe landmarks**.
+
+> [!NOTE]
+> Correction (2026-11-28): in this benchmark the detection step was a Python copy of the selector run with ONNX Runtime on the development Mac; only the tracker was the production Kotlin `BarbellPlateTracker`. The latency figures are Mac CPU timings. Detection latency on the Pixel 9 has not been measured.
 
 ---
 

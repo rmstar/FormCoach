@@ -624,7 +624,8 @@ class DiagnosticsBundleExporter(
                         text = entity.text,
                         triggerValues = entity.triggerValues,
                         delivered = entity.delivered,
-                        suppressedReason = entity.suppressedReason
+                        suppressedReason = entity.suppressedReason,
+                        spoken = entity.spoken
                     )
                 }
             } else {

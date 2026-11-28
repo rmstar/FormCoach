@@ -169,6 +169,9 @@ class LiveCoachingSession(
     private val repCards = mutableListOf<LiveRepSummaryCard>()
     private val extraCueLogs = mutableListOf<CueLogEntry>()
 
+    /** CUE-10: (event or fault id, frame timestamp) of every utterance whose audio playback was confirmed. */
+    private val spokenUtteranceKeys = mutableSetOf<Pair<String, Long>>()
+
     private var lastDisplayedCueText: String? = null
     private var lastSetupEvalTimestampMs: Long = -10_000L
 
@@ -182,6 +185,14 @@ class LiveCoachingSession(
         } else {
             manualCountdownTargetArmMs = currentTimestampMs + (countdownSec * 1000.0).roundToLong()
         }
+    }
+
+    /**
+     * CUE-10: called by the app once the audio engine reports that playback of [utterance] started.
+     * Only cue logs confirmed this way are stored as spoken; an utterance that was merely emitted is not.
+     */
+    fun markUtteranceSpoken(utterance: LiveSpokenUtterance) {
+        spokenUtteranceKeys += utterance.eventOrFaultId to utterance.frameTimestampMs
     }
 
     /**
@@ -504,7 +515,12 @@ class LiveCoachingSession(
             variant = variant,
             cameraViewAngle = activeCameraViewAngle
         )
-        val mergedLogs = (extraCueLogs + cueArbiter.getCueLog()).sortedBy { it.timestampMs }
+        val mergedLogs = (extraCueLogs + cueArbiter.getCueLog())
+            .sortedBy { it.timestampMs }
+            .map { log ->
+                val playbackConfirmed = log.delivered && (log.faultIdOrEvent to log.timestampMs) in spokenUtteranceKeys
+                if (playbackConfirmed) log.copy(spoken = true) else log
+            }
         return LiveCompletedSetSummary(
             liftType = liftType,
             variant = variant,

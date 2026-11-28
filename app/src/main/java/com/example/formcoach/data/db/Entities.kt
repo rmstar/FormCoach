@@ -192,8 +192,11 @@ data class CueLogEntity(
     @ColumnInfo(name = "fault_id") val faultIdOrEvent: String,
     @ColumnInfo(name = "text") val text: String,
     @ColumnInfo(name = "trigger_values") val triggerValues: String,
+    /** The cue arbiter decided to speak this cue. Not proof that audio was played. */
     @ColumnInfo(name = "delivered") val delivered: Boolean,
-    @ColumnInfo(name = "suppressed_reason") val suppressedReason: String?
+    @ColumnInfo(name = "suppressed_reason") val suppressedReason: String?,
+    /** CUE-10: the audio engine reported that playback of this cue started. Rows from before v11 are false. */
+    @ColumnInfo(name = "spoken") val spoken: Boolean = false
 )
 
 @Entity(

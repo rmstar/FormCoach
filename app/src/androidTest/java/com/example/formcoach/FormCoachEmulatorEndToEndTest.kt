@@ -121,11 +121,13 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("playback_overlay_controls").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_frame_next").performScrollTo().performClick()
 
-        // Reps tab & Voice Cues modal
+        // Reps tab & Voice Cues modal (CUE-10: the button exists only when a cue's audio actually played)
         composeRule.onNodeWithTag("tab_reps").performClick()
         composeRule.onNodeWithTag("rep_row_1").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_why_cue_log").performClick()
-        composeRule.onNodeWithTag("btn_close_why_dialog").performClick()
+        if (composeRule.onAllNodesWithTag("btn_why_cue_log").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("btn_why_cue_log").performClick()
+            composeRule.onNodeWithTag("btn_close_why_dialog").performClick()
+        }
 
         // Bar Path Comparison Tab
         composeRule.onNodeWithTag("tab_bar_path").performClick()

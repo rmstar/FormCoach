@@ -45,7 +45,13 @@ data class CueLatencySample(
     val text: String,
     val usedPreSynthesizedWav: Boolean,
     val frameToAudioMs: Long,
-    val recordedAtMs: Long
+    val recordedAtMs: Long,
+    /**
+     * CUE-10: playback actually started at a non-zero volume (a SoundPool stream started or the TTS engine
+     * accepted the utterance, and neither the cue volume nor the device volume was zero). It cannot confirm
+     * the lifter heard it (for example, headphones that are not being worn).
+     */
+    val audioStarted: Boolean
 )
 
 data class CueCacheStatus(
@@ -210,7 +216,8 @@ class AndroidCueAudioEngine(
                 text = clean,
                 usedPreSynthesizedWav = true,
                 frameToAudioMs = 8L,
-                recordedAtMs = startDispatchMs
+                recordedAtMs = startDispatchMs,
+                audioStarted = clampedVol > 0f
             )
             recordSample(sample)
             return sample
@@ -227,15 +234,26 @@ class AndroidCueAudioEngine(
             false
         }
 
+        var ttsAccepted = false
         if (!playedViaWav) {
             val activeTts = tts
             if (ttsReady && activeTts != null) {
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, clampedVol)
                 }
-                activeTts.speak(SpokenText.forSpeech(clean), TextToSpeech.QUEUE_FLUSH, params, "live_cue_${clock.nowMs()}")
+                ttsAccepted = activeTts.speak(
+                    SpokenText.forSpeech(clean),
+                    TextToSpeech.QUEUE_FLUSH,
+                    params,
+                    "live_cue_${clock.nowMs()}"
+                ) == TextToSpeech.SUCCESS
             }
         }
+        // CUE-10: a cue only counts as spoken when playback started and neither volume was zero
+        val deviceVolumeZero = runCatching {
+            audioManager?.getStreamVolume(audioAttributes.volumeControlStream) == 0
+        }.getOrDefault(false)
+        val audioStarted = (playedViaWav || ttsAccepted) && clampedVol > 0f && !deviceVolumeZero
 
         // Release transient ducking focus shortly after short cue completes (~1.6s)
         scope.launch {
@@ -249,7 +267,8 @@ class AndroidCueAudioEngine(
             text = clean,
             usedPreSynthesizedWav = playedViaWav,
             frameToAudioMs = dispatchElapsed,
-            recordedAtMs = endDispatchMs
+            recordedAtMs = endDispatchMs,
+            audioStarted = audioStarted
         )
         recordSample(sample)
         return sample
@@ -368,7 +387,9 @@ class AndroidCueAudioEngine(
 }
 
 class FakeCueAudioPlayer(
-    private val simulatedLatencyMs: Long = 12L
+    private val simulatedLatencyMs: Long = 12L,
+    /** Set false to simulate an audio engine that could not start playback (CUE-10 tests). */
+    var audioStarts: Boolean = true
 ) : CueAudioPlayer {
     data class PlayedCueRecord(
         val text: String,
@@ -403,7 +424,8 @@ class FakeCueAudioPlayer(
             text = text,
             usedPreSynthesizedWav = true,
             frameToAudioMs = simulatedLatencyMs,
-            recordedAtMs = frameTimestampMs ?: 0L
+            recordedAtMs = frameTimestampMs ?: 0L,
+            audioStarted = audioStarts && volume > 0f
         )
         samples += sample
         _lastLatencySampleFlow.value = sample

@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SetEvalRatingEntity::class,
         IssueQuestionEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -199,10 +199,25 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v11 (CUE-10): whether a cue's audio playback actually started. Existing rows become "not spoken",
+         * because earlier builds could not tell real playback from cues simulated after the set.
+         */
+        val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var present = false
+                db.query("PRAGMA table_info(`cue_logs`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) if (c.getString(nameIdx) == "spoken") present = true
+                }
+                if (!present) db.execSQL("ALTER TABLE cue_logs ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration>
             get() = arrayOf(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-                MIGRATION_8_9, MIGRATION_9_10
+                MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11
             )
 
         @Volatile

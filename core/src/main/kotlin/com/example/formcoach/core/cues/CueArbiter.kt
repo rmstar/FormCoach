@@ -13,8 +13,14 @@ data class CueLogEntry(
     val faultIdOrEvent: String,
     val text: String,
     val triggerValues: String,
+    /** The arbiter's decision to speak this cue. It does not mean any audio was played. */
     val delivered: Boolean,
-    val suppressedReason: String? = null
+    val suppressedReason: String? = null,
+    /**
+     * CUE-10: true only when the audio engine reported that playback of this cue actually started.
+     * Set by the live session after the app confirms playback; never set by a post-set pass.
+     */
+    val spoken: Boolean = false
 )
 
 @Serializable
