@@ -124,6 +124,64 @@ object SetAnalysisNotices {
             plateMeasuredFromPhonesOwnPick(analysisSource, plateAnchorJson)
         )
 
+    /** PLT-19: the bar-travel warning of a set: the sentence shown, and the numbers behind it. */
+    data class PlateTravelNotice(val sentence: String, val verdict: com.example.formcoach.core.pose.PlateTravelVerdict)
+
+    /**
+     * PLT-19: the warning shown on a plate-measured set whose bar travel is far from the lifter's other
+     * plate-measured sets of the same lift and variation. Null when there is nothing to say: the set is not
+     * measured from the plate, there are too few other sets, or the travel is within the limit.
+     * The warning changes no number; it tells the lifter that the plate may have been picked wrongly (CUE-7).
+     *
+     * @param repTravelsCm the bar travel of each counted rep of the set
+     * @param otherPlateSetsTravelCm the typical travel of each other plate-measured set of the lift and variation
+     */
+    fun plateTravelNotice(
+        analysisSource: String?,
+        lift: String?,
+        variant: String?,
+        repTravelsCm: List<Double>,
+        otherPlateSetsTravelCm: List<Double>,
+        thresholds: com.example.formcoach.core.config.ThresholdConfig
+    ): PlateTravelNotice? {
+        if (analysisSource != SetAnalysisSource.PLATE_TRACKED.name) return null
+        val verdict = com.example.formcoach.core.pose.PlateTravelCheck.check(repTravelsCm, otherPlateSetsTravelCm, thresholds)
+            ?: return null
+        if (!verdict.farFromUsual) return null
+        val exercise = runCatching { com.example.formcoach.core.config.LiftVariant.valueOf(variant.orEmpty()).fullName }.getOrNull()
+            ?: runCatching { LiftType.valueOf(lift.orEmpty()).displayName }.getOrNull()
+        val otherSets = if (exercise != null) "Your other $exercise sets" else "Your other sets of this lift"
+        return PlateTravelNotice(
+            sentence = String.format(
+                java.util.Locale.US,
+                "Bar travel reads %.0f cm here. %s read about %.0f cm. The plate may have been picked wrongly.",
+                verdict.setTravelCm,
+                otherSets,
+                verdict.usualTravelCm
+            ),
+            verdict = verdict
+        )
+    }
+
+    /**
+     * PLT-19: the bar-travel warning of the set a review screen shows: the set's counted reps against the other
+     * plate-measured sets the review was loaded with. Null when there is no set or nothing to say.
+     */
+    fun plateTravelNotice(
+        reviewState: SetReviewDetailState,
+        thresholds: com.example.formcoach.core.config.ThresholdConfig
+    ): PlateTravelNotice? {
+        val set = reviewState.setEntity ?: return null
+        return plateTravelNotice(
+            analysisSource = set.analysisSource,
+            lift = set.lift,
+            variant = set.variant,
+            repTravelsCm = reviewState.reps.filter { it.counted }.map { it.romCm },
+            otherPlateSetsTravelCm = reviewState.otherPlateSetsTravelCm,
+            thresholds = thresholds
+        )
+    }
+
     /** S2S-3: the line under the Coach Summary in which the AI review compares the set with the one before it. */
     data class ComparisonLine(val label: String, val sentence: String)
 
@@ -168,6 +226,44 @@ object SetAnalysisNotices {
         } else {
             null
         }
+}
+
+/**
+ * PLT-19: the bar-travel warning of a plate-measured set, shown under the speed tiles, with the way to put the
+ * measurement right. The button is left out when the set has no video to pick the plate in.
+ */
+@Composable
+fun PlateTravelNoticeCard(
+    notice: SetAnalysisNotices.PlateTravelNotice,
+    canPickManually: Boolean,
+    pickEnabled: Boolean,
+    onPickManually: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xFF3A2A0E),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth().testTag("card_plate_travel_notice")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = notice.sentence,
+                color = Color(0xFFFFE0A3),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.testTag("review_plate_travel_notice")
+            )
+            if (canPickManually) {
+                OutlinedButton(
+                    onClick = onPickManually,
+                    enabled = pickEnabled,
+                    modifier = Modifier.testTag("btn_plate_travel_pick_manually")
+                ) {
+                    Text("Pick Barbell Plate Manually", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
 }
 
 /** FB-4, FB-7: says how the set was analyzed when it was not simply measured on the phone, with Undo for a relabel. */

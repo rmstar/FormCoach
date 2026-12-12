@@ -366,3 +366,9 @@ data class IssueQuestionEntity(
     @ColumnInfo(name = "latency_ms") val latencyMs: Long,
     @ColumnInfo(name = "created_at") val createdAt: Long
 )
+
+/** PLT-19: the bar travel of one counted rep of a plate-measured set. A query result, not a table. */
+data class PlateSetRepTravel(
+    @ColumnInfo(name = "set_id") val setId: Long,
+    @ColumnInfo(name = "rom_cm") val romCm: Double
+)

@@ -346,6 +346,17 @@ data class ReviewOverlayThresholds(
     val pltOfflineRetryStepMs: Double = 500.0,
     /** PLT-14: most extra frames one plate search may look at because of those retries. */
     val pltOfflineMaxExtraFrames: Double = 4.0,
+    /**
+     * PLT-19: the bar-travel check compares a plate-measured set with the lifter's other plate-measured sets of the
+     * same lift and variation, and says nothing until there are at least this many of them.
+     */
+    val pltTravelCheckMinOtherSets: Double = 3.0,
+    /**
+     * PLT-19: a plate-measured set is flagged when its bar travel is further than this (%) from the lifter's usual
+     * travel for the lift and variation. On the owner's sets, right measurements stayed within 15% and the wrong
+     * ones were 20 to 61% off, so no limit separates them fully; 25% flags none of the right ones.
+     */
+    val pltTravelCheckMaxDeviationPct: Double = 25.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0,
     /**
@@ -902,6 +913,8 @@ data class ThresholdConfig(
         "pltOfflineLifterPoseMaxGapMs" to pltOfflineLifterPoseMaxGapMs,
         "pltOfflineRetryStepMs" to pltOfflineRetryStepMs,
         "pltOfflineMaxExtraFrames" to pltOfflineMaxExtraFrames,
+        "pltTravelCheckMinOtherSets" to pltTravelCheckMinOtherSets,
+        "pltTravelCheckMaxDeviationPct" to pltTravelCheckMaxDeviationPct,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
@@ -1016,6 +1029,8 @@ data class ThresholdConfig(
     val pltOfflineLifterPoseMaxGapMs: Double get() = reviewOverlay.pltOfflineLifterPoseMaxGapMs
     val pltOfflineRetryStepMs: Double get() = reviewOverlay.pltOfflineRetryStepMs
     val pltOfflineMaxExtraFrames: Double get() = reviewOverlay.pltOfflineMaxExtraFrames
+    val pltTravelCheckMinOtherSets: Double get() = reviewOverlay.pltTravelCheckMinOtherSets
+    val pltTravelCheckMaxDeviationPct: Double get() = reviewOverlay.pltTravelCheckMaxDeviationPct
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
     val gemPreviousSetMaxGapMin: Double get() = reviewOverlay.gemPreviousSetMaxGapMin
 
@@ -1273,6 +1288,9 @@ data class ThresholdConfig(
                     pltOfflineLifterPoseMaxGapMs = map["pltOfflineLifterPoseMaxGapMs"] ?: d.reviewOverlay.pltOfflineLifterPoseMaxGapMs,
                     pltOfflineRetryStepMs = map["pltOfflineRetryStepMs"] ?: d.reviewOverlay.pltOfflineRetryStepMs,
                     pltOfflineMaxExtraFrames = map["pltOfflineMaxExtraFrames"] ?: d.reviewOverlay.pltOfflineMaxExtraFrames,
+                    pltTravelCheckMinOtherSets = map["pltTravelCheckMinOtherSets"] ?: d.reviewOverlay.pltTravelCheckMinOtherSets,
+                    pltTravelCheckMaxDeviationPct = map["pltTravelCheckMaxDeviationPct"]
+                        ?: d.reviewOverlay.pltTravelCheckMaxDeviationPct,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                     gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,
                 ),

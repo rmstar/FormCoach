@@ -3332,6 +3332,21 @@ fun PostSetReviewScreen(
                         )
                     }
                 }
+                // PLT-19: a plate-measured set whose bar travel is far from the lifter's other plate-measured sets
+                // of the same lift and variation was probably measured from the wrong object. The numbers stay as
+                // they are; the lifter is told, and can pick the plate by hand from here.
+                val plateTravelNotice = remember(se, reviewState.reps, reviewState.otherPlateSetsTravelCm, thresholds) {
+                    SetAnalysisNotices.plateTravelNotice(reviewState, thresholds)
+                }
+                if (plateTravelNotice != null) {
+                    PlateTravelNoticeCard(
+                        notice = plateTravelNotice,
+                        canPickManually = !se.videoUri.isNullOrBlank() && thresholds.pltEnabled >= 0.5,
+                        pickEnabled = !reviewState.isMeasuringPlate,
+                        onPickManually = { showPlatePickerDialog = true },
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
                 if (rpePickerExpanded) {
                     Surface(
                         color = Color(0xFF14202E),

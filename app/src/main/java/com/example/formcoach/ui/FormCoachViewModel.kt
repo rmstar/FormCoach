@@ -33,6 +33,7 @@ import com.example.formcoach.core.gemini.FollowUpContext
 import com.example.formcoach.core.gemini.FollowUpContract
 import com.example.formcoach.core.gemini.FollowUpRepNumbers
 import com.example.formcoach.core.gemini.FollowUpTurn
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.live.LiveCompletedSetSummary
 import com.example.formcoach.core.live.PostRepEnrichmentCoordinator
 import com.example.formcoach.core.live.PostRepEnrichmentDecision
@@ -40,6 +41,7 @@ import com.example.formcoach.core.overlay.PhaseNormalizedRepSequence
 import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.PlateTravelCheck
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
@@ -157,7 +159,12 @@ data class SetReviewDetailState(
      * S2S-3: when the set the shown review was compared with was recorded (epoch ms); null when the review names
      * no such set, or that set has since been deleted.
      */
-    val comparedWithSetRecordedAtMs: Long? = null
+    val comparedWithSetRecordedAtMs: Long? = null,
+    /**
+     * PLT-19: the typical bar travel (cm) of each of the lifter's other plate-measured sets of this set's lift and
+     * variation. Empty when this set is not measured from the plate. The review screen compares the set with them.
+     */
+    val otherPlateSetsTravelCm: List<Double> = emptyList()
 )
 
 /** ASK-1: what an Ask AI section under a feedback card is doing right now. */
@@ -804,7 +811,17 @@ class FormCoachController(
                 baseline = bl,
                 faults = dao.getFaultsForSet(setId),
                 // S2S-3: when the set the review was compared with was recorded (it may have been deleted since)
-                comparedWithSetRecordedAtMs = rep?.comparedWithSetId?.let { dao.getSetById(it)?.createdAt }
+                comparedWithSetRecordedAtMs = rep?.comparedWithSetId?.let { dao.getSetById(it)?.createdAt },
+                // PLT-19: the bar travel of the lifter's other plate-measured sets of the same lift and variation
+                otherPlateSetsTravelCm = if (s != null && s.analysisSource == SetAnalysisSource.PLATE_TRACKED.name) {
+                    dao.getPlateMeasuredRepTravels(s.lift, s.variant)
+                        .filter { it.setId != s.id }
+                        .groupBy { it.setId }
+                        .values
+                        .mapNotNull { repsOfSet -> PlateTravelCheck.typicalTravelCm(repsOfSet.map { it.romCm }) }
+                } else {
+                    emptyList()
+                }
             )
         }
         val (setEntity, reps, cueLogs, report, snippets, gtLabels, fbMap, activeBaseline) = loaded
@@ -829,7 +846,8 @@ class FormCoachController(
             activeBaselineEntity = activeBaseline,
             referenceGhostSequence = immediateGhost,
             faults = loaded.faults,
-            comparedWithSetRecordedAtMs = loaded.comparedWithSetRecordedAtMs
+            comparedWithSetRecordedAtMs = loaded.comparedWithSetRecordedAtMs,
+            otherPlateSetsTravelCm = loaded.otherPlateSetsTravelCm
         )
 
         if (immediateFrames.isEmpty()) {
@@ -1182,7 +1200,10 @@ class FormCoachController(
         val current = _reviewDetailState.value.setEntity ?: return
         if (variant.liftType.name != current.lift) return
         _reviewDetailState.value = _reviewDetailState.value.copy(
-            setEntity = current.copy(variant = variant.name, variantUserSelected = true)
+            setEntity = current.copy(variant = variant.name, variantUserSelected = true),
+            // PLT-19: the sets of the old variation are no comparison for the new one. Until the set has been loaded
+            // again (below) there is nothing to compare it with, so no bar-travel warning is shown.
+            otherPlateSetsTravelCm = emptyList()
         )
         scope.launch(Dispatchers.IO) {
             database.dao().updateSetVariant(current.id, variant.name, userSelected = true)
@@ -1976,5 +1997,6 @@ private data class LoadedReviewDbData(
     val fbMap: Map<Int, String>,
     val baseline: BaselineEntity?,
     val faults: List<FaultEntity> = emptyList(),
-    val comparedWithSetRecordedAtMs: Long? = null
+    val comparedWithSetRecordedAtMs: Long? = null,
+    val otherPlateSetsTravelCm: List<Double> = emptyList()
 )

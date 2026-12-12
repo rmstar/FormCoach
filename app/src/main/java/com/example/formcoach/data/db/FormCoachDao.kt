@@ -97,6 +97,20 @@ interface FormCoachDao {
     @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
     suspend fun getRepsForSet(setId: Long): List<RepEntity>
 
+    /**
+     * PLT-19: the bar travel of every counted rep of the plate-measured sets of one lift and variation. The
+     * bar-travel check compares a set with the lifter's other sets in this list.
+     */
+    @Query(
+        """
+        SELECT reps.set_id AS set_id, reps.rom_cm AS rom_cm
+        FROM reps INNER JOIN sets ON sets.id = reps.set_id
+        WHERE sets.lift = :lift AND sets.variant = :variant
+          AND sets.analysis_source = 'PLATE_TRACKED' AND reps.counted = 1
+        """
+    )
+    suspend fun getPlateMeasuredRepTravels(lift: String, variant: String): List<PlateSetRepTravel>
+
     @Query("DELETE FROM reps WHERE set_id = :setId")
     suspend fun deleteRepsForSet(setId: Long)
 
