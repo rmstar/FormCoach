@@ -287,7 +287,7 @@ class VoiceCuesSpokenRobolectricTest {
 
     @Test
     fun `MIGRATION_10_11 is registered, adds spoken with a zero default, and is harmless to run twice`() {
-        assertEquals(11, FormCoachDatabase.ALL_MIGRATIONS.last().endVersion)
+        assertEquals(FormCoachDatabase.SCHEMA_VERSION, FormCoachDatabase.ALL_MIGRATIONS.last().endVersion)
         assertTrue(FormCoachDatabase.ALL_MIGRATIONS.contains(FormCoachDatabase.MIGRATION_10_11))
 
         val dbFile = File(tempDir, "migration_v10_to_v11.db")

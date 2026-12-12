@@ -77,11 +77,24 @@ class GeminiContractIntegrationTest {
         tempDir.deleteRecursively()
     }
 
+    /** S2S-2: the set before the sample set, as its AI review described it. */
+    private val samplePreviousSet = com.example.formcoach.core.gemini.PreviousSetContext(
+        setId = 41L,
+        minutesBefore = 8.0,
+        load = 120.0,
+        loadUnitsSymbol = "kg",
+        repCount = 5,
+        summary = "Solid bar path, slight hip rise on rep 3.",
+        issues = listOf(com.example.formcoach.core.gemini.PreviousSetIssue("DL-7", "Hips rising before the chest", listOf(3))),
+        nextSetFocus = "Push the floor away."
+    )
+
     private fun buildSampleDebriefRequest(
         mode: DebriefMode = DebriefMode.DEEP,
         samplingFps: Int = 8,
         agenticVideoMode: Boolean = false,
-        clipDurationMs: Long = 18_000L
+        clipDurationMs: Long = 18_000L,
+        previousSet: com.example.formcoach.core.gemini.PreviousSetContext? = samplePreviousSet
     ): DebriefRequest {
         val spec = SyntheticSetSpec(
             liftType = LiftType.DEADLIFT,
@@ -149,11 +162,44 @@ class GeminiContractIntegrationTest {
             phaseStills = stills,
             kinematicPayload = kinematicPayload,
             kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload),
-            previousSetSummaries = listOf("Set 1: Solid bar path, slight hip rise on rep 3."),
             timeMapping = mapping,
             ruleEvaluation = ruleEval,
-            segmentedReps = localized.stateMachineSnapshot.completedReps
+            segmentedReps = localized.stateMachineSnapshot.completedReps,
+            previousSet = previousSet
         )
+    }
+
+    @Test
+    fun `S2S-2 the request body describes the previous set exactly once, or says there is none`() {
+        fun textParts(request: DebriefRequest): List<String> =
+            GeminiRequestPayloadBuilder.buildGenerateContentJson(request)["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+                .mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+        val header = com.example.formcoach.core.gemini.GeminiDynamicPromptBuilder.PREVIOUS_SET_HEADER
+        val none = com.example.formcoach.core.gemini.GeminiDynamicPromptBuilder.NO_PREVIOUS_SET_LINE
+        fun count(texts: List<String>, needle: String): Int = texts.sumOf { Regex(Regex.escape(needle)).findAll(it).count() }
+
+        // With a previous set: its section is in the request once (until 2026-12-11 earlier sets were sent twice,
+        // once as a part of their own and once in the set context).
+        val withPrevious = textParts(buildSampleDebriefRequest())
+        assertEquals(1, count(withPrevious, header))
+        assertEquals(1, count(withPrevious, "Recorded 8 min before this set | Load: 120.0 kg | Reps: 5"))
+        assertEquals(1, count(withPrevious, "DL-7 \"Hips rising before the chest\" on rep 3"))
+        assertEquals(1, count(withPrevious, "Solid bar path, slight hip rise on rep 3."))
+        assertEquals(0, count(withPrevious, none))
+        assertEquals(0, count(withPrevious, "PREVIOUS SET SUMMARIES FOR CONTINUITY"))
+        assertEquals(0, count(withPrevious, "CONTINUITY: PREVIOUS"))
+        // It is in the set context (the last part), not in the fixed instructions, which stay the same for every set.
+        assertTrue(withPrevious.last().contains(header))
+        assertEquals(com.example.formcoach.core.gemini.GeminiContract.buildStaticCoachingPrefix(), withPrevious.first())
+
+        // Without one: the request says so, once, and carries nothing about any other set.
+        val withoutPrevious = textParts(buildSampleDebriefRequest(previousSet = null))
+        assertEquals(1, count(withoutPrevious, header))
+        assertEquals(1, count(withoutPrevious, none))
+        assertTrue(withoutPrevious.last().contains(none))
+        assertFalse(withoutPrevious.last().contains("Recorded "))
+        assertFalse(withoutPrevious.last().contains("Its summary"))
+        assertEquals(withPrevious.first(), withoutPrevious.first())
     }
 
     @Test

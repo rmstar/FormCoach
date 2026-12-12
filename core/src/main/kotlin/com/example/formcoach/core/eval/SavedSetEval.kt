@@ -5,6 +5,8 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.gemini.GeminiContract
+import com.example.formcoach.core.gemini.PreviousSetRule
+import com.example.formcoach.core.gemini.RecordedSetRef
 import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.SetLocalizer
@@ -17,6 +19,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.time.ZoneId
 import java.util.Locale
 
 /**
@@ -53,14 +56,44 @@ data class SavedSetGroundTruth(
      * GEM-2: true when the AI review of this set was given reviews of the lifter's earlier sets and is expected
      * to say how this set compares with them (`progress_vs_previous`).
      */
-    val expectsProgressNote: Boolean = false
+    val expectsProgressNote: Boolean = false,
+    /**
+     * S2S-1: the set this set's AI review is to be compared with by the lifter's rule: the set recorded right
+     * before it with the same lift and variation, on the same day and within the time limit. Checked against the
+     * recording times in the dataset's manifest.
+     */
+    val previousSetId: Long? = null,
+    /** S2S-1: true when the lifter's rule leaves this set with no previous set (the first set of a lift that day). */
+    val noPreviousSet: Boolean = false
 )
 
 @Serializable
 data class SavedSetGroundTruthFile(
     val datasetVersion: String,
-    val sets: List<SavedSetGroundTruth>
+    val sets: List<SavedSetGroundTruth>,
+    /** S2S-1: the time zone the sets were recorded in; "the same calendar day" is judged in it. */
+    val timeZoneId: String? = null
 )
+
+/** One row of the dataset's `manifest.jsonl`, as far as the eval reads it. */
+@Serializable
+data class SavedSetManifestRow(
+    @SerialName("set_id") val setId: Long,
+    @SerialName("app_variant_at_capture") val variantAtCapture: String? = null,
+    /** When the recording started (epoch ms). */
+    @SerialName("recorded_at_ms") val recordedAtMs: Long? = null
+)
+
+/** S2S-1 / FB-9: the set the previous-set rule picks for a set, against the lifter. Null ids mean "none". */
+data class SavedSetPreviousSetRow(
+    val setId: Long,
+    val expectedPreviousSetId: Long?,
+    val pickedPreviousSetId: Long?,
+    /** Minutes between the start of the picked set and the start of this one; null when none was picked. */
+    val minutesBefore: Double?
+) {
+    val correct: Boolean get() = expectedPreviousSetId == pickedPreviousSetId
+}
 
 @Serializable
 enum class SavedSetVerdict {
@@ -122,7 +155,9 @@ data class SavedSetBaseline(
     /** FB-4 / FB-9: sets filmed with the wrong lift selected, and whether every stored AI review named the lift performed. */
     val aiNamedLiftWhenWrongLiftSelected: Map<String, Boolean> = emptyMap(),
     /** GEM-2 / FB-9: sets whose AI review should compare them with earlier sets, and whether it does. */
-    val aiComparedWithEarlierSets: Map<String, Boolean> = emptyMap()
+    val aiComparedWithEarlierSets: Map<String, Boolean> = emptyMap(),
+    /** S2S-1 / FB-9: sets whose previous set the lifter confirmed, and whether the rule picks that set. */
+    val previousSetPicked: Map<String, Boolean> = emptyMap()
 )
 
 /** One stored AI review of a set, as kept in the dataset's `reports/set_<id>.json`. */
@@ -271,7 +306,8 @@ object SavedSetEval {
     fun baselineOf(
         datasetVersion: String,
         rows: List<SavedSetEvalRow>,
-        aiRows: List<SavedSetAiRow> = emptyList()
+        aiRows: List<SavedSetAiRow> = emptyList(),
+        previousSetRows: List<SavedSetPreviousSetRow> = emptyList()
     ): SavedSetBaseline = SavedSetBaseline(
         datasetVersion = datasetVersion,
         verdicts = rows.associate { it.setId.toString() to it.verdict },
@@ -281,7 +317,8 @@ object SavedSetEval {
         aiNamedLiftWhenWrongLiftSelected = aiRows
             .mapNotNull { r -> r.everyReviewNamedLiftPerformed?.let { r.setId.toString() to it } }.toMap(),
         aiComparedWithEarlierSets = aiRows
-            .mapNotNull { r -> r.comparedWithEarlierSets?.let { r.setId.toString() to it } }.toMap()
+            .mapNotNull { r -> r.comparedWithEarlierSets?.let { r.setId.toString() to it } }.toMap(),
+        previousSetPicked = previousSetRows.associate { it.setId.toString() to it.correct }
     )
 
     private fun rank(verdict: SavedSetVerdict): Int = when (verdict) {
@@ -296,15 +333,24 @@ object SavedSetEval {
      * that are now only a count, a variation that was right and is now wrong, or missed reps that were logged
      * correctly and no longer are (a movement that was not a rep now shows as a failed rep). On the AI side
      * ([aiRows], FB-9): a set filmed with the wrong lift selected whose stored reviews named the lift performed and
-     * no longer all do, or a review that compared the set with earlier ones and no longer does. Sets missing from
-     * the baseline (new sets) are never regressions.
+     * no longer all do, or a review that compared the set with earlier ones and no longer does. On the previous-set
+     * rule ([previousSetRows], S2S-1): a set for which the rule picked the set the lifter named and no longer does.
+     * Sets missing from the baseline (new sets) are never regressions.
      */
     fun regressions(
         baseline: SavedSetBaseline,
         rows: List<SavedSetEvalRow>,
-        aiRows: List<SavedSetAiRow> = emptyList()
+        aiRows: List<SavedSetAiRow> = emptyList(),
+        previousSetRows: List<SavedSetPreviousSetRow> = emptyList()
     ): List<String> {
         val found = mutableListOf<String>()
+        for (previous in previousSetRows) {
+            if (baseline.previousSetPicked[previous.setId.toString()] == true && !previous.correct) {
+                found += "set ${previous.setId}: the previous-set rule now picks " +
+                    "${previous.pickedPreviousSetId?.let { "set $it" } ?: "no set"} " +
+                    "(lifter: ${previous.expectedPreviousSetId?.let { "set $it" } ?: "no set"})"
+            }
+        }
         for (ai in aiRows) {
             val key = ai.setId.toString()
             if (baseline.aiNamedLiftWhenWrongLiftSelected[key] == true && ai.everyReviewNamedLiftPerformed == false) {
@@ -490,6 +536,73 @@ object SavedSetEval {
         return sb.toString()
     }
 
+    /** The dataset's `manifest.jsonl`: one JSON object per line. */
+    fun parseManifest(text: String): List<SavedSetManifestRow> =
+        text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+            .map { json.decodeFromString(SavedSetManifestRow.serializer(), it) }
+            .toList()
+
+    /**
+     * S2S-1 / FB-9: applies the previous-set rule ([PreviousSetRule]) to the dataset's sets, by their recording
+     * times in the manifest, for every set whose previous set the lifter confirmed (or confirmed to have none).
+     *
+     * Each set counts as the lift and variation the lifter confirmed, so a set filmed with the wrong lift selected
+     * counts as the lift performed, as it does in the app once corrected (FB-4); where the lifter confirmed no
+     * variation, the one the app stored at capture is used. Loads are not part of the dataset and are taken as not
+     * entered, which the rule treats as the same load. A set without a recording time in the manifest is not checked
+     * and is not a candidate.
+     */
+    fun evaluatePreviousSetPicks(
+        truth: SavedSetGroundTruthFile,
+        manifest: List<SavedSetManifestRow>,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): List<SavedSetPreviousSetRow> {
+        val zone = truth.timeZoneId?.let { ZoneId.of(it) } ?: ZoneId.systemDefault()
+        val manifestById = manifest.associateBy { it.setId }
+        val recorded = truth.sets.mapNotNull { set ->
+            val row = manifestById[set.setId] ?: return@mapNotNull null
+            val recordedAtMs = row.recordedAtMs ?: return@mapNotNull null
+            RecordedSetRef(
+                setId = set.setId,
+                lift = set.lift.name,
+                variant = set.variant?.name ?: row.variantAtCapture.orEmpty(),
+                load = null,
+                units = "",
+                recordedAtMs = recordedAtMs
+            )
+        }
+        val recordedById = recorded.associateBy { it.setId }
+        return truth.sets
+            .filter { it.previousSetId != null || it.noPreviousSet }
+            .mapNotNull { set ->
+                val current = recordedById[set.setId] ?: return@mapNotNull null
+                val picked = PreviousSetRule.pick(current, recorded, thresholds, zone)
+                SavedSetPreviousSetRow(
+                    setId = set.setId,
+                    expectedPreviousSetId = if (set.noPreviousSet) null else set.previousSetId,
+                    pickedPreviousSetId = picked?.setId,
+                    minutesBefore = picked?.let { PreviousSetRule.gapMinutes(it, current) }
+                )
+            }
+    }
+
+    fun formatPreviousSetTable(rows: List<SavedSetPreviousSetRow>): String {
+        val sb = StringBuilder()
+        sb.append("Previous set picked by the rule, against the lifter (recording times from the manifest; loads taken as not entered):\n")
+        sb.append(String.format(Locale.US, "%4s %-9s %-9s %10s %s%n", "set", "lifter", "picked", "minBefore", "ok"))
+        for (r in rows) {
+            sb.append(
+                String.format(
+                    Locale.US, "%4d %-9s %-9s %10s %s%n",
+                    r.setId, r.expectedPreviousSetId?.toString() ?: "none", r.pickedPreviousSetId?.toString() ?: "none",
+                    r.minutesBefore?.let { String.format(Locale.US, "%.1f", it) } ?: "-", r.correct
+                )
+            )
+        }
+        sb.append(String.format(Locale.US, "Previous set: %d/%d sets right%n", rows.count { it.correct }, rows.size))
+        return sb.toString()
+    }
+
     /**
      * Runs the eval over `<datasetDir>/<datasetVersion>/landmarks/set_<id>.json` for every set in the ground
      * truth file. Returns [EXIT_OK], [EXIT_REGRESSION] or [EXIT_DATASET_MISSING].
@@ -528,8 +641,16 @@ object SavedSetEval {
             emptyList()
         }
         if (aiRows.isNotEmpty()) out(formatAiTable(aiRows))
+        // S2S-1: the previous-set rule, when the dataset's manifest (recording times) was synced.
+        val manifestFile = File(File(datasetDir, truth.datasetVersion), "manifest.jsonl")
+        val previousSetRows = if (manifestFile.isFile) {
+            evaluatePreviousSetPicks(truth, parseManifest(manifestFile.readText()))
+        } else {
+            emptyList()
+        }
+        if (previousSetRows.isNotEmpty()) out(formatPreviousSetTable(previousSetRows))
         if (writeBaseline) {
-            baselineFile.writeText(encodeBaseline(baselineOf(truth.datasetVersion, rows, aiRows)))
+            baselineFile.writeText(encodeBaseline(baselineOf(truth.datasetVersion, rows, aiRows, previousSetRows)))
             out("Baseline written to ${baselineFile.path}")
             return EXIT_OK
         }
@@ -547,7 +668,14 @@ object SavedSetEval {
                     "under ${reportsDir.path} (scripts/sync-eval-dataset.sh fetches them)."
             )
         }
-        val found = regressions(baseline, rows, aiRows)
+        val previousSetUnchecked = baseline.previousSetPicked.keys - previousSetRows.map { it.setId.toString() }.toSet()
+        if (previousSetUnchecked.isNotEmpty()) {
+            out(
+                "Previous-set checks not run for sets ${previousSetUnchecked.sortedBy { it.toLongOrNull() ?: 0L }.joinToString(", ")}: " +
+                    "their recording times are missing from ${manifestFile.path} (scripts/sync-eval-dataset.sh fetches it)."
+            )
+        }
+        val found = regressions(baseline, rows, aiRows, previousSetRows)
         if (found.isEmpty()) {
             out("No regressions against the baseline.")
             return EXIT_OK

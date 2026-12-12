@@ -233,7 +233,13 @@ data class CoachReportEntity(
     @ColumnInfo(name = "safety_flag") val safetyFlag: Boolean,
     @ColumnInfo(name = "disagreement_notes") val disagreementNotes: String?,
     @ColumnInfo(name = "camera_feedback") val cameraFeedback: String?,
-    @ColumnInfo(name = "created_at") val createdAt: Long
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    /**
+     * S2S-4: the set this review was compared with (the previous set that was described in its request); null
+     * when it was compared with none, and for every review made before 2026-12-11. Not a foreign key: deleting
+     * that set must not delete this review.
+     */
+    @ColumnInfo(name = "compared_with_set_id") val comparedWithSetId: Long? = null
 )
 
 @Entity(

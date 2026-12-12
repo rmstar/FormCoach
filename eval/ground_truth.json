@@ -1,5 +1,6 @@
 {
   "datasetVersion": "v5",
+  "timeZoneId": "America/Los_Angeles",
   "sets": [
     {"setId": 1, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 0, "repsInStoredClip": 0, "failedReps": 0, "confirmedByLifter": true, "note": "Recording stops before any rep."},
     {"setId": 2, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 5, "failedReps": 0, "confirmedByLifter": true},
@@ -51,8 +52,8 @@
     {"setId": 54, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true, "videoMeanSpeedsMpS": [0.50, 0.55, 0.53, 0.44, 0.43, 0.39, 0.37, 0.34], "note": "Legs dropped in and out of tracking; the app found no reps at capture (OPS-1)."},
     {"setId": 55, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 8, "failedReps": 0, "confirmedByLifter": true, "videoMeanSpeedsMpS": [null, 0.63, 0.60, 0.64, 0.57, 0.57, 0.51, 0.40], "note": "Legs dropped in and out of tracking; the app found no reps at capture (OPS-1)."},
     {"setId": 80, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 6, "confirmedByLifter": true, "note": "The set before set 81 in the same workout, same load."},
-    {"setId": 81, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 6, "confirmedByLifter": true, "expectsProgressNote": true, "note": "The AI review compared this set with the ones before it (better leg drive off the floor); the lifter found that helpful, so it is kept as a positive case."},
-    {"setId": 97, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "note": "Filmed from behind and far back. The app showed 3: the plate finder followed the lifter instead of the plate (M_PLT4)."},
-    {"setId": 98, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "filmedAsLift": "BENCH_PRESS", "note": "Filmed with Bench Press selected; the AI review named the squat and the app relabelled the set. Body tracking loses the lifter at the bottom of rep 3 and counts 3."}
+    {"setId": 81, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 6, "confirmedByLifter": true, "expectsProgressNote": true, "previousSetId": 80, "note": "The AI review compared this set with the ones before it (better leg drive off the floor); the lifter found that helpful, so it is kept as a positive case."},
+    {"setId": 97, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "noPreviousSet": true, "note": "Filmed from behind and far back. The app showed 3: the plate finder followed the lifter instead of the plate (M_PLT4)."},
+    {"setId": 98, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "filmedAsLift": "BENCH_PRESS", "previousSetId": 97, "note": "Filmed with Bench Press selected; the AI review named the squat and the app relabelled the set. Body tracking loses the lifter at the bottom of rep 3 and counts 3."}
 ]
 }

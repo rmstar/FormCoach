@@ -339,7 +339,12 @@ data class ReviewOverlayThresholds(
     /** PLT-14: most extra frames one plate search may look at because of those retries. */
     val pltOfflineMaxExtraFrames: Double = 4.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
-    val gemFilesApiMinFileMb: Double = 4.0
+    val gemFilesApiMinFileMb: Double = 4.0,
+    /**
+     * S2S-1: a set is compared with the set before it (same lift, variation and load, same day) only when that set
+     * was recorded at most this many minutes earlier.
+     */
+    val gemPreviousSetMaxGapMin: Double = 30.0
 )
 
 @Serializable
@@ -888,6 +893,7 @@ data class ThresholdConfig(
         "pltOfflineRetryStepMs" to pltOfflineRetryStepMs,
         "pltOfflineMaxExtraFrames" to pltOfflineMaxExtraFrames,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
+        "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
@@ -999,6 +1005,7 @@ data class ThresholdConfig(
     val pltOfflineRetryStepMs: Double get() = reviewOverlay.pltOfflineRetryStepMs
     val pltOfflineMaxExtraFrames: Double get() = reviewOverlay.pltOfflineMaxExtraFrames
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
+    val gemPreviousSetMaxGapMin: Double get() = reviewOverlay.gemPreviousSetMaxGapMin
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
@@ -1253,6 +1260,7 @@ data class ThresholdConfig(
                     pltOfflineRetryStepMs = map["pltOfflineRetryStepMs"] ?: d.reviewOverlay.pltOfflineRetryStepMs,
                     pltOfflineMaxExtraFrames = map["pltOfflineMaxExtraFrames"] ?: d.reviewOverlay.pltOfflineMaxExtraFrames,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
+                    gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,
@@ -1356,6 +1364,7 @@ data class ThresholdConfig(
                     key.endsWith("Deg") -> "deg"
                     key.endsWith("Sec") -> "s"
                     key.endsWith("Ms") -> "ms"
+                    key.endsWith("Min") -> "min"
                     key.endsWith("MpS") -> "m/s"
                     key.endsWith("Gb") -> "GB"
                     key.endsWith("Mb") -> "MB"

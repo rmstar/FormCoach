@@ -733,7 +733,7 @@ class SquatRepairRobolectricTest {
             assertTrue(!c.moveToNext())
         }
         val migrations = com.example.formcoach.data.db.FormCoachDatabase.ALL_MIGRATIONS
-        assertEquals(11, migrations.last().endVersion)
+        assertEquals(com.example.formcoach.data.db.FormCoachDatabase.SCHEMA_VERSION, migrations.last().endVersion)
         assertTrue(migrations.contains(com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_8_9))
         assertTrue(migrations.contains(com.example.formcoach.data.db.FormCoachDatabase.MIGRATION_9_10))
         helper.close()

@@ -597,7 +597,11 @@ object GeminiContract {
                 "Set `lifter_box` to the part of the picture that contains the person doing the lift across the whole set, as fractions of the frame from 0 to 1 (left, top, right, bottom); leave bystanders and other lifters out of it."
         )
         sb.appendLine("SCOPE RULE: Comment only on what is visible or measured in this set. Report at most 3 issues, ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start (bracketing the event by 0.5–3.0 seconds). If the set is clean, say so briefly and give one refinement.")
-        sb.appendLine("POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. When prior debriefs are provided, state whether previously flagged issues improved, persisted, or worsened in `progress_vs_previous`.")
+        sb.appendLine(
+            "POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. " +
+                "When the set context has a PREVIOUS SET section describing an earlier set, say in `progress_vs_previous` what changed from that set to this one: which of its issues improved, persisted or got worse, and whether its focus was applied. Compare with that one set only, and only on what you can see or what is measured in this set. " +
+                "When the PREVIOUS SET section says there is none, set `progress_vs_previous` to null and do not compare this set with any other."
+        )
         sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot').")
         sb.appendLine("SAFETY & LANGUAGE RULES: Phrase every `correction_cue` as an imperative external action cue telling the lifter WHAT TO DO — never describing what went wrong (e.g., say 'Keep the bar close to your legs' instead of 'Bar drifted away from legs', 'Push the floor away so chest and hips rise together' instead of 'Hips shot up early'), at most 12 words. Provide one concrete drill per issue (<= 120 characters). Never give medical diagnoses, never tell the lifter to 'push through' pain or fatigue, and never issue a mid-rep 'stop' command. If anything looks acutely unsafe (e.g., severe lumbar flexion under load), set `safety_flag = true`, populate `safety_reason`, and recommend reducing load and/or consulting a qualified coach.")
         sb.appendLine(
@@ -785,14 +789,6 @@ class StreamingSummaryExtractor {
 }
 
 @Serializable
-data class PreviousDebriefContext(
-    val setId: Long,
-    val summary: String,
-    val issueIds: List<String>,
-    val nextSetFocus: String? = null
-)
-
-@Serializable
 data class GeminiDynamicPromptParams(
     val liftDisplayName: String,
     val variantDisplayName: String,
@@ -808,7 +804,8 @@ data class GeminiDynamicPromptParams(
     val wasClipCappedTo90Sec: Boolean,
     val sampledFps: Int,
     val kinematicJson: String,
-    val previousDebriefs: List<PreviousDebriefContext> = emptyList(),
+    /** S2S-2: the set this one is compared with ([PreviousSetRule]); null when there is none. */
+    val previousSet: PreviousSetContext? = null,
     val customPromptAddendum: String? = null
 )
 
@@ -849,17 +846,8 @@ object GeminiDynamicPromptBuilder {
             "Uploaded video clip duration: ${params.sentClipDurationSec} s (sampled at ${params.sampledFps} fps)" +
                 if (params.wasClipCappedTo90Sec) " [NOTE: clip capped to 90.0 s maximum per GEM-3]" else ""
         )
-        if (params.previousDebriefs.isNotEmpty()) {
-            appendLine()
-            appendLine("=== CONTINUITY: PREVIOUS <= 3 DEBRIEFS ON THIS LIFT ===")
-            params.previousDebriefs.take(3).forEachIndexed { index, prev ->
-                val ids = if (prev.issueIds.isEmpty()) "none" else prev.issueIds.joinToString(", ")
-                appendLine(
-                    "Prior set #${index + 1} (id=${prev.setId}): issues=[$ids] | summary=\"${prev.summary}\"" +
-                        (prev.nextSetFocus?.let { " | prior_focus=\"$it\"" } ?: "")
-                )
-            }
-        }
+        appendLine()
+        append(previousSetSection(params.previousSet))
         appendLine()
         appendLine("=== ON-DEVICE MEASURED KINEMATIC GROUND TRUTH (JSON) ===")
         appendLine(params.kinematicJson)
@@ -870,6 +858,42 @@ object GeminiDynamicPromptBuilder {
         }
         appendLine()
         appendLine("Return ONLY valid JSON conforming to the CoachReport schema with `summary` first.")
+    }
+
+    const val PREVIOUS_SET_HEADER = "=== PREVIOUS SET (same lift, variation and load, earlier in this workout) ==="
+
+    /** S2S-2: the line that tells the model there is nothing to compare this set with. */
+    const val NO_PREVIOUS_SET_LINE =
+        "None. There is no earlier set to compare this one with; set `progress_vs_previous` to null."
+
+    /**
+     * S2S-2: what the model is told about the previous set: how long ago it was, its load and rep count, and what
+     * its own AI review reported (issues with their rep numbers, summary, focus). Always present, so the model is
+     * told explicitly when there is nothing to compare with.
+     */
+    fun previousSetSection(previous: PreviousSetContext?): String = buildString {
+        appendLine(PREVIOUS_SET_HEADER)
+        if (previous == null) {
+            appendLine(NO_PREVIOUS_SET_LINE)
+            return@buildString
+        }
+        val minutes = previous.minutesBefore.roundToInt().coerceAtLeast(1)
+        val load = previous.load?.let { "$it ${previous.loadUnitsSymbol}" } ?: "not entered (taken to be the same as this set)"
+        val reps = previous.repCount?.toString() ?: "not counted"
+        appendLine("Recorded $minutes min before this set | Load: $load | Reps: $reps")
+        val issues = if (previous.issues.isEmpty()) {
+            "none"
+        } else {
+            previous.issues.joinToString("; ") { issue ->
+                val onReps = if (issue.reps.isEmpty()) "" else " on rep${if (issue.reps.size == 1) "" else "s"} ${issue.reps.joinToString(", ")}"
+                "${issue.id} \"${issue.title}\"$onReps"
+            }
+        }
+        appendLine("Issues its review reported: $issues")
+        appendLine("Its summary: \"${previous.summary}\"")
+        if (!previous.nextSetFocus.isNullOrBlank()) {
+            appendLine("Focus it gave for the next set: \"${previous.nextSetFocus}\"")
+        }
     }
 }
 

@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SetEvalRatingEntity::class,
         IssueQuestionEntity::class
     ],
-    version = 11,
+    version = FormCoachDatabase.SCHEMA_VERSION,
     exportSchema = false
 )
 abstract class FormCoachDatabase : RoomDatabase() {
@@ -40,6 +40,15 @@ abstract class FormCoachDatabase : RoomDatabase() {
     }
 
     companion object {
+        /**
+         * The database format this build reads and writes. Raise `versionCode` in `app/build.gradle.kts` together
+         * with it: Android then refuses to install an older build over this one, and builds made before
+         * 2026-12-11 erase the whole database when they meet a newer format.
+         */
+        const val SCHEMA_VERSION = 12
+
+        const val DATABASE_NAME = "formcoach.db"
+
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE sets ADD COLUMN proxy_video_uri TEXT")
@@ -214,23 +223,42 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v12 (S2S-4): which set an AI review was compared with. Existing reviews get none: they were compared
+         * with up to three earlier reviews of the lift, not with one set.
+         */
+        val MIGRATION_11_12: Migration = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var present = false
+                db.query("PRAGMA table_info(`coach_reports`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) if (c.getString(nameIdx) == "compared_with_set_id") present = true
+                }
+                if (!present) db.execSQL("ALTER TABLE coach_reports ADD COLUMN compared_with_set_id INTEGER")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration>
             get() = arrayOf(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-                MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11
+                MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
             )
+
+        /**
+         * The app's database builder for the file [name]. There is deliberately no destructive fallback: a format
+         * this build cannot read (written by a newer build, or missing a migration) makes opening fail with Room's
+         * error and leaves the file as it is. Until 2026-12-11 the builder dropped every table in that case.
+         */
+        fun builderFor(context: Context, name: String): RoomDatabase.Builder<FormCoachDatabase> =
+            Room.databaseBuilder(context.applicationContext, FormCoachDatabase::class.java, name)
+                .addMigrations(*ALL_MIGRATIONS)
 
         @Volatile
         private var instance: FormCoachDatabase? = null
 
         fun getInstance(context: Context): FormCoachDatabase {
             return instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    FormCoachDatabase::class.java,
-                    "formcoach.db"
-                ).addMigrations(*ALL_MIGRATIONS)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                instance ?: builderFor(context, DATABASE_NAME)
                     .build()
                     .also { instance = it }
             }

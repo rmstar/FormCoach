@@ -79,6 +79,30 @@ A set that passed in the baseline and fails now is a regression. These checks re
 `reports/`; when those are not on disk the run says which sets were not checked. They score reviews that
 already exist: sending a saved video to a model again is the per-model comparison of FB-9, which is not built.
 
+## Which set a set is compared with (S2S-1)
+
+The app compares a set's AI review with the set recorded right before it: same lift and variation, same day,
+at most `gemPreviousSetMaxGapMin` minutes earlier (30 by default), same load. Two ground-truth fields hold that
+rule to sets where the lifter named the answer:
+
+- `previousSetId`: the set this set is to be compared with.
+- `noPreviousSet`: `true` when the rule leaves this set with nothing to compare with (the first set of a lift
+  that day, for example).
+
+The runner applies the rule to the sets in the ground truth, using the recording times in `manifest.jsonl`
+(`recorded_at_ms`) and the top-level `timeZoneId` of `eval/ground_truth.json` for "the same day". Each set counts
+as the lift and variation the lifter confirmed, so a set filmed with the wrong lift selected counts as the lift
+performed. The result is recorded as `previousSetPicked` in the baseline; a set that was right and is wrong now
+is a regression, and without the manifest on disk the run says which sets were not checked.
+
+Limits:
+
+- Loads are not in the dataset. They are taken as not entered, which the rule treats as the same load; the load
+  condition is covered by unit tests, not here.
+- Only sets in the ground truth are candidates. Give a set `previousSetId` or `noPreviousSet` only when the set
+  recorded right before it on the phone is in the dataset too, or there was none.
+- This checks which set is picked. Whether the AI's comparison sentence is right is not scored.
+
 ## Bucket layout
 
 ```

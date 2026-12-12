@@ -3658,6 +3658,27 @@ fun PostSetReviewScreen(
                             lineHeight = 22.sp,
                             modifier = Modifier.testTag("review_summary_text")
                         )
+                        // S2S-3: how this set compares with the one before it, in the AI review's words
+                        val comparison = remember(reviewState.report?.id, reviewState.report?.rawJson, reviewState.comparedWithSetRecordedAtMs) {
+                            SetAnalysisNotices.comparisonLine(reviewState.report, reviewState.comparedWithSetRecordedAtMs)
+                        }
+                        if (comparison != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = comparison.label,
+                                color = Color(0xFF94A3B8),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.testTag("review_comparison_label")
+                            )
+                            Text(
+                                text = comparison.sentence,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                modifier = Modifier.padding(top = 2.dp).testTag("review_comparison_text")
+                            )
+                        }
                         // ASK-1: Ask AI on the summary card too (once there is a review to ask about)
                         if (askAiState != null && reviewState.report != null) {
                             Spacer(modifier = Modifier.height(10.dp))

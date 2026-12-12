@@ -25,6 +25,8 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.gemini.AiRepTime
 import com.example.formcoach.core.gemini.SetAnalysisReason
 import com.example.formcoach.core.gemini.SetAnalysisSource
+import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.SetEntity
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -91,6 +93,35 @@ object SetAnalysisNotices {
         aiCountDiffers(countedReps, aiObservedReps) -> aiCountDiffersNote(aiObservedReps ?: 0, countedReps)
         analysisSource == SetAnalysisSource.PLATE_TRACKED.name && countedReps > 0 -> null
         else -> aiOwnNote
+    }
+
+    /** S2S-3: the line under the Coach Summary in which the AI review compares the set with the one before it. */
+    data class ComparisonLine(val label: String, val sentence: String)
+
+    const val COMPARED_WITH_EARLIER_SETS = "Compared with earlier sets"
+    const val COMPARED_WITH_THE_SET_BEFORE = "Compared with the set before this one"
+
+    /** "Compared with your 8:06 PM set": the set is named by the time shown for it in History. */
+    fun comparedWithSetLabel(recordedAtMs: Long): String =
+        "Compared with your ${java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(recordedAtMs))} set"
+
+    /**
+     * S2S-3: what to show for the review's comparison, or null when it has none (a rules-only report, a review
+     * of a set with no previous set, or a review whose comparison sentence is empty).
+     * - A review that names the set it was compared with: that set's time.
+     * - That set has since been deleted: "the set before this one".
+     * - A review made before 2026-12-11 (it names no set): "earlier sets". Those were compared with up to three
+     *   earlier reviews of the same lift from any day.
+     */
+    fun comparisonLine(report: CoachReportEntity?, comparedWithSetRecordedAtMs: Long?): ComparisonLine? {
+        if (report == null || report.mode == "rules_only") return null
+        val sentence = com.example.formcoach.core.gemini.PreviousSetComparison.sentenceOf(report.rawJson) ?: return null
+        val label = when {
+            report.comparedWithSetId == null -> COMPARED_WITH_EARLIER_SETS
+            comparedWithSetRecordedAtMs != null -> comparedWithSetLabel(comparedWithSetRecordedAtMs)
+            else -> COMPARED_WITH_THE_SET_BEFORE
+        }
+        return ComparisonLine(label, FaultDisplayNames.sanitizeUserText(sentence))
     }
 
     fun notMeasuredSentence(what: String): String =

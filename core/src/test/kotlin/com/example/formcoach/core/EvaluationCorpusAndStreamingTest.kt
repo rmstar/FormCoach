@@ -22,7 +22,8 @@ import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.KinematicJsonBuilder
 import com.example.formcoach.core.gemini.OverallQuality
 import com.example.formcoach.core.gemini.PoseFpsStats
-import com.example.formcoach.core.gemini.PreviousDebriefContext
+import com.example.formcoach.core.gemini.PreviousSetContext
+import com.example.formcoach.core.gemini.PreviousSetIssue
 import com.example.formcoach.core.gemini.SseStreamChunkParser
 import com.example.formcoach.core.gemini.StreamingSummaryExtractor
 import com.example.formcoach.core.pose.BodySide
@@ -109,15 +110,23 @@ class EvaluationCorpusAndStreamingTest {
                 wasClipCappedTo90Sec = true,
                 sampledFps = 5,
                 kinematicJson = """{"lift":"deadlift","rep_count":5}""",
-                previousDebriefs = listOf(
-                    PreviousDebriefContext(101L, "Hips rose early on rep 5.", listOf("DL-7"), "Drive floor away"),
-                    PreviousDebriefContext(102L, "Cleaner break off floor.", emptyList(), "Maintain lat tension")
+                previousSet = PreviousSetContext(
+                    setId = 101L,
+                    minutesBefore = 9.0,
+                    load = 140.0,
+                    loadUnitsSymbol = "kg",
+                    repCount = 5,
+                    summary = "Hips rose early on rep 5.",
+                    issues = listOf(PreviousSetIssue("DL-7", "Hips rising early", listOf(5))),
+                    nextSetFocus = "Drive floor away"
                 ),
                 customPromptAddendum = "Focus closely on bar-at-knee transition."
             )
         )
         assertTrue(prompt.contains("Mild left L5 disc sensitivity"))
-        assertTrue(prompt.contains("Prior set #1 (id=101): issues=[DL-7]"))
+        // S2S-2: one previous set, with its issues by rep
+        assertTrue(prompt.contains("Recorded 9 min before this set | Load: 140.0 kg | Reps: 5"))
+        assertTrue(prompt.contains("Issues its review reported: DL-7 \"Hips rising early\" on rep 5"))
         assertTrue(prompt.contains("capped to 90.0 s maximum"))
         assertTrue(prompt.contains("Focus closely on bar-at-knee transition."))
     }

@@ -2,6 +2,7 @@ package com.example.formcoach.core
 
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
@@ -9,9 +10,13 @@ import com.example.formcoach.core.eval.SavedSetBaseline
 import com.example.formcoach.core.eval.SavedSetEval
 import com.example.formcoach.core.eval.SavedSetEvalRow
 import com.example.formcoach.core.eval.SavedSetGroundTruth
+import com.example.formcoach.core.eval.SavedSetGroundTruthFile
+import com.example.formcoach.core.eval.SavedSetPreviousSetRow
 import com.example.formcoach.core.eval.SavedSetVerdict
 import java.io.File
 import java.nio.file.Files
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -400,6 +405,161 @@ class SavedSetEvalTest {
             lines.clear()
             assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
             assertTrue(lines.any { it.contains("AI checks not run for sets 7") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private val pacific = "America/Los_Angeles"
+
+    /** Epoch ms of a Pacific local time in November 2026. */
+    private fun nov(day: Int, hour: Int, minute: Int): Long =
+        ZonedDateTime.of(2026, 11, day, hour, minute, 0, 0, ZoneId.of(pacific)).toInstant().toEpochMilli()
+
+    private fun manifestLine(setId: Long, recordedAtMs: Long?, variant: String = "CONVENTIONAL"): String =
+        """{"set_id": $setId, "lift": "X", "app_variant_at_capture": "$variant", "video": "videos/set_$setId.mp4"""" +
+            (recordedAtMs?.let { """, "recorded_at_ms": $it""" } ?: "") + "}"
+
+    @Test
+    fun `S2S-1 FB-9 the previous-set rule is held to the sets the lifter named, by the recording times in the manifest`() {
+        // As in the dataset: two deadlifts 12 minutes apart on Nov 28; two squats 11 minutes apart on Nov 30, the
+        // second filmed with Bench Press selected.
+        val truth = SavedSetGroundTruthFile(
+            datasetVersion = "v5",
+            timeZoneId = pacific,
+            sets = listOf(
+                SavedSetGroundTruth(80L, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL),
+                SavedSetGroundTruth(81L, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL, previousSetId = 80L),
+                SavedSetGroundTruth(97L, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, noPreviousSet = true),
+                SavedSetGroundTruth(98L, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, filmedAsLift = LiftType.BENCH_PRESS, previousSetId = 97L)
+            )
+        )
+        val manifest = SavedSetEval.parseManifest(
+            listOf(
+                manifestLine(80L, nov(28, 20, 6)),
+                manifestLine(81L, nov(28, 20, 18)),
+                "",
+                manifestLine(97L, nov(30, 21, 7), "HIGH_BAR"),
+                manifestLine(98L, nov(30, 21, 18), "HIGH_BAR")
+            ).joinToString("\n")
+        )
+        assertEquals(4, manifest.size)
+        assertEquals(nov(28, 20, 6), manifest.first().recordedAtMs)
+
+        val rows = SavedSetEval.evaluatePreviousSetPicks(truth, manifest)
+        // Set 80 has no expectation from the lifter, so it is not a row; it is still a candidate.
+        assertEquals(listOf(81L, 97L, 98L), rows.map { it.setId })
+        assertEquals(listOf<Long?>(80L, null, 97L), rows.map { it.pickedPreviousSetId })
+        assertTrue(rows.all { it.correct })
+        assertEquals(12.0, rows[0].minutesBefore!!, 1e-9)
+        assertNull(rows[1].minutesBefore)
+        // The wrongly selected lift does not matter: set 98 counts as the squat it was.
+        assertEquals(11.0, rows[2].minutesBefore!!, 1e-9)
+        val table = SavedSetEval.formatPreviousSetTable(rows)
+        assertTrue(table, table.contains("Previous set: 3/3 sets right"))
+        assertTrue(table, table.contains("none"))
+
+        // The limit is the threshold: at 10 minutes neither pair qualifies, and the two named sets are wrong.
+        val tenMinutes = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("gemPreviousSetMaxGapMin" to 10.0))
+        val strict = SavedSetEval.evaluatePreviousSetPicks(truth, manifest, tenMinutes)
+        assertEquals(listOf(false, true, false), strict.map { it.correct })
+        assertEquals(listOf<Long?>(null, null, null), strict.map { it.pickedPreviousSetId })
+
+        // The baseline holds the rule to it: a pick that was right and is no longer right is a regression.
+        val baseline = SavedSetEval.baselineOf("v5", emptyList(), emptyList(), rows)
+        assertEquals(mapOf("81" to true, "97" to true, "98" to true), baseline.previousSetPicked)
+        assertTrue(SavedSetEval.regressions(baseline, emptyList(), emptyList(), rows).isEmpty())
+        val found = SavedSetEval.regressions(baseline, emptyList(), emptyList(), strict)
+        assertEquals(2, found.size)
+        assertTrue(found[0], found[0].contains("set 81") && found[0].contains("no set") && found[0].contains("lifter: set 80"))
+        assertTrue(found[1], found[1].contains("set 98") && found[1].contains("lifter: set 97"))
+        // A set that was wrong in the baseline, or is new, is not a regression.
+        val wrongBefore = SavedSetBaseline("v5", emptyMap(), previousSetPicked = mapOf("81" to false))
+        assertTrue(SavedSetEval.regressions(wrongBefore, emptyList(), emptyList(), strict).isEmpty())
+        // A set expected to have none that now gets one is named too.
+        val pickedOne = SavedSetPreviousSetRow(97L, expectedPreviousSetId = null, pickedPreviousSetId = 22L, minutesBefore = 5.0)
+        assertFalse(pickedOne.correct)
+        val message = SavedSetEval.regressions(baseline, emptyList(), emptyList(), listOf(pickedOne)).single()
+        assertTrue(message, message.contains("set 97") && message.contains("now picks set 22") && message.contains("lifter: no set"))
+    }
+
+    @Test
+    fun `S2S-1 FB-9 the eval judges the day in the recording time zone and uses the stored variation where the lifter gave none`() {
+        // 3:50 PM and 4:10 PM Pacific are one day there and two days in UTC (11:50 PM and 12:10 AM).
+        val sets = listOf(
+            SavedSetGroundTruth(1L, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL),
+            SavedSetGroundTruth(2L, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL, previousSetId = 1L)
+        )
+        val manifest = SavedSetEval.parseManifest(manifestLine(1L, nov(28, 15, 50)) + "\n" + manifestLine(2L, nov(28, 16, 10)))
+        assertEquals(1L, SavedSetEval.evaluatePreviousSetPicks(SavedSetGroundTruthFile("v5", sets, pacific), manifest).single().pickedPreviousSetId)
+        assertNull(SavedSetEval.evaluatePreviousSetPicks(SavedSetGroundTruthFile("v5", sets, "UTC"), manifest).single().pickedPreviousSetId)
+
+        // No variation confirmed by the lifter: the one the app stored at capture decides.
+        val unconfirmed = listOf(
+            SavedSetGroundTruth(1L, LiftType.DEADLIFT),
+            SavedSetGroundTruth(2L, LiftType.DEADLIFT, previousSetId = 1L),
+            SavedSetGroundTruth(3L, LiftType.DEADLIFT, noPreviousSet = true)
+        )
+        val mixed = SavedSetEval.parseManifest(
+            listOf(
+                manifestLine(1L, nov(28, 20, 0)), manifestLine(2L, nov(28, 20, 8)), manifestLine(3L, nov(28, 20, 15), "SUMO")
+            ).joinToString("\n")
+        )
+        val picks = SavedSetEval.evaluatePreviousSetPicks(SavedSetGroundTruthFile("v5", unconfirmed, pacific), mixed)
+        assertEquals(listOf<Long?>(1L, null), picks.map { it.pickedPreviousSetId })
+        assertTrue(picks.all { it.correct })
+
+        // A set with no recording time in the manifest is neither checked nor a candidate.
+        val noTime = SavedSetEval.parseManifest(manifestLine(1L, null) + "\n" + manifestLine(2L, nov(28, 20, 8)))
+        val withoutCandidate = SavedSetEval.evaluatePreviousSetPicks(SavedSetGroundTruthFile("v5", sets, pacific), noTime)
+        assertNull(withoutCandidate.single().pickedPreviousSetId)
+        val noTimeForChecked = SavedSetEval.parseManifest(manifestLine(1L, nov(28, 20, 0)) + "\n" + manifestLine(2L, null))
+        assertTrue(SavedSetEval.evaluatePreviousSetPicks(SavedSetGroundTruthFile("v5", sets, pacific), noTimeForChecked).isEmpty())
+        assertTrue(SavedSetEval.evaluatePreviousSetPicks(SavedSetGroundTruthFile("v5", sets, pacific), emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `DEV-12 S2S-1 the runner holds the previous-set rule to the baseline and says when the manifest was not synced`() {
+        val root = Files.createTempDirectory("saved-set-eval-previous").toFile()
+        try {
+            val dataset = File(root, "dataset")
+            val truthFile = File(root, "ground_truth.json")
+            val baselineFile = File(root, "baseline.json")
+            truthFile.writeText(
+                """{"datasetVersion":"v9","timeZoneId":"$pacific","sets":[
+                   {"setId":6,"lift":"DEADLIFT","variant":"CONVENTIONAL","performedReps":3,"confirmedByLifter":true,"noPreviousSet":true},
+                   {"setId":7,"lift":"DEADLIFT","variant":"CONVENTIONAL","performedReps":3,"confirmedByLifter":true,"previousSetId":6}]}"""
+            )
+            val versionDir = File(dataset, "v9")
+            val landmarks = File(versionDir, "landmarks").apply { mkdirs() }
+            File(landmarks, "set_6.json").writeText(LandmarkStreamFile.toJsonString(stream(LiftType.DEADLIFT, 3)))
+            File(landmarks, "set_7.json").writeText(LandmarkStreamFile.toJsonString(stream(LiftType.DEADLIFT, 3)))
+            val manifestFile = File(versionDir, "manifest.jsonl")
+            fun writeManifest(secondSetAtMs: Long) =
+                manifestFile.writeText(manifestLine(6L, nov(28, 20, 6)) + "\n" + manifestLine(7L, secondSetAtMs) + "\n")
+            val lines = mutableListOf<String>()
+
+            writeManifest(nov(28, 20, 18))
+            assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, true) { lines += it })
+            assertTrue(lines.any { it.contains("Previous set: 2/2 sets right") })
+            assertEquals(mapOf("6" to true, "7" to true), SavedSetEval.parseBaseline(baselineFile.readText()).previousSetPicked)
+
+            lines.clear()
+            assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
+            assertTrue(lines.last().contains("No regressions"))
+
+            // The same sets 40 minutes apart: over the limit, so the rule no longer picks the set the lifter named.
+            writeManifest(nov(28, 20, 46))
+            lines.clear()
+            assertEquals(SavedSetEval.EXIT_REGRESSION, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
+            assertEquals(1, lines.count { it.contains("set 7: the previous-set rule now picks no set (lifter: set 6)") })
+
+            // No manifest on disk: the run says the check was not made instead of passing silently.
+            manifestFile.delete()
+            lines.clear()
+            assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
+            assertTrue(lines.any { it.contains("Previous-set checks not run for sets 6, 7") })
+            assertFalse(lines.any { it.contains("Previous set:") })
         } finally {
             root.deleteRecursively()
         }

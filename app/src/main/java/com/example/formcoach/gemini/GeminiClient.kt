@@ -22,7 +22,7 @@ import com.example.formcoach.core.gemini.PlateLocatorRequest
 import com.example.formcoach.core.gemini.PlateLocatorResponse
 import com.example.formcoach.core.gemini.PostRepEnrichmentContract
 import com.example.formcoach.core.gemini.PostRepEnrichmentDto
-import com.example.formcoach.core.gemini.PreviousDebriefContext
+import com.example.formcoach.core.gemini.PreviousSetContext
 import com.example.formcoach.core.gemini.SseStreamChunkParser
 import com.example.formcoach.core.gemini.StreamingSummaryExtractor
 import com.example.formcoach.core.gemini.UsageMetadata
@@ -79,14 +79,17 @@ data class DebriefRequest(
     val phaseStills: List<ExtractedPhaseStill>,
     val kinematicPayload: KinematicSetPayload,
     val kinematicJson: String,
-    val previousSetSummaries: List<String>,
     val timeMapping: RecordingTimeMapping,
     val ruleEvaluation: SetRuleEvaluation,
     val segmentedReps: List<SegmentedRep>,
     val lifterHeightCm: Double = 175.0,
     val lifterExperienceLevel: String = "INTERMEDIATE",
     val lifterCoachNotes: String = "",
-    val previousDebriefContexts: List<PreviousDebriefContext> = emptyList(),
+    /**
+     * S2S-2: the set this one is compared with (the set right before it by the owner's rule, with what its own
+     * AI review said); null when there is none. It is written into the request once, in the set context.
+     */
+    val previousSet: PreviousSetContext? = null,
     val customPromptAddendum: String? = null,
     /** SEG-2 count-only fallback: reps counted without measurements (0 = not used); only shapes the rules-only fallback text. */
     val countOnlyRepCount: Int = 0,
@@ -415,14 +418,6 @@ object GeminiRequestPayloadBuilder {
         val wasCappedTo90Sec = rawSentDurationSec > ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC
         val clipDurationSec = rawSentDurationSec.coerceAtMost(ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC)
 
-        val continuityContexts = if (request.previousDebriefContexts.isNotEmpty()) {
-            request.previousDebriefContexts
-        } else {
-            request.previousSetSummaries.mapIndexed { idx, s ->
-                PreviousDebriefContext(setId = (idx + 1).toLong(), summary = s, issueIds = emptyList())
-            }
-        }
-
         val dynamicContextText = GeminiDynamicPromptBuilder.buildUserContextText(
             GeminiDynamicPromptParams(
                 liftDisplayName = request.liftType.displayName,
@@ -438,7 +433,7 @@ object GeminiRequestPayloadBuilder {
                 wasClipCappedTo90Sec = wasCappedTo90Sec,
                 sampledFps = request.samplingFps,
                 kinematicJson = request.kinematicJson,
-                previousDebriefs = continuityContexts,
+                previousSet = request.previousSet,
                 customPromptAddendum = request.customPromptAddendum
             )
         )
@@ -477,20 +472,8 @@ object GeminiRequestPayloadBuilder {
                                         }
                                     )
 
-                                    // 2. Lifter context & prior set summaries (GEM-2, GEM-7)
-                                    if (request.previousSetSummaries.isNotEmpty() || request.previousDebriefContexts.isNotEmpty()) {
-                                        add(
-                                            buildJsonObject {
-                                                put(
-                                                    "text",
-                                                    "PREVIOUS SET SUMMARIES FOR CONTINUITY:\n" +
-                                                        continuityContexts.joinToString("\n- ", prefix = "- ") {
-                                                            if (it.issueIds.isEmpty()) it.summary else "${it.summary} [issues: ${it.issueIds.joinToString(",")}]"
-                                                        }
-                                                )
-                                            }
-                                        )
-                                    }
+                                    // 2. (S2S-2) The previous set is described once, in the set context that follows the
+                                    //    video and stills (GeminiDynamicPromptBuilder.previousSetSection); no separate part.
 
                                     // 3. Trimmed set video with EXPLICIT sampling fps & mediaResolution (GEM-3, GEM-5, GEM-15, GEM-18)
                                     add(
@@ -634,7 +617,7 @@ object GeminiRequestPayloadBuilder {
                 wasClipCappedTo90Sec = (request.timeMapping.sentDurationMs / 1000.0) > ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC,
                 sampledFps = request.samplingFps,
                 kinematicJson = request.kinematicJson,
-                previousDebriefs = request.previousDebriefContexts,
+                previousSet = request.previousSet,
                 customPromptAddendum = request.customPromptAddendum
             )
         )
@@ -1437,6 +1420,8 @@ class FakeGeminiClient(
     var simulatedDetectedLift: String? = null
     var simulatedRepTimes: List<com.example.formcoach.core.gemini.IssueTimestampRangeDto> = emptyList()
     var simulatedLifterBox: com.example.formcoach.core.gemini.LifterBoxDto? = null
+    /** S2S-2: the comparison sentence the fake review returns; null for none. */
+    var simulatedProgressVsPrevious: String? = null
     val recordedEnrichmentRequests = mutableListOf<PostRepEnrichmentRequest>()
     var simulatedEnrichmentLatencyMs: Long = 850L
     var simulatedEnrichmentOverrideJson: String? = null
@@ -1525,7 +1510,8 @@ class FakeGeminiClient(
             repCountNote = simulatedRepCountNote,
             detectedLift = simulatedDetectedLift,
             repTimes = simulatedRepTimes,
-            lifterBox = simulatedLifterBox
+            lifterBox = simulatedLifterBox,
+            progressVsPrevious = simulatedProgressVsPrevious
         )
 
         return when (behavior) {

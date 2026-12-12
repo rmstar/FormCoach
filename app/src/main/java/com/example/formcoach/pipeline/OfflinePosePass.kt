@@ -34,11 +34,15 @@ import com.example.formcoach.core.gemini.KinematicJsonBuilder
 import com.example.formcoach.core.gemini.KinematicRepDurationsSec
 import com.example.formcoach.core.gemini.KinematicSetPayload
 import com.example.formcoach.core.gemini.PlateAnchorBox
+import com.example.formcoach.core.gemini.PreviousSetComparison
+import com.example.formcoach.core.gemini.PreviousSetContext
+import com.example.formcoach.core.gemini.PreviousSetIssue
+import com.example.formcoach.core.gemini.PreviousSetRule
+import com.example.formcoach.core.gemini.RecordedSetRef
 import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.gemini.PlateLocatorRequest
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.gemini.SetAnalysisSource
-import com.example.formcoach.core.gemini.PreviousDebriefContext
 import com.example.formcoach.core.gemini.RepCountReconciler
 import com.example.formcoach.core.gemini.RepCountReconciliationOutcome
 import com.example.formcoach.core.gemini.UsageMetadata
@@ -214,7 +218,9 @@ class OfflinePosePass(
     private val networkStatusProvider: NetworkStatusProvider? = null,
     private val clock: Clock = SystemClock,
     private val plateTrackRunner: PlateTrackRunner = AndroidVideoPlateTrackRunner,
-    private val offlinePlateDetector: OfflinePlateDetector = OnnxDfinePlateDetector(context)
+    private val offlinePlateDetector: OfflinePlateDetector = OnnxDfinePlateDetector(context),
+    /** S2S-1: the time zone in which "the same calendar day" is judged. */
+    private val zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()
 ) {
     private val json = Json {
         prettyPrint = true
@@ -514,19 +520,19 @@ class OfflinePosePass(
 
         // 9. Run Gemini Debrief (or queue / fall back to deterministic rules-only report per GEM-1 / GEM-8 / PRIV-1)
         val profile = dao.getPrimaryLifterProfile()
-        val prevEntities = dao.getPreviousReportsForLift(request.liftType.name, setId)
-        val previousReports = prevEntities.map { it.summary }
-        val previousContexts = prevEntities.map { ent ->
-            val issueIds = runCatching {
-                json.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), ent.issuesJson).map { it.id }
-            }.getOrDefault(emptyList())
-            PreviousDebriefContext(
-                setId = ent.setId,
-                summary = ent.summary,
-                issueIds = issueIds,
-                nextSetFocus = ent.nextSetFocus
-            )
-        }
+        // S2S-1 / S2S-2: the set this one is compared with (the set right before it, by the owner's rule).
+        val previousSet = previousSetContextFor(
+            current = RecordedSetRef(
+                setId = setId,
+                lift = request.liftType.name,
+                variant = effectiveVariant.name,
+                load = request.loadKgOrLb,
+                units = request.loadUnits.symbol,
+                recordedAtMs = nowMs,
+                recordingKey = request.rawVideoFile.absolutePath
+            ),
+            thresholds = request.thresholds
+        )
 
         val uploadClipFile = VideoProcessor.prepareGeminiUploadClip(
             context = context,
@@ -609,14 +615,13 @@ class OfflinePosePass(
                 phaseStills = phaseStills,
                 kinematicPayload = kinematicPayload,
                 kinematicJson = kinematicJson,
-                previousSetSummaries = previousReports,
                 timeMapping = timeMapping,
                 ruleEvaluation = ruleEval,
                 segmentedReps = segmentedReps,
                 lifterHeightCm = profile?.heightCm ?: request.lifterHeightCm,
                 lifterExperienceLevel = profile?.experienceLevel ?: "INTERMEDIATE",
                 lifterCoachNotes = profile?.coachNotes.orEmpty(),
-                previousDebriefContexts = previousContexts,
+                previousSet = previousSet,
                 customPromptAddendum = request.liveFramingDegradedNote,
                 countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
@@ -632,7 +637,13 @@ class OfflinePosePass(
             timeToSummaryMs = resp.timeToSummaryMs
             totalGeminiLatencyMs = resp.totalLatencyMs
             reportModelName = resp.modelUsed
-            rawReportJson = resp.rawResponseJson
+            // S2S-2: a comparison is kept only when the request described a previous set.
+            val groundedReport = PreviousSetComparison.keepOnlyWhenGrounded(resp.report, previousSet)
+            rawReportJson = if (groundedReport === resp.report) {
+                resp.rawResponseJson
+            } else {
+                json.encodeToString(CoachReportDto.serializer(), groundedReport)
+            }
             schemaFailedRaw = resp.schemaFailedRawOutput
             actualUsage = resp.usageMetadata
             validatedIssues = resp.validatedIssues
@@ -670,10 +681,10 @@ class OfflinePosePass(
                     calibratedMultiplier = costEstimator.currentCalibrationMultiplier()
                 )
             }
-            if (!request.liveFramingDegradedNote.isNullOrBlank() && resp.report.cameraFeedback.isNullOrBlank()) {
-                resp.report.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
+            if (!request.liveFramingDegradedNote.isNullOrBlank() && groundedReport.cameraFeedback.isNullOrBlank()) {
+                groundedReport.copy(cameraFeedback = request.liveFramingDegradedNote.take(160))
             } else {
-                resp.report
+                groundedReport
             }
         } else {
             val baseFallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
@@ -903,7 +914,9 @@ class OfflinePosePass(
                 safetyFlag = effectiveReportDto.safetyFlag,
                 disagreementNotes = effectiveReportDto.disagreementWithMeasurements,
                 cameraFeedback = effectiveReportDto.cameraFeedback,
-                createdAt = nowMs
+                createdAt = nowMs,
+                // S2S-4: only an AI review is compared with anything
+                comparedWithSetId = if (usedGemini) previousSet?.setId else null
             )
         )
 
@@ -990,6 +1003,43 @@ class OfflinePosePass(
         // FB-4: the review saw a different lift; the set is re-run and reviewed again as that lift.
         if (result != null && correctLiftIfPending(setId)) return database.dao().getLatestReportForSet(setId)
         return result
+    }
+
+    private fun SetEntity.toRecordedSetRef(): RecordedSetRef = RecordedSetRef(
+        setId = id,
+        lift = lift,
+        variant = variant,
+        load = load,
+        units = units,
+        recordedAtMs = createdAt,
+        recordingKey = videoUri
+    )
+
+    /**
+     * S2S-1 / S2S-2: the set [current] is compared with, and what that set's latest AI review said.
+     * Null when the owner's rule ([PreviousSetRule]) finds no previous set, and also when that set has no AI
+     * review: its issues, summary and focus are what the comparison is made against.
+     */
+    private suspend fun previousSetContextFor(current: RecordedSetRef, thresholds: ThresholdConfig): PreviousSetContext? {
+        val dao = database.dao()
+        val others = dao.getSetsForLift(current.lift).map { it.toRecordedSetRef() }
+        val previous = PreviousSetRule.pick(current, others, thresholds, zoneId) ?: return null
+        val review = dao.getLatestAiReportForSet(previous.setId) ?: return null
+        val issues = runCatching {
+            json.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), review.issuesJson)
+        }.getOrDefault(emptyList())
+        val measuredReps = dao.getRepsForSet(previous.setId).count { it.counted }
+        val countOnlyReps = dao.getSetById(previous.setId)?.countOnlyReps ?: 0
+        return PreviousSetContext(
+            setId = previous.setId,
+            minutesBefore = PreviousSetRule.gapMinutes(previous, current),
+            load = previous.load,
+            loadUnitsSymbol = previous.units,
+            repCount = measuredReps.takeIf { it > 0 } ?: countOnlyReps.takeIf { it > 0 },
+            summary = review.summary,
+            issues = issues.map { PreviousSetIssue(id = it.id, title = it.title, reps = it.reps) },
+            nextSetFocus = review.nextSetFocus.takeIf { it.isNotBlank() }
+        )
     }
 
     /** REP-AI-2: the AI review's rep times in raw recording time; empty unless it gave one per counted rep. */
@@ -1316,13 +1366,12 @@ class OfflinePosePass(
         val thinking = overrideThinkingLevel ?: settings.thinkingLevel
         val agentic = overrideAgenticMode ?: settings.agenticVideoMode
 
-        val prevEntities = dao.getPreviousReportsForLift(liftType.name, setId)
-        val prevContexts = prevEntities.map { ent ->
-            val ids = runCatching {
-                json.decodeFromString(ListSerializer(CoachReportIssueDto.serializer()), ent.issuesJson).map { it.id }
-            }.getOrDefault(emptyList())
-            PreviousDebriefContext(ent.setId, ent.summary, ids, ent.nextSetFocus)
-        }
+        // S2S-1 / S2S-2: the set this one is compared with. The rule looks only at sets recorded before this
+        // one, so re-reviewing an older set never compares it with a later one.
+        val previousSet = previousSetContextFor(
+            current = setEntity.toRecordedSetRef().copy(lift = liftType.name, variant = variant.name),
+            thresholds = thresholds
+        )
 
         val estimator = CostEstimator(settings.tokenCalibrationMultiplier)
         val estimate = estimator.estimateDebriefCost(
@@ -1349,14 +1398,13 @@ class OfflinePosePass(
             phaseStills = phaseStills,
             kinematicPayload = kinematicPayload,
             kinematicJson = kinematicJson,
-            previousSetSummaries = prevContexts.map { it.summary },
             timeMapping = timeMapping,
             ruleEvaluation = ruleEval,
             segmentedReps = segmentedReps,
             lifterHeightCm = profile?.heightCm ?: stream.profileHeightCm,
             lifterExperienceLevel = profile?.experienceLevel ?: "INTERMEDIATE",
             lifterCoachNotes = profile?.coachNotes.orEmpty(),
-            previousDebriefContexts = prevContexts,
+            previousSet = previousSet,
             customPromptAddendum = customPromptAddendum,
             countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
             countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
@@ -1373,8 +1421,13 @@ class OfflinePosePass(
 
         var effectiveReps = segmentedReps
         var effectiveCountOnlyReps = localized.countOnlyReps?.repCount ?: 0
-        var effectiveReport = resp.report
-        var effectiveRawJson = resp.rawResponseJson
+        // S2S-2: a comparison is kept only when the request described a previous set.
+        var effectiveReport = PreviousSetComparison.keepOnlyWhenGrounded(resp.report, previousSet)
+        var effectiveRawJson = if (effectiveReport === resp.report) {
+            resp.rawResponseJson
+        } else {
+            json.encodeToString(CoachReportDto.serializer(), effectiveReport)
+        }
         var effectiveValidatedIssues = resp.validatedIssues
         var plateTracked = false
         var plateAnchorJson: String? = setEntity.aiPlateBoxJson
@@ -1575,7 +1628,9 @@ class OfflinePosePass(
             safetyFlag = effectiveReport.safetyFlag,
             disagreementNotes = effectiveReport.disagreementWithMeasurements,
             cameraFeedback = effectiveReport.cameraFeedback,
-            createdAt = nowMs
+            createdAt = nowMs,
+            // S2S-4: only an AI review is compared with anything
+            comparedWithSetId = if (resp.usedGemini) previousSet?.setId else null
         )
         val reportId = dao.insertCoachReport(newReport)
         recordAnalysisOutcome(

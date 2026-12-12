@@ -161,16 +161,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM coach_reports ORDER BY created_at DESC, id DESC")
     fun observeAllCoachReports(): Flow<List<CoachReportEntity>>
 
-    @Query(
-        """
-        SELECT cr.* FROM coach_reports cr
-        INNER JOIN sets s ON s.id = cr.set_id
-        WHERE s.lift = :lift AND cr.set_id != :excludeSetId AND cr.mode != 'rules_only'
-        ORDER BY cr.created_at DESC
-        LIMIT 3
-        """
-    )
-    suspend fun getPreviousReportsForLift(lift: String, excludeSetId: Long): List<CoachReportEntity>
+    /** S2S-1: every set stored under this lift; the previous-set rule picks from them. */
+    @Query("SELECT * FROM sets WHERE lift = :lift")
+    suspend fun getSetsForLift(lift: String): List<SetEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSnippets(snippets: List<SnippetEntity>): List<Long>

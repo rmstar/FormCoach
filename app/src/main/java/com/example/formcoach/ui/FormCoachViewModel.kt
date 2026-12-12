@@ -152,7 +152,12 @@ data class SetReviewDetailState(
     val activeBaselineEntity: BaselineEntity? = null,
     val referenceGhostSequence: PhaseNormalizedRepSequence? = null,
     /** Detected faults of this set (with exact moments) for the Video tab Issues row and scrub markers. */
-    val faults: List<FaultEntity> = emptyList()
+    val faults: List<FaultEntity> = emptyList(),
+    /**
+     * S2S-3: when the set the shown review was compared with was recorded (epoch ms); null when the review names
+     * no such set, or that set has since been deleted.
+     */
+    val comparedWithSetRecordedAtMs: Long? = null
 )
 
 /** ASK-1: what an Ask AI section under a feedback card is doing right now. */
@@ -797,7 +802,9 @@ class FormCoachController(
                 gtLabels = gt,
                 fbMap = fbList.associate { it.issueIndex to it.thumbs },
                 baseline = bl,
-                faults = dao.getFaultsForSet(setId)
+                faults = dao.getFaultsForSet(setId),
+                // S2S-3: when the set the review was compared with was recorded (it may have been deleted since)
+                comparedWithSetRecordedAtMs = rep?.comparedWithSetId?.let { dao.getSetById(it)?.createdAt }
             )
         }
         val (setEntity, reps, cueLogs, report, snippets, gtLabels, fbMap, activeBaseline) = loaded
@@ -821,7 +828,8 @@ class FormCoachController(
             exportedCorpusBundlePath = _reviewDetailState.value.exportedCorpusBundlePath,
             activeBaselineEntity = activeBaseline,
             referenceGhostSequence = immediateGhost,
-            faults = loaded.faults
+            faults = loaded.faults,
+            comparedWithSetRecordedAtMs = loaded.comparedWithSetRecordedAtMs
         )
 
         if (immediateFrames.isEmpty()) {
@@ -1967,5 +1975,6 @@ private data class LoadedReviewDbData(
     val gtLabels: List<GroundTruthRepLabelEntity>,
     val fbMap: Map<Int, String>,
     val baseline: BaselineEntity?,
-    val faults: List<FaultEntity> = emptyList()
+    val faults: List<FaultEntity> = emptyList(),
+    val comparedWithSetRecordedAtMs: Long? = null
 )

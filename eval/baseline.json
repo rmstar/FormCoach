@@ -146,5 +146,10 @@
     },
     "aiComparedWithEarlierSets": {
         "81": true
+    },
+    "previousSetPicked": {
+        "81": true,
+        "97": true,
+        "98": true
     }
 }
