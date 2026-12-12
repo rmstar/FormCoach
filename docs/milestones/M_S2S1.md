@@ -66,28 +66,29 @@ On the Nov 28 8:18 PM deadlift set the AI review said how the set compared with 
 | `:app:checkNoAgplDependencies` | PASS |
 | `:app:checkNoRealMediaInRepo` | PASS |
 | Dry run of the upgrade on a copy of the phone's database | PASS. Version 11 to 12, integrity ok, every row count unchanged (104 sets, 549 reps, 1062 faults, 350 cue logs, 246 reviews, 365 snippets, 110 sessions), stored review text byte-identical, no review names a compared set. The copy was made; the backup file itself was not opened (same checksum before and after) |
-| On the Pixel 9 | NOT DONE. The phone dropped off wireless debugging before the install; see below |
+| On the Pixel 9: install and upgrade (2026-12-11, 10:07 PM) | PASS. Version 12, every row kept, the old review shows its comparison. Details below |
 
 No API request was made for this milestone; spend $0.
 
 ## On the Pixel 9
-Not installed. The phone still runs the `M_PLT4` build (version code 1, database version 11).
+Installed on 2026-12-11 at 10:07 PM over the `M_PLT4` build, after the commit. The phone had dropped off wireless debugging between 7:42 PM and 8:17 PM and was reachable again at 10:05 PM.
 
-- **What was done.** At 7:42 PM the phone was connected and unlocked. Its database was backed up (the three database files and the settings file together) and the backup verified: version 11, integrity ok, 104 sets, 246 reviews; unchanged since the `M_PLT4` check at 5:49 PM. The dry run in the table above ran on a copy of that backup.
-- **What was not done.** When the gates had passed, at 8:17 PM, the phone was no longer reachable over wireless debugging. The install, the check of the upgraded database on the phone and the look at the review screen on the phone did not happen.
-- **Steps once the phone is connected and unlocked:**
-  1. Back up the database again and check that the copy opens.
-  2. `adb install -r app/build/outputs/apk/debug/app-debug.apk`, then open the app.
-  3. Pull the database: version 12, integrity ok, the row counts above, and no review naming a compared set.
-  4. Open the Nov 28 8:18 PM deadlift. Under the Coach Summary it should read "Compared with earlier sets" and "Clear improvement: early hip rise dropped from a recurring issue to just a minor blip on rep 2, and your arms stayed straight throughout."
-  5. At the next workout, see Not run below for what the first real reviews should show.
+- **Backup first.** The three database files and the settings file were copied together and the copy verified: version 11, integrity ok, 104 sets, 549 reps, 1062 faults, 350 cue logs, 246 reviews, 365 snippets, 110 sessions. It was byte-identical to the copy taken at 7:42 PM, on which the dry run had been made.
+- **The upgrade.** `adb install -r` (version code 1 to 12), then the app was started. The database on the phone is now version 12 and passes the integrity check.
+- **Nothing was lost.** Every table was compared with the backup, row by row. Twelve of the thirteen tables are identical; `coach_reports` is identical in its old columns and has the new column, empty on all 246 reviews. No review names a compared set.
+- **Four sets changed, and not because of the upgrade.** The Nov 27 sets (two bench press, two overhead press) lost their stored video. The app deletes a set's video 14 days after it was recorded (PRD Section 12, `rawVideoRetentionDays`) and checks this every time it starts; those four had turned 14 days old about an hour earlier. Their reps, landmark files, rep clips and reviews are still there, and copies of the four videos are on the development Mac. The Nov 28 videos are next, from 7:50 PM on Dec 12.
+- **No AI request was made.** The settings file, which holds the usage ledger, is byte-identical before and after.
+- **The review screen.** The Nov 28 8:18 PM deadlift shows, under the Coach Summary, "Compared with earlier sets" and "Clear improvement: early hip rise dropped from a recurring issue to just a minor blip on rep 2, and your arms stayed straight throughout."
+- **No crash was logged.**
+- **Not exercised on the phone:** a new AI review. The new request, the stored link and the "Compared with your <time> set" label have only run on the development Mac; see Not run for what the first real reviews should show.
+- The backups and the screenshot are in the session scratch folder (`db_backup_pre_s2s1_20261211_2206`, `live_pixel_check/dec11_s2s1`), outside the repository.
 
 ## Not run
 - **`:app:connectedDebugAndroidTest`** — not run on the owner's Pixel 9 (it would replace the live app data). Manual steps: start an emulator, run `./gradlew :app:connectedDebugAndroidTest`.
 - **Live Gemini smoke test** — not run: there is no API key on the development Mac. The request text changed, so the first real review on the phone is the check. Manual steps: set `FORMCOACH_GEMINI_API_KEY` and run the manually triggered smoke test in `GeminiContractIntegrationTest`; it costs a few cents. What to look at after the next workout: the first set of a lift shows no comparison line; the second set of the same lift, with the same load and within 30 minutes, shows "Compared with your <time> set" and a sentence about that set.
 
 ## Known gaps
-- **Not on the phone yet.** Everything above was checked on the development Mac. The upgrade of the phone's database was rehearsed on a copy only.
+- **On the phone, only the upgrade and an old review were checked.** No AI review has been made with this build yet.
 - **One run of the app tests stalled.** While the Mac was under heavy load from another job (load average about 38), a full run of `:app:testDebugUnitTest` stopped making progress for 25 minutes inside `BenchBugsUiAndHistoryRobolectricTest` (a review-screen test that passes on its own and is not new). The test process did not answer a thread-dump request, so the cause is not known. The same run also had one real failure, the migration-list pin in `AskAiRobolectricTest`, which was then updated. Three full runs on the idle Mac afterwards passed, 146/146. Whether the stall can happen without the load was not established.
 - **Whether the comparison is right is not measured.** The eval checks which set is picked and, on one set, that a comparison is present. Judging the sentence needs the owner's fault labels (plan of record step 1, not started).
 - **The model's behaviour with the new request is untested** (see Not run). The fake client returns whatever sentence it is told to; a real model could still write a comparison that leans on the summary rather than the issues, or ignore the instruction to leave it empty. The second case is handled: the sentence is dropped.
