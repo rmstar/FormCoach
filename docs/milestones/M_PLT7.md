@@ -131,7 +131,9 @@ The line has been seen in two places only: the screen test above, and the IDE's 
 - **The evidence is one lifter, one gym, 45 sets,** and the line has not been seen on the phone itself.
 - **Test stalls.**
   - The app tests did not stall in this milestone's two full runs.
-  - A likely cause of the two earlier stalls was found by reading the test, and is neither reproduced nor changed: `FormCoachUiFlowRobolectricTest.tearDown` waits on the test's main thread for the controller's jobs to end (`runBlocking { cancelAndJoin() }`). A job that is working on another thread at that moment can only end on the main thread, which is waiting for it. This fits what was seen both times: the main thread parked, every other thread idle, always in this class.
+  - A likely cause of the two earlier stalls was found by reading the test. The test is not changed. `FormCoachUiFlowRobolectricTest.tearDown` waits on the test's main thread for the controller's jobs to end (`runBlocking { cancelAndJoin() }`). A job that is working on another thread at that moment can only end on the main thread, which is waiting for it.
+  - The clean-up was reproduced in a scratch test with one such job. Written as in that test, it had not ended after ten seconds: the main thread parked, no other thread working. Written so that it cancels and then keeps the main looper turning, it ended in under half a second.
+  - This fits what was seen in both stalls (the main thread parked, every other thread idle, always in this class). No thread dump of those two stalls exists, so it is not proven to be their cause.
   - The scratch test for the database copies stalled twice for reasons of its own: it read the settings with `runBlocking` on the main thread, and later held four database copies in one process and ran out of memory. Neither is in the repository.
 - **Carried over:** the 34% width limit, the detector's box being about 8% bigger than the plate, and plates smaller than 45 cm wait for the owner's recordings with a smaller plate. `M_PLT6B` is not on the phone either.
 
