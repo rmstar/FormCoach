@@ -16,6 +16,7 @@ import com.example.formcoach.core.dev.FaultInjection
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.gemini.AiRepTime
+import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.pose.BarbellPlateTracker
@@ -71,6 +72,7 @@ import org.robolectric.shadows.ShadowMediaMetadataRetriever
 
 /**
  * M_PLT6 (PLT-11, PLT-16, CUE-7, CUE-10): measuring a saved set again from the barbell plate.
+ * M_PLT6B (PLT-16): where every plate search on the phone starts.
  *
  * Every test runs the real [OfflinePosePass], Room, rules engine and [BarbellPlateTracker]. Only two things are
  * stood in for: the video decoder (the tracker is fed drawn frames in which a plate follows the lifter's bar) and
@@ -134,6 +136,9 @@ class RemeasureFromPlateRobolectricTest {
         val firstHalfWayFrame: Int
         val firstTurnFrame: Int
 
+        /** The first frame of each visit of the plate to its far turning point: one per rep. */
+        val turnFrames: List<Int>
+
         /** The frame of most movement that the motion scan reports. */
         var motionFrame: Int
 
@@ -156,7 +161,10 @@ class RemeasureFromPlateRobolectricTest {
             }
             rgbFrames = poseFrames.mapIndexed { i, f -> draw(f.timestampMs, centreY[i]) }
             firstHalfWayFrame = centreY.indexOfFirst { abs(it - centreY[0]) >= 0.5 * travelPx }
-            firstTurnFrame = centreY.indexOfFirst { abs(it - centreY[0]) >= 0.98 * travelPx }
+            turnFrames = centreY.indices.filter { i ->
+                abs(centreY[i] - centreY[0]) >= 0.98 * travelPx && (i == 0 || abs(centreY[i - 1] - centreY[0]) < 0.98 * travelPx)
+            }
+            firstTurnFrame = turnFrames.first()
             motionFrame = firstHalfWayFrame
             finderAnswer = { scale, reliable, thresholds -> plateAt(firstTurnFrame, scale, reliable, thresholds) }
         }
@@ -302,7 +310,9 @@ class RemeasureFromPlateRobolectricTest {
         scalePxPerCm: Double,
         fileName: String,
         variantLockedByUser: Boolean = false,
-        liveCueLogs: List<CueLogEntry>? = null
+        liveCueLogs: List<CueLogEntry>? = null,
+        /** NEVER keeps the set offline (no AI review at set end); any other policy lets the stand-in review run. */
+        uploadPolicy: UploadPolicy = UploadPolicy.NEVER
     ): ProcessedSetBundle {
         val video = File(tempDir, fileName)
         VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
@@ -318,7 +328,7 @@ class RemeasureFromPlateRobolectricTest {
                 overrideScalePxPerCm = scalePxPerCm,
                 liveCueLogs = liveCueLogs,
                 appSettings = ModelAndAppSettings(
-                    uploadPolicy = UploadPolicy.NEVER,
+                    uploadPolicy = uploadPolicy,
                     plateDetectionMode = PlateDetectionMode.OFFLINE_FIRST,
                     retainUntrimmedRecordingHours = 24
                 )
@@ -833,5 +843,84 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals(stored.analysisSource, after.analysisSource)
         assertEquals("the attempt's pick is stored", scene.timeOf(scene.firstTurnFrame), PlateAnchorContract.decode(after.aiPlateBoxJson)!!.timestampMs)
         assertEquals(repsBefore, dao.getRepsForSet(bundle.setId))
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // PLT-16 (M_PLT6B): every plate search on the phone starts at the moments of most movement
+    // ---------------------------------------------------------------------------------------------------------
+
+    /** What an AI review returns for the set: one rep window around each of the plate's turning points (clip seconds). */
+    private fun aiRepWindows(scene: PlateScene): List<IssueTimestampRangeDto> = scene.turnFrames.map { f ->
+        IssueTimestampRangeDto(startSec = (scene.timeOf(f) - 1_200L) / 1000.0, endSec = (scene.timeOf(f) + 1_400L) / 1000.0)
+    }
+
+    /** The moment the AI review's first rep stands for in a plate search, from the rep times stored with the set. */
+    private suspend fun aiFirstRepMoment(setId: Long, liftType: LiftType): Long {
+        val stored = database.dao().getSetById(setId)!!.aiRepTimesJson
+        assertNotNull("the AI review's rep times are stored with the set", stored)
+        val firstRep = json.decodeFromString(ListSerializer(AiRepTime.serializer()), stored!!).first()
+        return PlateAnchorContract.chooseAnchorTimestampRawMs(liftType, firstRep)
+    }
+
+    @Test
+    fun `PLT-16 at the end of a set the plate search looks at the moment of most movement first and at the AI review's first rep after it`() = runBlocking {
+        val scene = squatScene()
+        assertEquals(3, scene.turnFrames.size)
+        // The moment of most movement lies in the third rep; the AI review's first rep is the first rep.
+        scene.motionFrame = scene.turnFrames[2] - 10
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.plateAt(scene.turnFrames[2], scale, reliable, thresholds) }
+        val fakeGemini = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedRepTimes = aiRepWindows(scene)
+        }
+        val pass = passFor(scene, fakeGemini)
+
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "squat_set_end_with_review.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+
+        val dao = database.dao()
+        assertTrue("the AI review ran at the end of the set", bundle.usedGemini)
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).size)
+        val motionMoment = scene.timeOf(scene.motionFrame)
+        val aiMoment = aiFirstRepMoment(bundle.setId, LiftType.BACK_SQUAT)
+        assertTrue("the two moments are well apart", abs(motionMoment - aiMoment) > 800L)
+        assertEquals("the plate was looked for once", 1, scene.detectCalls)
+        assertEquals("the moment of most movement first, the AI review's first rep after it", listOf(motionMoment, aiMoment), scene.candidatesSeen.single())
+        assertEquals("the pick comes from that search", scene.timeOf(scene.turnFrames[2]), savedPick(bundle.setId).timestampMs)
+        assertEquals("the cloud locator was not asked", 0, fakeGemini.plateLocatorCallCount)
+    }
+
+    @Test
+    fun `PLT-16 an AI re-analysis that has to look for the plate looks at the moment of most movement first too`() = runBlocking {
+        // A set stored offline with no plate found: measured from body tracking, no saved pick, no AI review yet.
+        val scene = squatScene().apply { finderAnswer = { _, _, _ -> null } }
+        val fakeGemini = FakeGeminiClient()
+        val pass = passFor(scene, fakeGemini)
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "squat_reviewed_later.mp4")
+        val dao = database.dao()
+        val stored = dao.getSetById(bundle.setId)!!
+        assertFalse("no AI review at the end of the set", bundle.usedGemini)
+        assertEquals(null, stored.aiPlateBoxJson)
+        assertNotEquals("PLATE_TRACKED", stored.analysisSource)
+        assertEquals(1, scene.detectCalls)
+
+        // The AI review runs later, as for a queued set. This time the plate can be found.
+        scene.motionFrame = scene.turnFrames[2] - 10
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.plateAt(scene.turnFrames[2], scale, reliable, thresholds) }
+        fakeGemini.simulatedObservedRepCount = 3
+        fakeGemini.simulatedRepTimes = aiRepWindows(scene)
+        assertNotNull(pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP))
+
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        val motionMoment = scene.timeOf(scene.motionFrame)
+        val aiMoment = aiFirstRepMoment(bundle.setId, LiftType.BACK_SQUAT)
+        assertTrue("the two moments are well apart", abs(motionMoment - aiMoment) > 800L)
+        assertEquals("the plate was looked for again", 2, scene.detectCalls)
+        assertEquals("the moment of most movement first, the AI review's first rep after it", listOf(motionMoment, aiMoment), scene.candidatesSeen[1])
+        assertEquals("the pick comes from that search", scene.timeOf(scene.turnFrames[2]), savedPick(bundle.setId).timestampMs)
+        assertEquals("the cloud locator was not asked", 0, fakeGemini.plateLocatorCallCount)
     }
 }

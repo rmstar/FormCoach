@@ -2296,10 +2296,10 @@ class OfflinePosePass(
      * Gemini's 3-model single-frame lookup when online, with zero full-video uploads and zero `rep_times` requirement.
      * Returns `null` on success or a plain-English explanation if tracking could not be trusted.
      *
-     * PLT-16 (M_PLT6): a saved pick that the phone had found by itself is looked for afresh, starting at the
-     * moments of most movement; the saved pick stands in only when that search finds nothing. A saved pick from
-     * the cloud locator or one made by hand is kept. When the new pick cannot be followed, the set keeps its
-     * numbers and its saved pick.
+     * PLT-16 (M_PLT6): a saved pick that the phone had found by itself is looked for afresh (like every search
+     * on the phone, starting at the moments of most movement); the saved pick stands in only when that search
+     * finds nothing. A saved pick from the cloud locator or one made by hand is kept. When the new pick cannot be
+     * followed, the set keeps its numbers and its saved pick.
      * PLT-11 / CUE-7 / CUE-10 (M_PLT6): the form rules of the body-tracking reps are worked out as an AI
      * re-analysis works them out (camera view, personal baseline, box depth), and the fault rows keep the
      * "cue was spoken" mark of the set's cue log.
@@ -2461,7 +2461,6 @@ class OfflinePosePass(
             poseSizeReliable = poseSizeReliable,
             allowCloudLocator = allowCloud,
             lifterFrames = lifterFrames,
-            motionFramesFirst = true,
             fallbackAnchorJson = fallbackAnchorJson
         )
         val latestSet = dao.getSetById(setId) ?: setEntity
@@ -2558,11 +2557,6 @@ class OfflinePosePass(
         allowCloudLocator: Boolean = true,
         lifterFrames: List<PoseFrame> = emptyList(),
         /**
-         * PLT-16: the search looks at the moments of most movement first and at the AI review's first rep only
-         * after them. Set for a re-measure the lifter starts.
-         */
-        motionFramesFirst: Boolean = false,
-        /**
          * PLT-16: the saved pick of a set that is being measured again, when the phone had found that pick by
          * itself. The plate is looked for afresh on the phone; this pick stands in only when that search finds
          * nothing, and the cloud locator is not asked.
@@ -2610,16 +2604,18 @@ class OfflinePosePass(
                 plateTrackRunner.findPeakMotionAnchorCandidatesRawMs(videoFile, clipOriginRawMs)
             }.getOrDefault(emptyList())
             val fallbackMidRawMs = clipOriginRawMs + (timeMapping.storedClipDurationMs / 2L).coerceAtLeast(500L)
-            val offlineCandidates = buildList {
-                if (!motionFramesFirst && aiAnchorRawMs != null) add(aiAnchorRawMs)
+            // PLT-16 (M_PLT6B, owner's decision 2026-12-12): every search on the phone (at the end of a set, in an AI
+            // re-analysis, in a re-measure) looks at the moments of most movement first and at the AI review's first
+            // rep only after them. At the AI's moment the lifter can be standing still with the bar, and the search
+            // then took the lifter's upper body for the plate (Nov 29 9:28 PM deadlift).
+            val offlineCandidates = buildList<Long> {
                 for (ts in motionCandidates) {
                     if (none { kotlin.math.abs(it - ts) < 800L }) add(ts)
                 }
-                if (motionFramesFirst && aiAnchorRawMs != null && none { kotlin.math.abs(it - aiAnchorRawMs) < 800L }) {
-                    add(aiAnchorRawMs)
-                }
+                if (aiAnchorRawMs != null && none { kotlin.math.abs(it - aiAnchorRawMs) < 800L }) add(aiAnchorRawMs)
                 if (isEmpty()) add(fallbackMidRawMs)
             }
+            // The frame sent to the cloud locator is not changed by M_PLT6B: the AI review's first rep when known.
             val cloudAnchorRawMs = aiAnchorRawMs ?: motionCandidates.firstOrNull() ?: fallbackMidRawMs
 
             fun tryOfflineDetect(): PlateAnchorBox? {
