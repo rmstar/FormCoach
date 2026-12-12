@@ -1477,7 +1477,7 @@ class PipelineIntegrationTest {
     }
 
     @Test
-    fun `PLT-14 PLT-16 a saved pick that is the lifter is discarded and found again, a good pick is reused, a hand-made pick is kept`() = runBlocking {
+    fun `PLT-14 PLT-16 a saved pick that is the lifter is discarded and found again, a good pick of the phone's own is looked for afresh, a hand-made pick is kept`() = runBlocking {
         val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val dataStore = PreferenceDataStoreFactory.create(
             scope = dsScope,
@@ -1685,9 +1685,10 @@ class PipelineIntegrationTest {
         assertEquals(plateLeft, redone.left, 1e-6)
         assertEquals(2, dao.getRepsForSet(bundle.setId).size)
 
-        // 2. A saved pick that passes the checks is reused; the finder is not asked again.
+        // 2. A saved pick that passes the checks, found by the phone itself, is looked for afresh (M_PLT6): the
+        //    finder is asked again.
         assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
-        assertEquals(2, detectCalls)
+        assertEquals(3, detectCalls)
         assertEquals(2, dao.getRepsForSet(bundle.setId).size)
 
         // 3. A pick made by hand is kept even though the lifter's joints lie inside it at that moment; the same
@@ -1710,9 +1711,15 @@ class PipelineIntegrationTest {
             )
         )
         assertEquals(null, pass.trackPlateWithManualAnchor(bundle.setId, manualPick))
-        assertEquals(2, detectCalls)
+        assertEquals(3, detectCalls)
         val kept = com.example.formcoach.core.gemini.PlateAnchorContract.decode(dao.getSetById(bundle.setId)!!.aiPlateBoxJson)!!
         assertTrue(com.example.formcoach.core.pose.OfflinePlateSelector.isManualAnchor(kept))
+        assertEquals(2, dao.getRepsForSet(bundle.setId).size)
+        // A saved hand-made pick is used again as it is when the set is measured again: the finder is not asked.
+        val handMadeJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals(3, detectCalls)
+        assertEquals(handMadeJson, dao.getSetById(bundle.setId)!!.aiPlateBoxJson)
         assertEquals(2, dao.getRepsForSet(bundle.setId).size)
     }
 
@@ -1813,6 +1820,7 @@ class PipelineIntegrationTest {
         var detectCalls = 0
         var sizeKnownToFinder = false
         var plateWorkedOutAtCm = 0.0
+        var finderFindsNothing = false
         val plateFinder = object : com.example.formcoach.pipeline.OfflinePlateDetector {
             override fun isModelAvailable(): Boolean = true
             override fun detectMovingPlate(
@@ -1823,8 +1831,9 @@ class PipelineIntegrationTest {
                 poseSizeReliable: Boolean,
                 thresholds: ThresholdConfig,
                 lifterFrames: List<com.example.formcoach.core.pose.PoseFrame>
-            ): com.example.formcoach.core.gemini.PlateAnchorBox {
+            ): com.example.formcoach.core.gemini.PlateAnchorBox? {
                 detectCalls += 1
+                if (finderFindsNothing) return null
                 sizeKnownToFinder = poseSizeReliable && poseScaleNormPerCm != null
                 plateWorkedOutAtCm = if (poseScaleNormPerCm != null) plateBox.heightFrac / poseScaleNormPerCm else 0.0
                 return com.example.formcoach.core.pose.OfflinePlateSelector.buildOfflineAnchorBox(
@@ -1887,7 +1896,8 @@ class PipelineIntegrationTest {
             }
         }
         assertMeasuredWithThePlate("at set end")
-        assertFalse(
+        // M_PLT6: a plate the phone found by itself can always be looked for afresh, so the re-measure is offered.
+        assertTrue(
             com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure(
                 analysisSource = "PLATE_TRACKED", hasVideo = true, aiCountDiffers = false,
                 plateAnchorJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson, plateTrackingEnabled = true
@@ -1895,8 +1905,8 @@ class PipelineIntegrationTest {
         )
 
         // 2. The same set as it was stored until 2026-12-11: the plate's box kept, the lifter's height as the ruler,
-        //    every distance and speed stretched. It is offered a re-measure, and re-measuring keeps the plate (the
-        //    finder is not asked again) and puts the plate's ruler on it.
+        //    every distance and speed stretched. It is offered a re-measure. Re-measuring looks for the plate afresh
+        //    (M_PLT6: the finder is asked again), finds it, and measures with the plate's ruler.
         val storedPick = com.example.formcoach.core.gemini.PlateAnchorContract.decode(dao.getSetById(bundle.setId)!!.aiPlateBoxJson)!!
         val standingHeightPick = storedPick.copy(
             isStandard45cm = false,
@@ -1905,31 +1915,46 @@ class PipelineIntegrationTest {
             diameterConfidence = "LOW"
         )
         val factor = plateWorkedOutAtCm / 45.0
-        dao.updateSet(
-            dao.getSetById(bundle.setId)!!.copy(
-                aiPlateBoxJson = com.example.formcoach.core.gemini.PlateAnchorContract.encode(standingHeightPick)
+        suspend fun storeAsMeasuredWithStandingHeight() {
+            dao.updateSet(
+                dao.getSetById(bundle.setId)!!.copy(
+                    aiPlateBoxJson = com.example.formcoach.core.gemini.PlateAnchorContract.encode(standingHeightPick)
+                )
             )
-        )
-        dao.getRepsForSet(bundle.setId).forEach { rep ->
-            // insertRep replaces the row with the same id
-            dao.insertRep(
-                rep.copy(romCm = rep.romCm * factor, meanVelocityMpS = rep.meanVelocityMpS * factor, peakVelocityMpS = rep.peakVelocityMpS * factor)
+            dao.getRepsForSet(bundle.setId).forEach { rep ->
+                // insertRep replaces the row with the same id
+                dao.insertRep(
+                    rep.copy(romCm = rep.romCm * factor, meanVelocityMpS = rep.meanVelocityMpS * factor, peakVelocityMpS = rep.peakVelocityMpS * factor)
+                )
+            }
+            assertTrue(dao.getRepsForSet(bundle.setId).all { it.romCm > 70.0 })
+            assertTrue(
+                com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure(
+                    analysisSource = "PLATE_TRACKED", hasVideo = true, aiCountDiffers = false,
+                    plateAnchorJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson, plateTrackingEnabled = true
+                )
             )
         }
-        assertTrue(dao.getRepsForSet(bundle.setId).all { it.romCm > 70.0 })
-        assertTrue(
-            com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure(
-                analysisSource = "PLATE_TRACKED", hasVideo = true, aiCountDiffers = false,
-                plateAnchorJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson, plateTrackingEnabled = true
-            )
-        )
+        suspend fun assertSamePlateAsStored(what: String) {
+            val kept = com.example.formcoach.core.gemini.PlateAnchorContract.decode(dao.getSetById(bundle.setId)!!.aiPlateBoxJson)!!
+            assertEquals(what, storedPick.timestampMs, kept.timestampMs)
+            assertEquals(what, storedPick.left, kept.left, 1e-9)
+            assertEquals(what, storedPick.top, kept.top, 1e-9)
+        }
+        storeAsMeasuredWithStandingHeight()
         assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
-        assertEquals("the saved plate was kept: the finder did not run again", 1, detectCalls)
+        assertEquals("the plate was looked for afresh: the finder ran again", 2, detectCalls)
         assertMeasuredWithThePlate("after the re-measure")
-        val kept = com.example.formcoach.core.gemini.PlateAnchorContract.decode(dao.getSetById(bundle.setId)!!.aiPlateBoxJson)!!
-        assertEquals(storedPick.timestampMs, kept.timestampMs)
-        assertEquals(storedPick.left, kept.left, 1e-9)
-        assertEquals(storedPick.top, kept.top, 1e-9)
+        assertSamePlateAsStored("after the re-measure")
+
+        // 3. The same again, but this time the fresh search finds nothing: the saved plate stands in, and it gets the
+        //    plate's ruler, not the lifter's height it was stored with.
+        storeAsMeasuredWithStandingHeight()
+        finderFindsNothing = true
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("the finder was asked", 3, detectCalls)
+        assertMeasuredWithThePlate("when the fresh search finds nothing")
+        assertSamePlateAsStored("when the fresh search finds nothing")
         dsScope.cancel()
     }
 

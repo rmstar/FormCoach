@@ -96,21 +96,21 @@ object SetAnalysisNotices {
     }
 
     /**
-     * PLT-15 / PLT-16: true when a plate-measured set was measured with the lifter's standing height instead of
-     * the plate. Until 2026-12-11 that happened whenever the plate looked bigger than 55 cm next to the lifter,
-     * i.e. whenever it was nearer the camera; the set's distances and speeds read too high.
+     * PLT-16: true when the set was measured from a plate that the phone found by itself (not the cloud locator,
+     * not a pick made by hand). Such a pick is looked for afresh when the set is measured again. A set that an
+     * older build measured with the lifter's standing height instead of the plate (PLT-15) is one of these.
      */
-    fun plateMeasuredWithStandingHeight(analysisSource: String?, plateAnchorJson: String?): Boolean =
+    fun plateMeasuredFromPhonesOwnPick(analysisSource: String?, plateAnchorJson: String?): Boolean =
         analysisSource == SetAnalysisSource.PLATE_TRACKED.name &&
-            com.example.formcoach.core.pose.OfflinePlateSelector.wasMeasuredWithStandingHeight(
-                com.example.formcoach.core.gemini.PlateAnchorContract.decode(plateAnchorJson)
-            )
+            com.example.formcoach.core.gemini.PlateAnchorContract.decode(plateAnchorJson)
+                ?.let { com.example.formcoach.core.pose.OfflinePlateSelector.isOnDeviceAnchor(it) } == true
 
     /**
      * PLT-11 / PLT-16: whether "Re-measure from Barbell Plate" is offered for a set that has its video.
-     * A set not yet measured from the plate always gets it. A plate-measured set has nothing to re-measure unless
-     * the AI review counted differently (the saved pick may have been the lifter) or the set was measured with the
-     * lifter's standing height instead of the plate.
+     * A set not yet measured from the plate always gets it. A plate-measured set gets it when the phone had found
+     * the plate by itself (measuring again looks for the plate afresh, so a pick an older build chose badly can
+     * be put right; this includes a set measured with the lifter's standing height), or when the AI review
+     * counted differently. A plate picked by hand or by the cloud locator has nothing to re-measure.
      */
     fun offersPlateRemeasure(
         analysisSource: String?,
@@ -121,7 +121,7 @@ object SetAnalysisNotices {
     ): Boolean = hasVideo && plateTrackingEnabled && (
         analysisSource != SetAnalysisSource.PLATE_TRACKED.name ||
             aiCountDiffers ||
-            plateMeasuredWithStandingHeight(analysisSource, plateAnchorJson)
+            plateMeasuredFromPhonesOwnPick(analysisSource, plateAnchorJson)
         )
 
     /** S2S-3: the line under the Coach Summary in which the AI review compares the set with the one before it. */

@@ -1062,6 +1062,170 @@ class OfflinePosePass(
         return SquatVariantClassifier.parseModelVariant(detected, LiftType.BACK_SQUAT)?.isBoxSquat == true
     }
 
+    /** CUE-10: the set's cue log as the live session stored it. It says which fault rows a spoken cue belongs to. */
+    private suspend fun savedCueLogs(setId: Long): List<CueLogEntry> =
+        database.dao().getCueLogsForSet(setId).map { log ->
+            CueLogEntry(
+                timestampMs = log.timestampMs,
+                faultIdOrEvent = log.faultIdOrEvent,
+                text = log.text,
+                triggerValues = log.triggerValues,
+                delivered = log.delivered,
+                suppressedReason = log.suppressedReason,
+                spoken = log.spoken
+            )
+        }
+
+    /**
+     * The landmark frames that belong to the set's stored clip. A stored clip that was cut shorter than the
+     * landmark recording is analysed over its own time window only, so rep count and replay match 1:1.
+     */
+    private fun framesOfStoredClip(setEntity: SetEntity, stream: LandmarkStreamFile): List<PoseFrame> {
+        val existingVideo = setEntity.videoUri?.let(::File)
+        val storedMp4DurationMs: Long? = if (
+            existingVideo != null &&
+            existingVideo.exists() &&
+            existingVideo.length() > 1024L &&
+            existingVideo.nameWithoutExtension.endsWith("_trimmed")
+        ) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(existingVideo.absolutePath)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } else {
+            null
+        }
+        val allRawFrames = stream.frames.map { it.rawFrame }
+        val maxTs = allRawFrames.lastOrNull()?.timestampMs ?: 0L
+        val clipStartMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
+        return if (
+            storedMp4DurationMs != null &&
+            storedMp4DurationMs > 1_000L &&
+            maxTs > clipStartMs + storedMp4DurationMs + 1_000L
+        ) {
+            allRawFrames.filter { it.timestampMs in clipStartMs..(clipStartMs + storedMp4DurationMs + 150L) }
+                .ifEmpty { allRawFrames }
+        } else {
+            allRawFrames
+        }
+    }
+
+    /** PLT-11 / CUE-7: what body tracking and the form rules give for a saved set. */
+    private class SavedSetBodyAnalysis(
+        val localized: LocalizedSetResult,
+        val squatClassification: SquatClassificationResult?,
+        val ohpClassification: OverheadPressClassificationResult?,
+        val benchClassification: BenchClassificationResult?,
+        val cameraViewAngle: CameraViewAngle,
+        val baseline: PersonalBaseline?,
+        val ruleEval: SetRuleEvaluation
+    )
+
+    /**
+     * PLT-11 / CUE-7: body-tracking reps of a saved set and the form rules for them, with the camera view the set
+     * was filmed from, the lifter's personal baseline and the box depth. An AI re-analysis and a re-measure from
+     * the barbell plate both go through here, so measuring a set again never runs a check that the camera view
+     * switched off (a side-view check on a set filmed at an angle or from behind).
+     */
+    private suspend fun analyseSavedSetBodyTracking(
+        setId: Long,
+        setEntity: SetEntity,
+        liftType: LiftType,
+        variant: LiftVariant,
+        rawFrames: List<PoseFrame>,
+        profileHeightCm: Double,
+        settings: ModelAndAppSettings,
+        thresholds: ThresholdConfig
+    ): SavedSetBodyAnalysis {
+        val dao = database.dao()
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = rawFrames,
+            liftType = liftType,
+            profileHeightCm = profileHeightCm,
+            overrideScalePxPerCm = setEntity.scalePxPerCm,
+            thresholds = thresholds
+        )
+        val segmentedReps = localized.stateMachineSnapshot.completedReps
+        val squatCls = if (liftType == LiftType.BACK_SQUAT) {
+            SquatVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                scalePxPerCm = localized.scalePxPerCm,
+                fallbackVariant = SquatVariantClassifier.fallbackForRecheck(
+                    variant,
+                    setEntity.variantUserSelected,
+                    aiSawBox = aiReviewSawBox(setId)
+                ),
+                thresholds = thresholds
+            )
+        } else null
+        val ohpCls = if (liftType == LiftType.OVERHEAD_PRESS) {
+            OverheadPressVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = variant,
+                thresholds = thresholds
+            )
+        } else null
+        val benchCls = if (liftType == LiftType.BENCH_PRESS) {
+            BenchVariantClassifier.classify(
+                frames = localized.smoothedFrames,
+                completedReps = segmentedReps,
+                nearSide = localized.nearSide,
+                fallbackVariant = if (setEntity.variantUserSelected) variant else LiftVariant.FLAT_BENCH,
+                thresholds = thresholds
+            )
+        } else null
+        val cameraViewAngle = squatCls?.cameraViewAngle
+            ?: ohpCls?.cameraViewAngle
+            ?: benchCls?.cameraViewAngle
+            ?: SquatVariantClassifier.dominantViewAngle(
+                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                thresholds = thresholds
+            )
+        val storedBaseline = dao.getLatestBaselineForLiftAndVariant(liftType.name, variant.name)
+            ?: dao.getLatestBaselineForLift(liftType.name)
+        val baseline = storedBaseline?.let { ent ->
+            BaselineCalculator.toPersonalBaselineFromStored(
+                liftType = liftType,
+                variant = runCatching { LiftVariant.valueOf(ent.variant) }.getOrDefault(variant),
+                startAnglesJson = ent.startAnglesJson,
+                romCm = ent.romCm,
+                referenceRepId = ent.referenceRepId
+            )
+        }
+        val ruleEval = RulesEngine.evaluateSet(
+            reps = segmentedReps,
+            liftType = liftType,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm,
+            profileHeightCm = profileHeightCm,
+            baseline = baseline,
+            squatDepthMode = settings.squatDepthMode,
+            thresholds = thresholds,
+            variant = variant,
+            cameraViewAngle = cameraViewAngle,
+            estimatedBoxDepthBelowKneeCm = squatCls?.estimatedBoxDepthBelowKneeCm
+        )
+
+        return SavedSetBodyAnalysis(
+            localized = localized,
+            squatClassification = squatCls,
+            ohpClassification = ohpCls,
+            benchClassification = benchCls,
+            cameraViewAngle = cameraViewAngle,
+            baseline = baseline,
+            ruleEval = ruleEval
+        )
+    }
+
     /**
      * FRG-1: the set's follow score over the raw camera frames from the first to the last rep the phone found
      * (the whole recording when it found none).
@@ -1208,110 +1372,27 @@ class OfflinePosePass(
         val variant = runCatching { LiftVariant.valueOf(setEntity.variant) }.getOrDefault(stream.variant)
         val units = if (setEntity.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
 
-        val existingVideo = setEntity.videoUri?.let(::File)
-        val storedMp4DurationMs: Long? = if (
-            existingVideo != null &&
-            existingVideo.exists() &&
-            existingVideo.length() > 1024L &&
-            existingVideo.nameWithoutExtension.endsWith("_trimmed")
-        ) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(existingVideo.absolutePath)
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-            } catch (_: Throwable) {
-                null
-            } finally {
-                runCatching { retriever.release() }
-            }
-        } else {
-            null
-        }
-        val allRawFrames = stream.frames.map { it.rawFrame }
-        val maxTs = allRawFrames.lastOrNull()?.timestampMs ?: 0L
-        val clipStartMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
-        val rawFrames = if (
-            storedMp4DurationMs != null &&
-            storedMp4DurationMs > 1_000L &&
-            maxTs > clipStartMs + storedMp4DurationMs + 1_000L
-        ) {
-            allRawFrames.filter { it.timestampMs in clipStartMs..(clipStartMs + storedMp4DurationMs + 150L) }
-                .ifEmpty { allRawFrames }
-        } else {
-            allRawFrames
-        }
-
-        val localized = SetLocalizer.localizeAndSegment(
-            rawFrames = rawFrames,
+        val rawFrames = framesOfStoredClip(setEntity, stream)
+        // PLT-11 / CUE-7: body tracking and the form rules of a saved set are worked out in one place; measuring
+        // the set again from the plate (trackPlateForExistingSet) uses the same function.
+        val bodyAnalysis = analyseSavedSetBodyTracking(
+            setId = setId,
+            setEntity = setEntity,
             liftType = liftType,
+            variant = variant,
+            rawFrames = rawFrames,
             profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
-            overrideScalePxPerCm = setEntity.scalePxPerCm,
+            settings = settings,
             thresholds = thresholds
         )
+        val localized = bodyAnalysis.localized
         val segmentedReps = localized.stateMachineSnapshot.completedReps
-        val reanalyzeSquatCls = if (liftType == LiftType.BACK_SQUAT) {
-            SquatVariantClassifier.classify(
-                frames = localized.smoothedFrames,
-                completedReps = segmentedReps,
-                nearSide = localized.nearSide,
-                scalePxPerCm = localized.scalePxPerCm,
-                fallbackVariant = SquatVariantClassifier.fallbackForRecheck(
-                    variant,
-                    setEntity.variantUserSelected,
-                    aiSawBox = aiReviewSawBox(setId)
-                ),
-                thresholds = thresholds
-            )
-        } else null
-        val reanalyzeOhpCls = if (liftType == LiftType.OVERHEAD_PRESS) {
-            OverheadPressVariantClassifier.classify(
-                frames = localized.smoothedFrames,
-                completedReps = segmentedReps,
-                nearSide = localized.nearSide,
-                fallbackVariant = variant,
-                thresholds = thresholds
-            )
-        } else null
-        val reanalyzeBenchCls = if (liftType == LiftType.BENCH_PRESS) {
-            BenchVariantClassifier.classify(
-                frames = localized.smoothedFrames,
-                completedReps = segmentedReps,
-                nearSide = localized.nearSide,
-                fallbackVariant = if (setEntity.variantUserSelected) variant else LiftVariant.FLAT_BENCH,
-                thresholds = thresholds
-            )
-        } else null
-        val cameraViewAngle = reanalyzeSquatCls?.cameraViewAngle
-            ?: reanalyzeOhpCls?.cameraViewAngle
-            ?: reanalyzeBenchCls?.cameraViewAngle
-            ?: SquatVariantClassifier.dominantViewAngle(
-                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
-                thresholds = thresholds
-            )
-        val storedBaselineEnt = dao.getLatestBaselineForLiftAndVariant(liftType.name, variant.name)
-            ?: dao.getLatestBaselineForLift(liftType.name)
-        val effectiveBaseline = storedBaselineEnt?.let { ent ->
-            BaselineCalculator.toPersonalBaselineFromStored(
-                liftType = liftType,
-                variant = runCatching { LiftVariant.valueOf(ent.variant) }.getOrDefault(variant),
-                startAnglesJson = ent.startAnglesJson,
-                romCm = ent.romCm,
-                referenceRepId = ent.referenceRepId
-            )
-        }
-        val ruleEval = RulesEngine.evaluateSet(
-            reps = segmentedReps,
-            liftType = liftType,
-            nearSide = localized.nearSide,
-            scalePxPerCm = localized.scalePxPerCm,
-            profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
-            baseline = effectiveBaseline,
-            squatDepthMode = settings.squatDepthMode,
-            thresholds = thresholds,
-            variant = variant,
-            cameraViewAngle = cameraViewAngle,
-            estimatedBoxDepthBelowKneeCm = reanalyzeSquatCls?.estimatedBoxDepthBelowKneeCm
-        )
+        val reanalyzeSquatCls = bodyAnalysis.squatClassification
+        val reanalyzeOhpCls = bodyAnalysis.ohpClassification
+        val reanalyzeBenchCls = bodyAnalysis.benchClassification
+        val cameraViewAngle = bodyAnalysis.cameraViewAngle
+        val effectiveBaseline = bodyAnalysis.baseline
+        val ruleEval = bodyAnalysis.ruleEval
 
         val storedClipDurationMs = max(1000L, setEntity.trimmedEndMs - setEntity.trimmedStartMs)
         val timeMapping = RecordingTimeMapping(
@@ -1550,7 +1631,8 @@ class OfflinePosePass(
                         reps = effectiveReps,
                         ruleEval = syncedRuleEval,
                         kinematicPayload = syncedKinematic,
-                        cueLogs = emptyList()
+                        // CUE-10: the live session's cue log says which fault rows a spoken cue belongs to
+                        cueLogs = savedCueLogs(setId)
                     )
                 }
             }
@@ -1583,7 +1665,7 @@ class OfflinePosePass(
                     existingPoseReps = effectiveReps,
                     existingRuleEval = syncedRuleEvalForPlate,
                     existingKinematicPayload = syncedKinematicForPlate,
-                    existingCueLogs = emptyList(),
+                    existingCueLogs = savedCueLogs(setId),
                     nowMs = nowMs,
                     poseScaleNormPerCm = poseScaleNormPerCm,
                     poseSizeReliable = poseSizeReliable,
@@ -2076,7 +2158,8 @@ class OfflinePosePass(
                     reps = finalReps,
                     ruleEval = ruleEval,
                     kinematicPayload = kinematicPayload,
-                    cueLogs = emptyList()
+                    // CUE-10: the live session's cue log says which fault rows a spoken cue belongs to
+                    cueLogs = savedCueLogs(setId)
                 )
             }
         }
@@ -2212,6 +2295,14 @@ class OfflinePosePass(
      * stored video — works offline via on-device D-FINE ONNX (default `OFFLINE_FIRST`), falling back to
      * Gemini's 3-model single-frame lookup when online, with zero full-video uploads and zero `rep_times` requirement.
      * Returns `null` on success or a plain-English explanation if tracking could not be trusted.
+     *
+     * PLT-16 (M_PLT6): a saved pick that the phone had found by itself is looked for afresh, starting at the
+     * moments of most movement; the saved pick stands in only when that search finds nothing. A saved pick from
+     * the cloud locator or one made by hand is kept. When the new pick cannot be followed, the set keeps its
+     * numbers and its saved pick.
+     * PLT-11 / CUE-7 / CUE-10 (M_PLT6): the form rules of the body-tracking reps are worked out as an AI
+     * re-analysis works them out (camera view, personal baseline, box depth), and the fault rows keep the
+     * "cue was spoken" mark of the set's cue log.
      */
     suspend fun trackPlateForExistingSet(
         setId: Long,
@@ -2284,38 +2375,36 @@ class OfflinePosePass(
                 poseSizeReliable = scaleHint.second
                 if (dao.getRepsForSet(setId).any { it.counted }) {
                     val profile = dao.getPrimaryLifterProfile()
-                    val heightCm = profile?.heightCm ?: stream.profileHeightCm
-                    val localized = SetLocalizer.localizeAndSegment(
-                        rawFrames = rawFrames,
-                        liftType = liftType,
-                        profileHeightCm = heightCm,
-                        overrideScalePxPerCm = setEntity.scalePxPerCm,
-                        thresholds = thresholds
-                    )
                     val variant = runCatching { LiftVariant.valueOf(setEntity.variant) }.getOrDefault(stream.variant)
                     val units = if (setEntity.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
-                    existingPoseReps = localized.stateMachineSnapshot.completedReps
-                    existingRuleEval = RulesEngine.evaluateSet(
-                        reps = existingPoseReps,
+                    // PLT-11 / CUE-7: the form rules are worked out exactly as an AI re-analysis works them out
+                    // (same frames, camera view, personal baseline, box depth), so a check that the view switched
+                    // off stays off.
+                    val clipFrames = framesOfStoredClip(setEntity, stream)
+                    val body = analyseSavedSetBodyTracking(
+                        setId = setId,
+                        setEntity = setEntity,
                         liftType = liftType,
-                        nearSide = localized.nearSide,
-                        scalePxPerCm = localized.scalePxPerCm,
-                        profileHeightCm = heightCm,
-                        squatDepthMode = settings.squatDepthMode,
-                        thresholds = thresholds,
-                        variant = variant
+                        variant = variant,
+                        rawFrames = clipFrames,
+                        profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+                        settings = settings,
+                        thresholds = thresholds
                     )
+                    val bodyReps = body.localized.stateMachineSnapshot.completedReps
+                    existingPoseReps = bodyReps
+                    existingRuleEval = body.ruleEval
                     existingKinematicPayload = KinematicJsonBuilder.buildPayload(
                         liftType = liftType,
                         variant = variant,
                         load = setEntity.load,
                         units = units,
-                        nearSide = localized.nearSide,
-                        cameraFollow = followScoreOf(rawFrames, liftType, existingPoseReps, thresholds),
-                        scalePxPerCm = localized.scalePxPerCm,
+                        nearSide = body.localized.nearSide,
+                        cameraFollow = followScoreOf(clipFrames, liftType, bodyReps, thresholds),
+                        scalePxPerCm = body.localized.scalePxPerCm,
                         poseFpsStats = PoseFpsStats(30.0, 27.0),
-                        segmentedReps = existingPoseReps,
-                        ruleEvaluation = existingRuleEval!!,
+                        segmentedReps = bodyReps,
+                        ruleEvaluation = body.ruleEval,
                         timeMapping = timeMapping,
                         thresholds = thresholds
                     )
@@ -2323,18 +2412,25 @@ class OfflinePosePass(
             }
         }
 
-        // Reuse the saved plate pick only when it has a ruler (45 cm or an estimated diameter), and !forceRelocate.
-        // PLT-15: a pick the phone found by itself is judged by the current rule, so a set that was measured with
-        // the lifter's standing height keeps its plate and gets the plate's ruler.
+        // PLT-16: which saved plate pick is used again as it is, and which is looked for afresh.
+        // - A pick made by hand just now (manualAnchorOverride) is used as given.
+        // - A saved pick that the phone found by itself is looked for afresh on the phone, because a pick that is
+        //   reused for ever keeps a set wrong when an older build chose it badly. The saved pick stands in only
+        //   when the fresh search finds nothing (it then gets its ruler from the current rule, PLT-15).
+        // - A saved pick from the cloud locator, or one made by hand earlier, is kept when it has a ruler
+        //   (45 cm or an estimated diameter).
+        val savedPick = PlateAnchorContract.decode(setEntity.aiPlateBoxJson)
+        val savedPickHasRuler = savedPick
+            ?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
+            ?.let { it.isStandard45cm || it.estimatedDiameterCm != null } == true
+        val lookAfresh = manualAnchorOverride == null && !forceRelocate &&
+            savedPick != null && OfflinePlateSelector.isOnDeviceAnchor(savedPick)
         val reusableCachedAnchor = when {
             manualAnchorOverride != null -> PlateAnchorContract.encode(manualAnchorOverride)
-            forceRelocate -> null
-            else -> setEntity.aiPlateBoxJson?.takeIf { raw ->
-                val decoded = PlateAnchorContract.decode(raw)
-                    ?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
-                decoded != null && (decoded.isStandard45cm || decoded.estimatedDiameterCm != null)
-            }
+            forceRelocate || lookAfresh -> null
+            else -> setEntity.aiPlateBoxJson?.takeIf { savedPickHasRuler }
         }
+        val fallbackAnchorJson = if (lookAfresh) setEntity.aiPlateBoxJson?.takeIf { savedPickHasRuler } else null
 
         val hasCloudKey = settingsRepository?.apiKeyStore?.getApiKey()?.isNotBlank() == true ||
             (geminiClient != null && geminiClient !is com.example.formcoach.gemini.RealGeminiClient)
@@ -2358,12 +2454,15 @@ class OfflinePosePass(
             existingPoseReps = existingPoseReps,
             existingRuleEval = existingRuleEval,
             existingKinematicPayload = existingKinematicPayload,
-            existingCueLogs = emptyList(),
+            // CUE-10: the live session's cue log says which fault rows a spoken cue belongs to
+            existingCueLogs = savedCueLogs(setId),
             nowMs = clock.nowMs(),
             poseScaleNormPerCm = poseScaleNormPerCm,
             poseSizeReliable = poseSizeReliable,
             allowCloudLocator = allowCloud,
-            lifterFrames = lifterFrames
+            lifterFrames = lifterFrames,
+            motionFramesFirst = true,
+            fallbackAnchorJson = fallbackAnchorJson
         )
         val latestSet = dao.getSetById(setId) ?: setEntity
         if (attempt.succeeded) {
@@ -2377,7 +2476,10 @@ class OfflinePosePass(
             )
             null
         } else {
-            if (attempt.anchorJson != null && attempt.anchorJson != latestSet.aiPlateBoxJson) {
+            // PLT-16: a set keeps its saved pick together with the numbers that were measured from it. The pick of a
+            // failed attempt is stored only when the set had none, so that a pick the cloud locator was paid for
+            // is not asked for twice.
+            if (latestSet.aiPlateBoxJson.isNullOrBlank() && attempt.anchorJson != null) {
                 dao.updateSet(latestSet.copy(aiPlateBoxJson = attempt.anchorJson))
             }
             val reason = attempt.failureReason.orEmpty()
@@ -2454,7 +2556,18 @@ class OfflinePosePass(
         poseScaleNormPerCm: Double? = null,
         poseSizeReliable: Boolean = false,
         allowCloudLocator: Boolean = true,
-        lifterFrames: List<PoseFrame> = emptyList()
+        lifterFrames: List<PoseFrame> = emptyList(),
+        /**
+         * PLT-16: the search looks at the moments of most movement first and at the AI review's first rep only
+         * after them. Set for a re-measure the lifter starts.
+         */
+        motionFramesFirst: Boolean = false,
+        /**
+         * PLT-16: the saved pick of a set that is being measured again, when the phone had found that pick by
+         * itself. The plate is looked for afresh on the phone; this pick stands in only when that search finds
+         * nothing, and the cloud locator is not asked.
+         */
+        fallbackAnchorJson: String? = null
     ): PlateTrackAttempt {
         if (thresholds.pltEnabled < 0.5) return PlateTrackAttempt(false, cachedAnchorJson, "disabled")
         if (videoFile == null || !videoFile.exists()) return PlateTrackAttempt(false, cachedAnchorJson, "missing_video")
@@ -2498,9 +2611,12 @@ class OfflinePosePass(
             }.getOrDefault(emptyList())
             val fallbackMidRawMs = clipOriginRawMs + (timeMapping.storedClipDurationMs / 2L).coerceAtLeast(500L)
             val offlineCandidates = buildList {
-                if (aiAnchorRawMs != null) add(aiAnchorRawMs)
+                if (!motionFramesFirst && aiAnchorRawMs != null) add(aiAnchorRawMs)
                 for (ts in motionCandidates) {
                     if (none { kotlin.math.abs(it - ts) < 800L }) add(ts)
+                }
+                if (motionFramesFirst && aiAnchorRawMs != null && none { kotlin.math.abs(it - aiAnchorRawMs) < 800L }) {
+                    add(aiAnchorRawMs)
                 }
                 if (isEmpty()) add(fallbackMidRawMs)
             }
@@ -2591,8 +2707,21 @@ class OfflinePosePass(
                 return null to (lastFailureReason ?: "no_valid_plate_box")
             }
 
+            // PLT-16: the saved pick of a set that is being measured again. It must still pass the checks, and it
+            // gets its ruler from the current rule (PLT-15).
+            val savedFallback = PlateAnchorContract.decode(fallbackAnchorJson)?.ifPlausible("saved")
+            val fallbackAnchor = savedFallback
+                ?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
             var lastFailure: String? = null
-            when (settings.plateDetectionMode) {
+            var savedPickStoodIn = false
+            if (fallbackAnchor != null) {
+                // Looked for afresh on the phone only: no AI request is made for a set that already has a pick.
+                anchor = tryOfflineDetect()
+                if (anchor == null) {
+                    anchor = fallbackAnchor
+                    savedPickStoodIn = true
+                }
+            } else when (settings.plateDetectionMode) {
                 PlateDetectionMode.OFFLINE_ONLY -> {
                     anchor = tryOfflineDetect()
                     if (anchor == null) lastFailure = "offline_no_plate_detected"
@@ -2628,7 +2757,11 @@ class OfflinePosePass(
                 cachedAnchorJson,
                 lastFailure ?: "offline_no_plate_detected"
             )
-            anchorJson = PlateAnchorContract.encode(foundAnchor)
+            anchorJson = if (savedPickStoodIn && foundAnchor == savedFallback) {
+                fallbackAnchorJson
+            } else {
+                PlateAnchorContract.encode(foundAnchor)
+            }
         }
         val resolvedAnchor = anchor ?: return PlateTrackAttempt(false, cachedAnchorJson, "no_valid_plate_box")
 

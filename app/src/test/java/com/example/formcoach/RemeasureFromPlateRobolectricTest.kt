@@ -1,0 +1,837 @@
+package com.example.formcoach
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.ModelAndAppSettings
+import com.example.formcoach.core.config.PlateDetectionMode
+import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.config.UploadPolicy
+import com.example.formcoach.core.cues.CueLogEntry
+import com.example.formcoach.core.dev.FaultInjection
+import com.example.formcoach.core.dev.SyntheticLiftGenerator
+import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.gemini.AiRepTime
+import com.example.formcoach.core.gemini.PlateAnchorBox
+import com.example.formcoach.core.gemini.PlateAnchorContract
+import com.example.formcoach.core.pose.BarbellPlateTracker
+import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FramingEvaluator
+import com.example.formcoach.core.pose.LandmarkIndex
+import com.example.formcoach.core.pose.OfflinePlateSelector
+import com.example.formcoach.core.pose.PlateTrackedSetResult
+import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.RawPlateDetection
+import com.example.formcoach.core.pose.RgbFrame
+import com.example.formcoach.core.rules.BaselineCalculator
+import com.example.formcoach.core.rules.BaselineStartAngles
+import com.example.formcoach.core.time.FakeClock
+import com.example.formcoach.core.time.RecordingTimeMapping
+import com.example.formcoach.data.db.BaselineEntity
+import com.example.formcoach.data.db.FormCoachDatabase
+import com.example.formcoach.data.db.LifterProfileEntity
+import com.example.formcoach.data.settings.InMemoryApiKeyStore
+import com.example.formcoach.data.settings.SettingsRepository
+import com.example.formcoach.gemini.DebriefMode
+import com.example.formcoach.gemini.FakeGeminiClient
+import com.example.formcoach.gemini.GeminiClient
+import com.example.formcoach.pipeline.OfflinePlateDetector
+import com.example.formcoach.pipeline.OfflinePosePass
+import com.example.formcoach.pipeline.PlateTrackRunner
+import com.example.formcoach.pipeline.ProcessedSetBundle
+import com.example.formcoach.pipeline.SetProcessingRequest
+import com.example.formcoach.pipeline.VideoProcessor
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+
+/**
+ * M_PLT6 (PLT-11, PLT-16, CUE-7, CUE-10): measuring a saved set again from the barbell plate.
+ *
+ * Every test runs the real [OfflinePosePass], Room, rules engine and [BarbellPlateTracker]. Only two things are
+ * stood in for: the video decoder (the tracker is fed drawn frames in which a plate follows the lifter's bar) and
+ * the plate finder (it answers with a box the test chooses, and records what it was asked).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RemeasureFromPlateRobolectricTest {
+
+    private lateinit var context: Context
+    private lateinit var database: FormCoachDatabase
+    private lateinit var tempDir: File
+    private lateinit var dsScope: CoroutineScope
+    private lateinit var settingsRepo: SettingsRepository
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        database = Room.inMemoryDatabaseBuilder(context, FormCoachDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        tempDir = File(context.cacheDir, "remeasure_${System.nanoTime()}").apply { mkdirs() }
+        dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "remeasure.preferences_pb") }
+        )
+        settingsRepo = SettingsRepository(dataStore = dataStore, apiKeyStore = InMemoryApiKeyStore())
+    }
+
+    @After
+    fun tearDown() {
+        dsScope.cancel()
+        database.close()
+        tempDir.deleteRecursively()
+    }
+
+    /**
+     * A drawn video (200 x 320) of a yellow 45 cm plate on the bar and a blue plate stored on a rack, on a grey
+     * wall. The yellow plate's height follows the bar of [poseFrames] frame by frame ([barY] gives the bar's height
+     * in a pose frame), so the reps the plate tracker finds line up in time with the reps body tracking finds. The
+     * blue plate never moves: a pick on it cannot be followed through a rep.
+     */
+    private class PlateScene(val poseFrames: List<PoseFrame>, barY: (PoseFrame) -> Double) {
+        val w = 200
+        val h = 320
+        val radius = 30.0
+        val centreX = 110.0
+        private val topY = 95.0
+        private val travelPx = 65.0
+        private val rackX = 40.0
+        private val rackY = 270.0
+        private val rackRadius = 27.0
+
+        /** The plate centre's height in the picture, per frame. */
+        val centreY: DoubleArray
+        val rgbFrames: List<RgbFrame>
+
+        /** The first frame at which the plate has travelled half way / all the way from where it started. */
+        val firstHalfWayFrame: Int
+        val firstTurnFrame: Int
+
+        /** The frame of most movement that the motion scan reports. */
+        var motionFrame: Int
+
+        var detectCalls = 0
+        val candidatesSeen = mutableListOf<List<Long>>()
+
+        /** What the plate finder answers; null = it finds nothing. */
+        var finderAnswer: (Double?, Boolean, ThresholdConfig) -> PlateAnchorBox?
+
+        init {
+            val seen = poseFrames.map { f -> if (f.numPosesDetected >= 1) barY(f) else null }
+            val known = seen.filterNotNull()
+            val lo = known.min()
+            val hi = known.max()
+            var last = known.first()
+            centreY = DoubleArray(poseFrames.size) { i ->
+                val y = seen[i] ?: last
+                last = y
+                topY + travelPx * (y - lo) / (hi - lo)
+            }
+            rgbFrames = poseFrames.mapIndexed { i, f -> draw(f.timestampMs, centreY[i]) }
+            firstHalfWayFrame = centreY.indexOfFirst { abs(it - centreY[0]) >= 0.5 * travelPx }
+            firstTurnFrame = centreY.indexOfFirst { abs(it - centreY[0]) >= 0.98 * travelPx }
+            motionFrame = firstHalfWayFrame
+            finderAnswer = { scale, reliable, thresholds -> plateAt(firstTurnFrame, scale, reliable, thresholds) }
+        }
+
+        private fun draw(ts: Long, cy: Double): RgbFrame {
+            val buf = ByteArray(w * h * 3)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val p = (y * w + x) * 3
+                    val d = hypot(x - centreX, y - cy)
+                    val dRack = hypot(x - rackX, y - rackY)
+                    if (d <= radius) {
+                        val isHub = d < radius * 0.22
+                        buf[p] = (if (isHub) 150 else 235).toByte()
+                        buf[p + 1] = (if (isHub) 155 else 200).toByte()
+                        buf[p + 2] = (if (isHub) 160 else 30).toByte()
+                    } else if (dRack <= rackRadius) {
+                        val isHub = dRack < rackRadius * 0.22
+                        buf[p] = (if (isHub) 150 else 40).toByte()
+                        buf[p + 1] = (if (isHub) 155 else 90).toByte()
+                        buf[p + 2] = (if (isHub) 160 else 200).toByte()
+                    } else {
+                        buf[p] = 105.toByte()
+                        buf[p + 1] = 108.toByte()
+                        buf[p + 2] = 114.toByte()
+                    }
+                }
+            }
+            return RgbFrame(ts, w, h, buf)
+        }
+
+        fun timeOf(frame: Int): Long = rgbFrames[frame].timestampMs
+
+        /** The plate's box at [frame], as the phone's own finder would report it. */
+        fun plateAt(frame: Int, poseScaleNormPerCm: Double?, poseSizeReliable: Boolean, thresholds: ThresholdConfig): PlateAnchorBox =
+            OfflinePlateSelector.buildOfflineAnchorBox(
+                timestampMs = timeOf(frame),
+                candidate = RawPlateDetection(
+                    left = (centreX - radius) / w,
+                    top = (centreY[frame] - radius) / h,
+                    right = (centreX + radius) / w,
+                    bottom = (centreY[frame] + radius) / h,
+                    score = 0.52,
+                    motionEnergy = 34.0
+                ),
+                poseScaleNormPerCm = poseScaleNormPerCm,
+                poseSizeReliable = poseSizeReliable,
+                thresholds = thresholds
+            )
+
+        /** The box of the plate stored on the rack, which never moves: a pick that cannot be followed through a rep. */
+        fun rackPlateAt(frame: Int, poseScaleNormPerCm: Double?, poseSizeReliable: Boolean, thresholds: ThresholdConfig): PlateAnchorBox =
+            OfflinePlateSelector.buildOfflineAnchorBox(
+                timestampMs = timeOf(frame),
+                candidate = RawPlateDetection(
+                    left = (rackX - rackRadius) / w,
+                    top = (rackY - rackRadius) / h,
+                    right = (rackX + rackRadius) / w,
+                    bottom = (rackY + rackRadius) / h,
+                    score = 0.52,
+                    motionEnergy = 34.0
+                ),
+                poseScaleNormPerCm = poseScaleNormPerCm,
+                poseSizeReliable = poseSizeReliable,
+                thresholds = thresholds
+            )
+
+        val runner = object : PlateTrackRunner {
+            override fun extractAnchorJpegBytes(videoFile: File, anchorTimestampRawMs: Long, clipOriginRawMs: Long): ByteArray = ByteArray(64) { 0x42 }
+            override fun findPeakMotionAnchorRawMs(videoFile: File, clipOriginRawMs: Long): Pair<Long, Long> =
+                timeOf(0) to timeOf(motionFrame)
+            override fun videoAspectWOverH(videoFile: File): Double = w.toDouble() / h.toDouble()
+            override fun trackPlate(
+                videoFile: File,
+                anchorBox: PlateAnchorBox,
+                repWindowsRawMs: List<AiRepTime>,
+                liftType: LiftType,
+                clipOriginRawMs: Long,
+                timeMapping: RecordingTimeMapping,
+                thresholds: ThresholdConfig,
+                poseScaleNormPerCm: Double?,
+                poseSizeReliable: Boolean,
+                preferWaveSegmentation: Boolean
+            ): PlateTrackedSetResult {
+                // The drawn frames go through the REAL BarbellPlateTracker (never mocked).
+                val (samples, plateH) = BarbellPlateTracker.trackBatch(rgbFrames, anchorBox, thresholds)
+                return BarbellPlateTracker.extractReps(
+                    samples = samples,
+                    repWindowsRawMs = repWindowsRawMs,
+                    liftType = liftType,
+                    plateHeightPx = plateH,
+                    isStandard45cm = anchorBox.isStandard45cm,
+                    timeMapping = timeMapping,
+                    thresholds = thresholds,
+                    anchorBox = anchorBox,
+                    poseScaleInTrackFramePxPerCm = poseScaleNormPerCm?.times(h.toDouble()),
+                    poseSizeReliable = poseSizeReliable,
+                    preferWaveSegmentation = preferWaveSegmentation
+                )
+            }
+        }
+
+        val finder = object : OfflinePlateDetector {
+            override fun isModelAvailable(): Boolean = true
+            override fun detectMovingPlate(
+                videoFile: File,
+                clipOriginRawMs: Long,
+                candidateTimestampsRawMs: List<Long>,
+                poseScaleNormPerCm: Double?,
+                poseSizeReliable: Boolean,
+                thresholds: ThresholdConfig,
+                lifterFrames: List<PoseFrame>
+            ): PlateAnchorBox? {
+                detectCalls += 1
+                candidatesSeen += candidateTimestampsRawMs.toList()
+                return finderAnswer(poseScaleNormPerCm, poseSizeReliable, thresholds)
+            }
+        }
+    }
+
+    private fun shoulderY(f: PoseFrame): Double =
+        (f.imageLandmarks[LandmarkIndex.LEFT_SHOULDER.index].y + f.imageLandmarks[LandmarkIndex.RIGHT_SHOULDER.index].y) / 2.0
+
+    private fun wristY(f: PoseFrame): Double =
+        (f.imageLandmarks[LandmarkIndex.LEFT_WRIST.index].y + f.imageLandmarks[LandmarkIndex.RIGHT_WRIST.index].y) / 2.0
+
+    private fun passFor(scene: PlateScene, gemini: GeminiClient? = null): OfflinePosePass = OfflinePosePass(
+        context = context,
+        database = database,
+        geminiClient = gemini,
+        settingsRepository = settingsRepo,
+        clock = FakeClock(1_796_100_000_000L),
+        plateTrackRunner = scene.runner,
+        offlinePlateDetector = scene.finder
+    )
+
+    /** The set as the phone stores it at the end of a recording with no network: body tracking, form rules, plate. */
+    private suspend fun recordOffline(
+        pass: OfflinePosePass,
+        frames: List<PoseFrame>,
+        liftType: LiftType,
+        variant: LiftVariant,
+        scalePxPerCm: Double,
+        fileName: String,
+        variantLockedByUser: Boolean = false,
+        liveCueLogs: List<CueLogEntry>? = null
+    ): ProcessedSetBundle {
+        val video = File(tempDir, fileName)
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
+        if (video.length() <= 40_000L) video.appendBytes(ByteArray(48_000))
+        return pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = liftType,
+                liftVariant = variant,
+                variantLockedByUser = variantLockedByUser,
+                loadKgOrLb = 225.0,
+                rawVideoFile = video,
+                preRecordedFrames = frames,
+                overrideScalePxPerCm = scalePxPerCm,
+                liveCueLogs = liveCueLogs,
+                appSettings = ModelAndAppSettings(
+                    uploadPolicy = UploadPolicy.NEVER,
+                    plateDetectionMode = PlateDetectionMode.OFFLINE_FIRST,
+                    retainUntrimmedRecordingHours = 24
+                )
+            )
+        )
+    }
+
+    private data class RepFlags(val repIndex: Int, val faults: List<String>, val notEvaluated: List<String>)
+
+    private data class FaultRow(
+        val repIndex: Int,
+        val faultId: String,
+        val measuredValue: Double,
+        val thresholdUsed: Double,
+        val cueSpoken: Boolean,
+        val cueText: String?
+    )
+
+    private data class SetFlags(val reps: List<RepFlags>, val faultRows: List<FaultRow>)
+
+    /** Everything the form rules left on a set: per rep the flags and the checks that were not run, and the fault rows. */
+    private suspend fun flagsOf(setId: Long): SetFlags {
+        val dao = database.dao()
+        val reps = dao.getRepsForSet(setId).sortedBy { it.repIndex }
+        val repIndexById = reps.associate { it.id to it.repIndex }
+        val strings = ListSerializer(String.serializer())
+        return SetFlags(
+            reps = reps.map {
+                RepFlags(
+                    repIndex = it.repIndex,
+                    faults = json.decodeFromString(strings, it.faultsSummaryJson).sorted(),
+                    notEvaluated = json.decodeFromString(strings, it.notEvaluatedJson).sorted()
+                )
+            },
+            faultRows = dao.getFaultsForSet(setId).map {
+                FaultRow(repIndexById.getValue(it.repId), it.faultId, it.measuredValue, it.thresholdUsed, it.cueSpoken, it.cueText)
+            }.sortedWith(compareBy({ it.repIndex }, { it.faultId }))
+        )
+    }
+
+    private suspend fun savedPick(setId: Long): PlateAnchorBox =
+        PlateAnchorContract.decode(database.dao().getSetById(setId)!!.aiPlateBoxJson)!!
+
+    // ---------------------------------------------------------------------------------------------------------
+    // PLT-11 / CUE-7: the form flags of a set are the same after it is measured again
+    // ---------------------------------------------------------------------------------------------------------
+
+    @Test
+    fun `PLT-11 CUE-7 a squat filmed from behind keeps its knee and hip-shift flags, and its side-view checks stay off, when it is measured again`() = runBlocking {
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3,
+            leadOutSec = 0.6,
+            injectedFaults = listOf(FaultInjection("SQ-8", 0.28, setOf(2)), FaultInjection("SQ-11", 6.0, setOf(3)))
+        )
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_from_behind.mp4")
+        val dao = database.dao()
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+
+        val before = flagsOf(bundle.setId)
+        assertEquals(3, before.reps.size)
+        assertTrue("rep 2 has the knee flag: $before", "SQ-8" in before.reps[1].faults)
+        assertTrue("rep 3 has the hip-shift flag: $before", "SQ-11" in before.reps[2].faults)
+        val sideViewChecks = listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7")
+        for (rep in before.reps) {
+            for (check in sideViewChecks) {
+                assertTrue("rep ${rep.repIndex}: $check is off from behind: ${rep.notEvaluated}", "$check:front_rear_view" in rep.notEvaluated)
+                assertFalse("rep ${rep.repIndex}: no $check flag from behind", check in rep.faults)
+            }
+        }
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("the plate was looked for afresh", 2, scene.detectCalls)
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertEquals("flags and switched-off checks are what they were", before, flagsOf(bundle.setId))
+    }
+
+    @Test
+    fun `PLT-11 CUE-7 a squat filmed at an angle gets no side-view flags when it is measured again`() = runBlocking {
+        // The rear-oblique set of SquatVariantAndRulesTest: wrists flickering in and out, one foot drawn lower.
+        val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, cameraViewAngle = CameraViewAngle.FRONT_REAR, repCount = 3, leadOutSec = 0.6)
+        val angledFrames = SyntheticLiftGenerator.generateRawFrames(spec).mapIndexed { idx, f ->
+            f.copy(
+                imageLandmarks = f.imageLandmarks.mapIndexed { lmIdx, lm ->
+                    when (lmIdx) {
+                        LandmarkIndex.LEFT_WRIST.index -> lm.copy(x = 0.34, visibility = if (idx % 17 in 5..8) 0.85 else 0.10)
+                        LandmarkIndex.RIGHT_WRIST.index -> lm.copy(x = 0.66, visibility = if (idx % 19 in 10..14) 0.88 else 0.10)
+                        LandmarkIndex.RIGHT_ANKLE.index -> lm.copy(y = (lm.y + 0.06).coerceAtMost(0.95))
+                        else -> lm
+                    }
+                }
+            )
+        }
+        assertEquals(CameraViewAngle.OBLIQUE, FramingEvaluator.classifyViewAngle(angledFrames.first { it.numPosesDetected >= 1 }))
+        val scene = PlateScene(angledFrames, ::shoulderY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(pass, angledFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_at_an_angle.mp4")
+        assertEquals("PLATE_TRACKED", database.dao().getSetById(bundle.setId)!!.analysisSource)
+
+        val before = flagsOf(bundle.setId)
+        assertEquals(3, before.reps.size)
+        for (rep in before.reps) {
+            assertTrue("rep ${rep.repIndex}: depth is not judged at an angle: ${rep.notEvaluated}", "SQ-1:oblique_view" in rep.notEvaluated)
+        }
+        val sideViewFlags = setOf("SQ-1", "SQ-2", "SQ-3", "SQ-4", "SQ-7")
+        assertTrue("no side-view flag at set end: $before", before.reps.none { rep -> rep.faults.any { it in sideViewFlags } })
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        val after = flagsOf(bundle.setId)
+        assertTrue("no side-view flag after the re-measure: $after", after.reps.none { rep -> rep.faults.any { it in sideViewFlags } })
+        assertEquals("flags and switched-off checks are what they were", before, after)
+    }
+
+    @Test
+    fun `PLT-11 CUE-7 a deadlift judged against the lifter's own baseline is judged against it again when it is measured again`() = runBlocking {
+        val dao = database.dao()
+        // A stored baseline with a much more upright start than this set's: only against the baseline is the back
+        // angle of this set flagged (DL-4). Without a baseline the fixed limit (15 degrees) applies and nothing is.
+        val lifterId = dao.upsertLifterProfile(LifterProfileEntity(heightCm = 175.0, createdAt = 1_796_000_000_000L))
+        dao.insertBaseline(
+            BaselineEntity(
+                lifterId = lifterId,
+                lift = LiftType.DEADLIFT.name,
+                variant = LiftVariant.CONVENTIONAL.name,
+                startAnglesJson = BaselineCalculator.encodeStartAnglesJson(
+                    BaselineStartAngles(backAngleDeg = 80.0, shinAngleDeg = 75.0, shoulderToBarOffsetCm = 3.0)
+                ),
+                romCm = 50.0,
+                referenceRepId = null,
+                normalizedLandmarkSequenceJson = "{}",
+                createdAt = 1_796_000_000_000L
+            )
+        )
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.6)
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::wristY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL, spec.scalePxPerCm, "deadlift_with_baseline.mp4")
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+
+        val before = flagsOf(bundle.setId)
+        assertEquals(3, before.reps.size)
+        val baselineFlag = before.faultRows.filter { it.faultId == "DL-4" }
+        assertTrue("the baseline's back-angle check flagged the set: $before", baselineFlag.isNotEmpty())
+        assertTrue("the limit used is the baseline's (80 - 8 degrees), not the fixed 15", baselineFlag.all { abs(it.thresholdUsed - 72.0) < 1e-6 })
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("flags are what they were, with the baseline's limit", before, flagsOf(bundle.setId))
+    }
+
+    @Test
+    fun `PLT-11 a box squat is judged for depth against the same box when it is measured again`() = runBlocking {
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.BOX_BARBELL,
+            repCount = 4,
+            leadOutSec = 0.6,
+            injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(3)))
+        )
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "box_squat.mp4")
+        val dao = database.dao()
+        val set = dao.getSetById(bundle.setId)!!
+        assertEquals("PLATE_TRACKED", set.analysisSource)
+        assertEquals("the phone saw the box", LiftVariant.BOX_BARBELL.name, set.variant)
+
+        val before = flagsOf(bundle.setId)
+        assertEquals(4, before.reps.size)
+        assertEquals("only the rep that stopped above the box is flagged for depth", listOf(3), before.reps.filter { "SQ-1" in it.faults }.map { it.repIndex })
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("flags are what they were", before, flagsOf(bundle.setId))
+    }
+
+    @Test
+    fun `PLT-11 measuring again judges form over the frames of the stored clip only, as an AI re-analysis does`() = runBlocking {
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 3,
+            leadOutSec = 0.6,
+            injectedFaults = listOf(FaultInjection("SQ-8", 0.28, setOf(2)), FaultInjection("SQ-11", 6.0, setOf(3)))
+        )
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_short_clip.mp4")
+        val dao = database.dao()
+        val set = dao.getSetById(bundle.setId)!!
+        assertEquals("PLATE_TRACKED", set.analysisSource)
+        val before = flagsOf(bundle.setId)
+        assertTrue("rep 3 has the hip-shift flag: $before", "SQ-11" in before.reps[2].faults)
+
+        // The stored clip is cut short: it ends 0.3 s after rep 2, while the landmark recording runs on through
+        // rep 3. An AI re-analysis judges body tracking over the clip's own stretch of time; so does a re-measure.
+        val clip = File(set.videoUri!!)
+        assertTrue("the stored video is the trimmed clip", clip.exists() && clip.nameWithoutExtension.endsWith("_trimmed"))
+        if (clip.length() <= 1024L) clip.appendBytes(ByteArray(2048))
+        val endOfRep2 = bundle.localizedSet.stateMachineSnapshot.completedReps[1].phaseTimestamps.repEndMs
+        val clipDurationMs = endOfRep2 + 300L - set.trimmedStartMs
+        ShadowMediaMetadataRetriever.addMetadata(clip.absolutePath, MediaMetadataRetriever.METADATA_KEY_DURATION, clipDurationMs.toString())
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        val after = flagsOf(bundle.setId)
+        assertEquals("the plate (the drawn video is not cut) still gives three reps", 3, after.reps.size)
+        assertEquals("the reps inside the clip keep their flags", before.reps.take(2), after.reps.take(2))
+        assertEquals("the rep after the clip's end has no body tracking to judge", RepFlags(3, emptyList(), emptyList()), after.reps[2])
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // CUE-10: the "cue was spoken" marks of a set are kept whenever its reps are written again
+    // ---------------------------------------------------------------------------------------------------------
+
+    private val hipsShotUp = FaultInjection("DL-7", 1.9, setOf(2))
+
+    /** What the live session logs for a set in which one cue was played aloud and one was only decided on. */
+    private fun liveCueLog(spokenAtMs: Long): List<CueLogEntry> = listOf(
+        CueLogEntry(
+            timestampMs = spokenAtMs,
+            faultIdOrEvent = "DL-7",
+            text = "Chest up as you push.",
+            triggerValues = "measured=1.9, threshold=1.5",
+            delivered = true,
+            spoken = true
+        ),
+        CueLogEntry(
+            timestampMs = spokenAtMs + 4_000L,
+            faultIdOrEvent = "DL-13",
+            text = "Last reps are slowing.",
+            triggerValues = "measured=0.3, threshold=0.2",
+            delivered = true,
+            spoken = false
+        )
+    )
+
+    private fun assertCueMarkKept(flags: SetFlags, what: String) {
+        val spokenRows = flags.faultRows.filter { it.faultId == "DL-7" }
+        assertTrue("$what: the flag the cue was about is there: $flags", spokenRows.isNotEmpty())
+        assertTrue("$what: its rows say the cue was spoken: $spokenRows", spokenRows.all { it.cueSpoken && it.cueText == "Chest up as you push." })
+        assertTrue("$what: no other row is marked: $flags", flags.faultRows.filter { it.faultId != "DL-7" }.none { it.cueSpoken || it.cueText != null })
+    }
+
+    @Test
+    fun `CUE-10 a spoken cue stays marked on its fault rows when the set is measured again from the plate`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.6, injectedFaults = listOf(hipsShotUp))
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::wristY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL, spec.scalePxPerCm, "deadlift_spoken_cue.mp4",
+            liveCueLogs = liveCueLog(spokenAtMs = scene.timeOf(scene.firstTurnFrame) + 2_000L)
+        )
+        val dao = database.dao()
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertEquals(2, dao.getCueLogsForSet(bundle.setId).size)
+        val before = flagsOf(bundle.setId)
+        assertCueMarkKept(before, "at set end")
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        val after = flagsOf(bundle.setId)
+        assertCueMarkKept(after, "after the re-measure")
+        assertEquals(before, after)
+        assertEquals("the cue log itself is untouched", 2, dao.getCueLogsForSet(bundle.setId).size)
+    }
+
+    @Test
+    fun `CUE-10 a spoken cue stays marked when an AI review of a plate-measured set measures it from the plate again`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.6, injectedFaults = listOf(hipsShotUp))
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::wristY)
+        val fakeGemini = FakeGeminiClient()
+        val pass = passFor(scene, fakeGemini)
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL, spec.scalePxPerCm, "deadlift_spoken_cue_review.mp4",
+            liveCueLogs = liveCueLog(spokenAtMs = scene.timeOf(scene.firstTurnFrame) + 2_000L)
+        )
+        val dao = database.dao()
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertFalse("the set was stored without an AI review", bundle.usedGemini)
+        val before = flagsOf(bundle.setId)
+        assertCueMarkKept(before, "at set end")
+
+        val report = pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP)
+        assertNotNull(report)
+        assertEquals("deep", report!!.mode)
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertCueMarkKept(flagsOf(bundle.setId), "after the AI review")
+    }
+
+    @Test
+    fun `CUE-10 a spoken cue stays marked when an AI review drops a rep and when the landmarks are repaired`() = runBlocking {
+        // A set measured from body tracking (no plate found): both paths write its reps and fault rows again.
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 5, leadOutSec = 0.6, injectedFaults = listOf(hipsShotUp))
+        val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val scene = PlateScene(frames, ::wristY).apply { finderAnswer = { _, _, _ -> null } }
+        val fakeGemini = FakeGeminiClient()
+        val pass = passFor(scene, fakeGemini)
+        val bundle = recordOffline(
+            pass, frames, LiftType.DEADLIFT, LiftVariant.CONVENTIONAL, spec.scalePxPerCm, "deadlift_body_tracked_spoken_cue.mp4",
+            liveCueLogs = liveCueLog(spokenAtMs = scene.timeOf(scene.firstTurnFrame) + 2_000L)
+        )
+        val dao = database.dao()
+        assertNotEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertEquals(5, dao.getRepsForSet(bundle.setId).count { it.counted })
+        assertCueMarkKept(flagsOf(bundle.setId), "at set end")
+
+        // 1. Landmark repair writes the reps again.
+        assertTrue(pass.repairSetSegmentationFromLandmarks(bundle.setId, allowAiReanalysis = false))
+        assertEquals(5, dao.getRepsForSet(bundle.setId).count { it.counted })
+        assertCueMarkKept(flagsOf(bundle.setId), "after the landmark repair")
+
+        // 2. An AI review says rep 1 was not a rep: the reps are written again, one fewer.
+        fakeGemini.simulatedObservedRepCount = 4
+        fakeGemini.simulatedFalseRepIndices = listOf(1)
+        fakeGemini.simulatedRepCountNote = "Rep 1 was walking into the bar before lifting."
+        assertNotNull(pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP))
+        assertEquals(4, dao.getRepsForSet(bundle.setId).count { it.counted })
+        val afterReview = flagsOf(bundle.setId)
+        assertCueMarkKept(afterReview, "after the AI review dropped a rep")
+        assertEquals("the flagged rep moved up one place", listOf(1), afterReview.faultRows.filter { it.faultId == "DL-7" }.map { it.repIndex })
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // PLT-16: which saved plate pick is looked for afresh, where the search starts, and what a failure leaves
+    // ---------------------------------------------------------------------------------------------------------
+
+    /** A plate-measured 3-rep squat whose saved pick the phone found by itself, with AI rep times stored on the set. */
+    private suspend fun plateMeasuredSquat(scene: PlateScene, pass: OfflinePosePass, fileName: String): ProcessedSetBundle {
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, fileName)
+        val dao = database.dao()
+        val set = dao.getSetById(bundle.setId)!!
+        assertEquals("PLATE_TRACKED", set.analysisSource)
+        assertTrue(OfflinePlateSelector.isOnDeviceAnchor(PlateAnchorContract.decode(set.aiPlateBoxJson)!!))
+        assertEquals(1, scene.detectCalls)
+        // What an AI review leaves on a set: the times of the reps it saw (here: the reps body tracking found).
+        val aiRepTimes = bundle.localizedSet.stateMachineSnapshot.completedReps.map {
+            AiRepTime(it.phaseTimestamps.repStartMs, it.phaseTimestamps.repEndMs)
+        }
+        assertEquals(3, aiRepTimes.size)
+        dao.updateSet(set.copy(aiRepTimesJson = json.encodeToString(ListSerializer(AiRepTime.serializer()), aiRepTimes)))
+        return bundle
+    }
+
+    private fun squatScene(): PlateScene =
+        PlateScene(SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, leadOutSec = 0.6)), ::shoulderY)
+
+    @Test
+    fun `PLT-16 a saved pick the phone found by itself is looked for afresh, starting at the moment of most movement`() = runBlocking {
+        val scene = squatScene()
+        val pass = passFor(scene)
+        val bundle = plateMeasuredSquat(scene, pass, "squat_look_afresh.mp4")
+        val dao = database.dao()
+        val set = dao.getSetById(bundle.setId)!!
+        val firstPick = savedPick(bundle.setId)
+        assertEquals(scene.timeOf(scene.firstTurnFrame), firstPick.timestampMs)
+        val repsBefore = dao.getRepsForSet(bundle.setId)
+
+        // The AI's first rep and the moment of most movement are different moments of the set: the motion scan
+        // reports the second rep, and this time the finder answers with the plate at the bottom of that rep.
+        val aiFirstRep = json.decodeFromString(ListSerializer(AiRepTime.serializer()), set.aiRepTimesJson!!).first()
+        val aiMoment = PlateAnchorContract.chooseAnchorTimestampRawMs(LiftType.BACK_SQUAT, aiFirstRep)
+        val secondRepBottom = (scene.firstTurnFrame + 1 until scene.centreY.size).first { i ->
+            scene.centreY[i] >= scene.centreY[scene.firstTurnFrame] - 0.5 && scene.centreY[i - 1] < scene.centreY[i] &&
+                scene.timeOf(i) > aiFirstRep.endMs
+        }
+        scene.motionFrame = secondRepBottom - 12
+        val motionMoment = scene.timeOf(scene.motionFrame)
+        assertTrue("the two moments are well apart", abs(motionMoment - aiMoment) > 800L)
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.plateAt(secondRepBottom, scale, reliable, thresholds) }
+
+        assertTrue(
+            "the button is offered on a healthy plate-measured set whose plate the phone found",
+            com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure(
+                analysisSource = set.analysisSource, hasVideo = true, aiCountDiffers = false,
+                plateAnchorJson = set.aiPlateBoxJson, plateTrackingEnabled = true
+            )
+        )
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+
+        assertEquals("the finder was asked again", 2, scene.detectCalls)
+        assertEquals("at set end, with no AI review, the search started at the moment of most movement", listOf(scene.timeOf(scene.firstHalfWayFrame)), scene.candidatesSeen[0])
+        assertEquals("the re-measure looks at the moment of most movement first and at the AI's first rep after it", listOf(motionMoment, aiMoment), scene.candidatesSeen[1])
+        val newPick = savedPick(bundle.setId)
+        assertEquals("the new pick is saved", scene.timeOf(secondRepBottom), newPick.timestampMs)
+        assertTrue(OfflinePlateSelector.isOnDeviceAnchor(newPick))
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        // The same plate found at another moment measures the same set.
+        val repsAfter = dao.getRepsForSet(bundle.setId)
+        assertEquals(repsBefore.size, repsAfter.size)
+        repsBefore.zip(repsAfter).forEach { (b, a) ->
+            assertEquals(b.romCm, a.romCm, 2.0)
+            assertEquals(b.meanVelocityMpS, a.meanVelocityMpS, 0.04)
+        }
+    }
+
+    @Test
+    fun `PLT-16 a saved pick from the cloud locator or one made by hand is kept and the finder is not asked`() = runBlocking {
+        val scene = squatScene()
+        val pass = passFor(scene)
+        val bundle = plateMeasuredSquat(scene, pass, "squat_keep_pick.mp4")
+        val dao = database.dao()
+        val phonePick = savedPick(bundle.setId)
+        // The finder would answer with the plate stored on the rack: if it were asked, the set could not be measured.
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.rackPlateAt(scene.firstTurnFrame, scale, reliable, thresholds) }
+
+        // 1. The same box as the cloud locator stores it.
+        val cloudJson = PlateAnchorContract.encode(
+            phonePick.copy(isStandard45cm = true, label = "45 lb bumper plate", estimatedDiameterCm = 45.0, diameterConfidence = "HIGH")
+        )
+        dao.updateSet(dao.getSetById(bundle.setId)!!.copy(aiPlateBoxJson = cloudJson))
+        assertFalse(
+            "nothing to re-measure on a plate the cloud locator picked",
+            com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure("PLATE_TRACKED", true, false, cloudJson, true)
+        )
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("the finder was not asked", 1, scene.detectCalls)
+        assertEquals("the cloud pick is kept as it was", cloudJson, dao.getSetById(bundle.setId)!!.aiPlateBoxJson)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).size)
+
+        // 2. The same box as a pick made by hand stores it.
+        val manualJson = PlateAnchorContract.encode(
+            OfflinePlateSelector.buildManualAnchorBox(
+                timestampMs = phonePick.timestampMs,
+                centerXNorm = scene.centreX / scene.w,
+                centerYNorm = scene.centreY[scene.firstTurnFrame] / scene.h,
+                radiusYNorm = scene.radius / scene.h,
+                aspectRatioWOverH = scene.w.toDouble() / scene.h.toDouble(),
+                diameterCm = 45.0
+            )
+        )
+        dao.updateSet(dao.getSetById(bundle.setId)!!.copy(aiPlateBoxJson = manualJson))
+        assertFalse(
+            "nothing to re-measure on a plate picked by hand",
+            com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure("PLATE_TRACKED", true, false, manualJson, true)
+        )
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("the finder was not asked", 1, scene.detectCalls)
+        assertEquals("the hand-made pick is kept as it was", manualJson, dao.getSetById(bundle.setId)!!.aiPlateBoxJson)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).size)
+    }
+
+    @Test
+    fun `PLT-16 when the fresh search finds nothing the saved pick is used and the cloud locator is not asked`() = runBlocking {
+        val scene = squatScene()
+        val fakeGemini = FakeGeminiClient()
+        val pass = passFor(scene, fakeGemini)
+        val bundle = plateMeasuredSquat(scene, pass, "squat_search_finds_nothing.mp4")
+        val dao = database.dao()
+        val savedJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson
+        val repsBefore = dao.getRepsForSet(bundle.setId)
+        assertEquals("nothing was sent to the cloud at set end", 0, fakeGemini.plateLocatorCallCount)
+        // The cloud locator is allowed by the settings and would answer; it must not be asked for a set that
+        // already has a pick.
+        val settings = settingsRepo.getAppSettings()
+        assertNotEquals(UploadPolicy.NEVER, settings.uploadPolicy)
+        assertEquals(PlateDetectionMode.OFFLINE_FIRST, settings.plateDetectionMode)
+        fakeGemini.simulatedPlateAnchor = scene.plateAt(scene.firstTurnFrame, null, false, ThresholdConfig.DEFAULTS).copy(label = "45 lb bumper plate")
+        scene.finderAnswer = { _, _, _ -> null }
+
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+
+        assertEquals("the finder was asked", 2, scene.detectCalls)
+        assertEquals("the cloud locator was not", 0, fakeGemini.plateLocatorCallCount)
+        assertEquals("the saved pick is kept as it was", savedJson, dao.getSetById(bundle.setId)!!.aiPlateBoxJson)
+        val repsAfter = dao.getRepsForSet(bundle.setId)
+        assertEquals(repsBefore.size, repsAfter.size)
+        repsBefore.zip(repsAfter).forEach { (b, a) ->
+            assertEquals(b.romCm, a.romCm, 1e-9)
+            assertEquals(b.meanVelocityMpS, a.meanVelocityMpS, 1e-9)
+        }
+    }
+
+    @Test
+    fun `PLT-16 a new pick that cannot be followed leaves the set's numbers and its saved pick as they were`() = runBlocking {
+        val scene = squatScene()
+        val pass = passFor(scene)
+        val bundle = plateMeasuredSquat(scene, pass, "squat_new_pick_fails.mp4")
+        val dao = database.dao()
+        val savedJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson
+        val repsBefore = dao.getRepsForSet(bundle.setId)
+        val flagsBefore = flagsOf(bundle.setId)
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.rackPlateAt(scene.firstTurnFrame, scale, reliable, thresholds) }
+
+        val message = pass.trackPlateForExistingSet(bundle.setId)
+
+        assertNotNull("the lifter is told the plate could not be followed", message)
+        assertTrue(message!!, message.contains("Pick Plate Manually"))
+        assertEquals(2, scene.detectCalls)
+        val set = dao.getSetById(bundle.setId)!!
+        assertEquals("the saved pick is the one the numbers were measured from", savedJson, set.aiPlateBoxJson)
+        assertEquals("PLATE_TRACKED", set.analysisSource)
+        assertEquals(repsBefore, dao.getRepsForSet(bundle.setId))
+        assertEquals(flagsBefore, flagsOf(bundle.setId))
+    }
+
+    @Test
+    fun `PLT-16 a set that had no pick keeps the pick of a failed attempt`() = runBlocking {
+        // Kept from before M_PLT6: a pick the cloud locator was paid for is not asked for twice.
+        val scene = squatScene().apply { finderAnswer = { _, _, _ -> null } }
+        val pass = passFor(scene)
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "squat_no_pick_yet.mp4")
+        val dao = database.dao()
+        val stored = dao.getSetById(bundle.setId)!!
+        assertNotEquals("PLATE_TRACKED", stored.analysisSource)
+        assertEquals(null, stored.aiPlateBoxJson)
+        val repsBefore = dao.getRepsForSet(bundle.setId)
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.rackPlateAt(scene.firstTurnFrame, scale, reliable, thresholds) }
+
+        assertNotNull(pass.trackPlateForExistingSet(bundle.setId))
+
+        val after = dao.getSetById(bundle.setId)!!
+        assertEquals(stored.analysisSource, after.analysisSource)
+        assertEquals("the attempt's pick is stored", scene.timeOf(scene.firstTurnFrame), PlateAnchorContract.decode(after.aiPlateBoxJson)!!.timestampMs)
+        assertEquals(repsBefore, dao.getRepsForSet(bundle.setId))
+    }
+}

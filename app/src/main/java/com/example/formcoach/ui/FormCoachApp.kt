@@ -4458,9 +4458,9 @@ fun PostSetReviewScreen(
                                     }
 
                                     // PLT-11 / PLT-17: Allow re-measuring any set from the barbell plate (offline-first, no API key required).
-                                    // PLT-16: a plate-measured set has nothing to re-measure, unless the AI review counted
-                                    // differently (the saved plate pick is checked again and replaced if it was the lifter)
-                                    // or the set was measured with the lifter's standing height instead of the plate.
+                                    // PLT-16: a plate-measured set is offered a re-measure when the phone had found its plate
+                                    // by itself (measuring again looks for the plate afresh) or when the AI review counted
+                                    // differently. A plate picked by hand or by the cloud locator has nothing to re-measure.
                                     val canRemeasureFromPlate = reviewState.setEntity?.let { se ->
                                         SetAnalysisNotices.offersPlateRemeasure(
                                             analysisSource = se.analysisSource,

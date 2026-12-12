@@ -418,7 +418,8 @@ class AiRepCountFixupRobolectricTest {
         }
         composeRule.onNodeWithTag("tile_review_reps").assertTextContains("3", substring = true)
         assertTrue(composeRule.onAllNodesWithTag("review_ai_rep_count_note", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
-        // A plate-measured set the AI agrees with has nothing to re-measure.
+        // A plate-measured set the AI agrees with has nothing to re-measure when the phone did not find its plate by
+        // itself (this set has no saved pick; PLT-16).
         composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         assertTrue(composeRule.onAllNodesWithTag("btn_remeasure_from_plate").fetchSemanticsNodes().isEmpty())
 

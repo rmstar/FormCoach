@@ -766,26 +766,37 @@ class BenchBugsUiAndHistoryRobolectricTest {
     }
 
     @Test
-    fun `PLT-16 a plate-measured set that was measured with the lifter's height offers the re-measure, a healthy one does not`() {
-        // The saved plate picks as the phone stores them: the first is from a set measured with the lifter's height
-        // (its plate looked bigger than 55 cm next to the lifter), the second has the plate's 45 cm ruler.
+    fun `PLT-16 a plate-measured set offers the re-measure when the phone found its plate by itself, whatever ruler it was measured with`() {
+        // The saved plate picks as the phone stores them. The first two the phone found by itself: one from a set
+        // measured with the lifter's height (its plate looked bigger than 55 cm next to the lifter), one with the
+        // plate's 45 cm ruler. The third was made by hand, the fourth came from the cloud locator.
         val standingHeightPick = """{"timestamp_ms":7140,"left":0.2725,"top":0.4221,"right":0.4249,"bottom":0.5536,"is_standard_45cm":false,"label":"on-device plate (standing height)","estimated_diameter_cm":null,"diameter_confidence":"LOW"}"""
         val plateRulerPick = """{"timestamp_ms":8328,"left":0.344,"top":0.489,"right":0.513,"bottom":0.617,"is_standard_45cm":true,"label":"on-device 45cm plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
+        val handMadePick = """{"timestamp_ms":1000,"left":0.3322,"top":0.0675,"right":0.6904,"bottom":0.2690,"is_standard_45cm":true,"label":"manual 45cm plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
+        val cloudPick = """{"timestamp_ms":6676,"left":0.474,"top":0.354,"right":0.795,"bottom":0.535,"is_standard_45cm":true,"label":"55 lb bumper plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
         fun offered(source: String, pick: String?, aiDiffers: Boolean = false, video: Boolean = true, enabled: Boolean = true) =
             SetAnalysisNotices.offersPlateRemeasure(source, video, aiDiffers, pick, enabled)
-        assertTrue(SetAnalysisNotices.plateMeasuredWithStandingHeight("PLATE_TRACKED", standingHeightPick))
-        assertFalse(SetAnalysisNotices.plateMeasuredWithStandingHeight("PLATE_TRACKED", plateRulerPick))
-        assertFalse(SetAnalysisNotices.plateMeasuredWithStandingHeight("PLATE_TRACKED", null))
-        assertFalse("a set measured from the body has no plate ruler to be wrong", SetAnalysisNotices.plateMeasuredWithStandingHeight("MEASURED", standingHeightPick))
+        assertTrue(SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("PLATE_TRACKED", standingHeightPick))
+        assertTrue(SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("PLATE_TRACKED", plateRulerPick))
+        assertFalse(SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("PLATE_TRACKED", handMadePick))
+        assertFalse(SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("PLATE_TRACKED", cloudPick))
+        assertFalse(SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("PLATE_TRACKED", null))
+        assertFalse("a pick that cannot be read is not the phone's own", SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("PLATE_TRACKED", "{not json"))
+        assertFalse("a set measured from the body was not measured from a pick", SetAnalysisNotices.plateMeasuredFromPhonesOwnPick("MEASURED", plateRulerPick))
         assertTrue(offered("PLATE_TRACKED", standingHeightPick))
-        assertFalse(offered("PLATE_TRACKED", plateRulerPick))
-        assertTrue("the AI counting differently still offers it", offered("PLATE_TRACKED", plateRulerPick, aiDiffers = true))
+        assertTrue("a healthy pick of the phone's own is looked for afresh too", offered("PLATE_TRACKED", plateRulerPick))
+        assertFalse("a plate picked by hand has nothing to re-measure", offered("PLATE_TRACKED", handMadePick))
+        assertFalse("a plate the cloud locator picked has nothing to re-measure", offered("PLATE_TRACKED", cloudPick))
+        assertFalse("a plate-measured set without a saved pick has nothing to re-measure", offered("PLATE_TRACKED", null))
+        assertTrue("the AI counting differently still offers it", offered("PLATE_TRACKED", cloudPick, aiDiffers = true))
+        assertTrue(offered("PLATE_TRACKED", handMadePick, aiDiffers = true))
         assertTrue("a set not measured from the plate always gets it", offered("MEASURED", null))
         assertTrue(offered("AI_ESTIMATE", null))
-        assertFalse("no video, nothing to measure", offered("PLATE_TRACKED", standingHeightPick, video = false))
-        assertFalse("plate tracking switched off", offered("MEASURED", null, enabled = false))
+        assertFalse("no video, nothing to measure", offered("PLATE_TRACKED", plateRulerPick, video = false))
+        assertFalse("plate tracking switched off", offered("PLATE_TRACKED", plateRulerPick, enabled = false))
+        assertFalse(offered("MEASURED", null, enabled = false))
 
-        // On the screen: the Nov 29 incline bench set as stored, measured with the lifter's height.
+        // On the screen: a healthy plate-measured set whose plate the phone found by itself.
         val clicked = mutableListOf<Long>()
         val set = benchSet(id = 91L, status = "analyzed", countOnlyReps = 0).copy(
             lift = LiftType.BENCH_PRESS.name,
@@ -793,33 +804,13 @@ class BenchBugsUiAndHistoryRobolectricTest {
             analysisSource = "PLATE_TRACKED",
             analysisReason = "NONE",
             videoUri = "/tmp/set_91_trimmed.mp4",
-            aiPlateBoxJson = standingHeightPick
-        )
-        val reps = listOf(
-            com.example.formcoach.data.db.RepEntity(
-                id = 1L,
-                setId = 91L,
-                repIndex = 1,
-                counted = true,
-                phaseTimestampsJson = """{"repStartMs":2000,"concentricStartMs":3200,"midPointMs":3200,"lockoutMs":4100,"eccentricStartMs":2000,"repEndMs":4100}""",
-                durationsJson = """{"eccentricSec":1.2,"concentricSec":0.9,"bottomDwellSec":0.1,"pauseAfterSec":0.5}""",
-                romCm = 61.0,
-                barPathJson = """[{"timeClipSec":2.0,"xCm":0.0,"yCm":0.0},{"timeClipSec":3.2,"xCm":1.5,"yCm":-61.0},{"timeClipSec":4.1,"xCm":0.0,"yCm":0.0}]""",
-                maxBarDeviationCm = 1.5,
-                peakVelocityMpS = 0.80,
-                meanVelocityMpS = 0.64,
-                anglesAtKeyInstantsJson = "{}",
-                hipShoulderRiseRatio = null,
-                faultsSummaryJson = "[]",
-                notEvaluatedJson = "[]",
-                isReference = true
-            )
+            aiPlateBoxJson = plateRulerPick
         )
         composeRule.setContent {
             PostSetReviewScreen(
                 reviewState = SetReviewDetailState(
                     setEntity = set,
-                    reps = reps,
+                    reps = listOf(plateMeasuredRep(setId = 91L)),
                     report = reportEntity(setId = 91L, mode = "deep", cameraFeedback = null)
                 ),
                 appSettings = ModelAndAppSettings(),
@@ -837,20 +828,44 @@ class BenchBugsUiAndHistoryRobolectricTest {
         assertEquals(listOf(91L), clicked)
     }
 
+    /** One counted rep of a plate-measured bench set; with it the review screen shows its set tools. */
+    private fun plateMeasuredRep(setId: Long) = com.example.formcoach.data.db.RepEntity(
+        id = 1L,
+        setId = setId,
+        repIndex = 1,
+        counted = true,
+        phaseTimestampsJson = """{"repStartMs":2000,"concentricStartMs":3200,"midPointMs":3200,"lockoutMs":4100,"eccentricStartMs":2000,"repEndMs":4100}""",
+        durationsJson = """{"eccentricSec":1.2,"concentricSec":0.9,"bottomDwellSec":0.1,"pauseAfterSec":0.5}""",
+        romCm = 38.0,
+        barPathJson = """[{"timeClipSec":2.0,"xCm":0.0,"yCm":0.0},{"timeClipSec":3.2,"xCm":1.5,"yCm":-38.0},{"timeClipSec":4.1,"xCm":0.0,"yCm":0.0}]""",
+        maxBarDeviationCm = 1.5,
+        peakVelocityMpS = 0.55,
+        meanVelocityMpS = 0.42,
+        anglesAtKeyInstantsJson = "{}",
+        hipShoulderRiseRatio = null,
+        faultsSummaryJson = "[]",
+        notEvaluatedJson = "[]",
+        isReference = true
+    )
+
     @Test
-    fun `PLT-16 a plate-measured set with the plate's ruler and an agreeing AI count has no re-measure button`() {
-        val plateRulerPick = """{"timestamp_ms":8328,"left":0.344,"top":0.489,"right":0.513,"bottom":0.617,"is_standard_45cm":true,"label":"on-device 45cm plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
+    fun `PLT-16 a plate-measured set whose plate was picked by hand has no re-measure button but can be picked again`() {
+        val handMadePick = """{"timestamp_ms":1000,"left":0.3322,"top":0.0675,"right":0.6904,"bottom":0.2690,"is_standard_45cm":true,"label":"manual 45cm plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
         val set = benchSet(id = 71L, status = "analyzed", countOnlyReps = 0).copy(
             lift = LiftType.BENCH_PRESS.name,
             variant = LiftVariant.INCLINE_BENCH.name,
             analysisSource = "PLATE_TRACKED",
             analysisReason = "NONE",
             videoUri = "/tmp/set_71_trimmed.mp4",
-            aiPlateBoxJson = plateRulerPick
+            aiPlateBoxJson = handMadePick
         )
         composeRule.setContent {
             PostSetReviewScreen(
-                reviewState = SetReviewDetailState(setEntity = set, report = reportEntity(setId = 71L, mode = "deep", cameraFeedback = null)),
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    reps = listOf(plateMeasuredRep(setId = 71L)),
+                    report = reportEntity(setId = 71L, mode = "deep", cameraFeedback = null)
+                ),
                 appSettings = ModelAndAppSettings(),
                 thresholds = ThresholdConfig.DEFAULTS,
                 hasApiKey = true,
@@ -862,6 +877,8 @@ class BenchBugsUiAndHistoryRobolectricTest {
             )
         }
         composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
+        // The set's tools are on screen (the hand picker is one of them), so a missing button means "not offered".
+        composeRule.onNodeWithTag("btn_pick_plate_manually_tools").performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("btn_remeasure_from_plate", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
 
