@@ -10,6 +10,8 @@ import android.util.Log
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.pose.OfflinePlateSelector
+import com.example.formcoach.core.pose.PlateCandidateFrameQueue
+import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.RawPlateDetection
 import com.example.formcoach.core.pose.ScoredPlateCandidate
 import java.io.File
@@ -32,7 +34,12 @@ interface OfflinePlateDetector {
         candidateTimestampsRawMs: List<Long>,
         poseScaleNormPerCm: Double? = null,
         poseSizeReliable: Boolean = false,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        /**
+         * PLT-14: the set's pose frames in raw recording time. A detected box that holds the tracked lifter's
+         * shoulders, hips, knees and ankles is the lifter and is never returned. Empty when no pose stream exists.
+         */
+        lifterFrames: List<PoseFrame> = emptyList()
     ): PlateAnchorBox?
 }
 
@@ -54,7 +61,8 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
         candidateTimestampsRawMs: List<Long>,
         poseScaleNormPerCm: Double?,
         poseSizeReliable: Boolean,
-        thresholds: ThresholdConfig
+        thresholds: ThresholdConfig,
+        lifterFrames: List<PoseFrame>
     ): PlateAnchorBox? {
         if (!videoFile.exists() || videoFile.length() < 1024L || candidateTimestampsRawMs.isEmpty()) {
             return null
@@ -96,8 +104,16 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
             var bestOverall: ScoredPlateCandidate? = null
             var bestTimestampRawMs = candidateTimestampsRawMs.first()
             val startAllNs = System.nanoTime()
+            val videoAspectWOverH = dispW.toDouble() / dispH.coerceAtLeast(1).toDouble()
+            // PLT-14: starting frames first; a frame the lifter/size checks left empty is retried a little later.
+            val frameQueue = PlateCandidateFrameQueue(
+                candidateTimestampsMs = candidateTimestampsRawMs,
+                lastUsableTimestampMs = clipOriginRawMs + (durMs - 33L).coerceAtLeast(0L),
+                thresholds = thresholds
+            )
 
-            for (candRawMs in candidateTimestampsRawMs.take(MAX_CANDIDATE_FRAMES)) {
+            while (true) {
+                val candRawMs = frameQueue.next() ?: break
                 val clipMs = (candRawMs - clipOriginRawMs).coerceIn(0L, (durMs - 33L).coerceAtLeast(0L))
                 val currBmp = fetchScaledUpright(clipMs) ?: continue
                 val prevBmp = fetchScaledUpright((clipMs - MOTION_DELTA_MS).coerceAtLeast(0L))
@@ -151,12 +167,24 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                         val mot = computeBoxMotionEnergy(currLuma, prevLuma, nextLuma, bw, bh, det)
                         det.copy(motionEnergy = mot)
                     }
-                    val frameBest = OfflinePlateSelector.selectBestMovingPlate(
+                    val lifterJoints = if (lifterFrames.isEmpty()) {
+                        null
+                    } else {
+                        OfflinePlateSelector.lifterJointsAt(lifterFrames, candRawMs, videoAspectWOverH, thresholds)
+                    }
+                    val selection = OfflinePlateSelector.selectMovingPlateInFrame(
                         candidates = withMotion,
                         imageWidthPx = bw,
                         imageHeightPx = bh,
-                        thresholds = thresholds
+                        thresholds = thresholds,
+                        lifterJoints = lifterJoints,
+                        poseScaleNormPerCm = poseScaleNormPerCm,
+                        poseSizeReliable = poseSizeReliable
                     )
+                    if (selection.emptiedByChecks) {
+                        frameQueue.retryLater(candRawMs)
+                    }
+                    val frameBest = selection.best
                     if (frameBest != null && (bestOverall == null || frameBest.rank > bestOverall.rank)) {
                         bestOverall = frameBest
                         bestTimestampRawMs = candRawMs
@@ -175,7 +203,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
             val elapsedMs = (System.nanoTime() - startAllNs) / 1_000_000L
             Log.i(
                 TAG,
-                "Offline D-FINE hit on ${videoFile.name} in ${elapsedMs}ms: score=${"%.2f".format(winner.detection.score)} " +
+                "Offline D-FINE hit on ${videoFile.name} in ${elapsedMs}ms over ${frameQueue.framesLookedAt} frames: score=${"%.2f".format(winner.detection.score)} " +
                     "mot=${"%.1f".format(winner.detection.motionEnergy)} box=[${"%.3f".format(winner.detection.left)},${"%.3f".format(winner.detection.top)}," +
                     "${"%.3f".format(winner.detection.right)},${"%.3f".format(winner.detection.bottom)}]"
             )
@@ -264,7 +292,6 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
         private const val TAG = "OnnxDfinePlateDetector"
         const val MODEL_ASSET_NAME = "plate_detector_dfine.onnx"
         private const val INPUT_NAME = "pixel_values"
-        private const val MAX_CANDIDATE_FRAMES = 3
         private const val MOTION_DELTA_MS = 350L
 
         @Volatile

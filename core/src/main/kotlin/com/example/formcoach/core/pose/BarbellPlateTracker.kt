@@ -773,8 +773,11 @@ object BarbellPlateTracker {
         val out = mutableListOf<AiRepTime>()
         for (c in rawCycles) {
             if (min(c.romUp, c.romDown) < minRom) continue
-            val durMs = tsMs[c.i2] - tsMs[c.i0]
-            if (durMs < 650L || durMs > 16_000L) continue
+            // PLT-9: the minimum applies turning point to turning point (jitter). The maximum applies to the
+            // movement itself, once the standing time before the rep and the pause after it are trimmed off below;
+            // a lifter who stands 10 s before the first rep has not done an 18 s rep.
+            val spanMs = tsMs[c.i2] - tsMs[c.i0]
+            if (spanMs < thresholds.pltWaveMinRepDurationMs) continue
             var s = c.i0
             var e = c.i2
             if (!startsLow) {
@@ -788,6 +791,7 @@ object BarbellPlateTracker {
                 while (e > c.i1 && (ySm[e] - ySm[c.i2]) < 2.5) e--
                 e = min(c.i2, e + 3)
             }
+            if (tsMs[e] - tsMs[s] > thresholds.pltWaveMaxRepDurationMs) continue
             if (tsMs[e] > tsMs[s]) {
                 out += AiRepTime(startMs = tsMs[s], endMs = tsMs[e])
             }

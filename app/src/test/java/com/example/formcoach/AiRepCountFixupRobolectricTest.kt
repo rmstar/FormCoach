@@ -3,6 +3,8 @@ package com.example.formcoach
 import android.content.Context
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -331,5 +333,106 @@ class AiRepCountFixupRobolectricTest {
         val hipRiseIssue = issues.firstOrNull { it.id == "DL-7" }
         assertTrue("Expected DL-7 issue remapped from rep 2 to rep 1, got issues=$issues", hipRiseIssue != null)
         assertEquals(listOf(1), hipRiseIssue!!.reps)
+    }
+
+    private fun showReview() {
+        composeRule.setContent {
+            val reviewState by controller.reviewDetailState.collectAsState()
+            val settings by controller.appSettingsState.collectAsState()
+            val thresholds by controller.thresholdsState.collectAsState()
+            PostSetReviewScreen(
+                reviewState = reviewState,
+                appSettings = settings,
+                thresholds = thresholds,
+                onFeedback = { _, _ -> },
+                onSaveLoad = { load, units -> controller.updateCurrentSetLoad(load, units) },
+                onSaveRpe = { rpe -> controller.updateCurrentSetRpe(rpe) },
+                displayUnits = settings.defaultUnits,
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+    }
+
+    /** A measured 3-rep deadlift whose AI review reports [aiReps] reps without naming any phone rep as false. */
+    private fun measuredDeadliftReviewedAs(aiReps: Int, aiNote: String, fileName: String): com.example.formcoach.pipeline.ProcessedSetBundle {
+        awaitSettingsLoaded()
+        val rawFrames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.6)
+        )
+        val rawVideo = File(tempDir, fileName).also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        fakeGemini.simulatedObservedRepCount = aiReps
+        fakeGemini.simulatedFalseRepIndices = emptyList()
+        fakeGemini.simulatedRepCountNote = aiNote
+        val bundle = runBlocking {
+            createOfflinePass().processRecordedSet(
+                SetProcessingRequest(
+                    liftType = LiftType.DEADLIFT,
+                    liftVariant = LiftVariant.CONVENTIONAL,
+                    loadKgOrLb = 225.0,
+                    targetReps = 3,
+                    rawVideoFile = rawVideo,
+                    preRecordedFrames = rawFrames,
+                    runGeminiDebrief = true
+                )
+            )
+        }
+        assertEquals(3, runBlocking { database.dao().getRepsForSet(bundle.setId) }.count { it.counted })
+        return bundle
+    }
+
+    @Test
+    fun `REP-AI-2 a plate-measured set shows the AI's different count`() {
+        // The Nov 30 9:07 PM situation: the phone measured 3 from the plate, the AI review counted 4, and the
+        // screen said nothing about it.
+        val bundle = measuredDeadliftReviewedAs(aiReps = 4, aiNote = "On-device tracking missed your 3rd rep.", fileName = "deadlift_plate_differs.mp4")
+        val dao = database.dao()
+        runBlocking { dao.updateSet(dao.getSetById(bundle.setId)!!.copy(analysisSource = "PLATE_TRACKED")) }
+        assertEquals("the phone's reps are kept (REP-AI-2)", 3, runBlocking { dao.getRepsForSet(bundle.setId) }.count { it.counted })
+
+        runBlocking { controller.loadSetReview(bundle.setId, bundle) }
+        showReview()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("review_ai_rep_count_note", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("tile_review_reps").assertTextContains("3", substring = true)
+        // The fixed sentence, without "Rep count verified by AI video review" in front of a count the AI disputes.
+        composeRule.onNodeWithTag("review_ai_rep_count_note", useUnmergedTree = true)
+            .assertTextEquals("The AI review counted 4 reps; the phone measured 3. The phone's measurements are shown.")
+        // PLT-16: with the counts apart, the set can be measured from the plate again (the saved pick is re-checked).
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_remeasure_from_plate").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `REP-AI-2 a plate-measured set shows no AI count line when the counts agree`() {
+        val bundle = measuredDeadliftReviewedAs(aiReps = 3, aiNote = "Three clean pulls counted.", fileName = "deadlift_plate_agrees.mp4")
+        val dao = database.dao()
+        runBlocking { dao.updateSet(dao.getSetById(bundle.setId)!!.copy(analysisSource = "PLATE_TRACKED")) }
+
+        runBlocking { controller.loadSetReview(bundle.setId, bundle) }
+        showReview()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("tile_review_reps").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("tile_review_reps").assertTextContains("3", substring = true)
+        assertTrue(composeRule.onAllNodesWithTag("review_ai_rep_count_note", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        // A plate-measured set the AI agrees with has nothing to re-measure.
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
+        assertTrue(composeRule.onAllNodesWithTag("btn_remeasure_from_plate").fetchSemanticsNodes().isEmpty())
+
+        // The rule behind the line, case by case.
+        val differs = com.example.formcoach.ui.SetAnalysisNotices.aiCountDiffersNote(6, 5)
+        assertEquals(differs, com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote("PLATE_TRACKED", 5, 6, "own note"))
+        assertEquals(differs, com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote("MEASURED", 5, 6, "own note"))
+        assertEquals(null, com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote("PLATE_TRACKED", 4, 4, "own note"))
+        assertEquals(null, com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote("PLATE_TRACKED", 4, null, null))
+        assertEquals("own note", com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote("MEASURED", 4, 4, "own note"))
+        // Nothing measured on the phone (count-only): the AI's own note, as before.
+        assertEquals("own note", com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote("AI_ESTIMATE", 0, 8, "own note"))
+        assertTrue(com.example.formcoach.ui.SetAnalysisNotices.aiCountDiffers(3, 4))
+        assertTrue(!com.example.formcoach.ui.SetAnalysisNotices.aiCountDiffers(0, 4))
+        assertTrue(!com.example.formcoach.ui.SetAnalysisNotices.aiCountDiffers(3, null))
     }
 }

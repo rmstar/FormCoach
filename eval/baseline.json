@@ -1,5 +1,5 @@
 {
-    "datasetVersion": "v4",
+    "datasetVersion": "v5",
     "verdicts": {
         "1": "CORRECT_MEASURED",
         "2": "CORRECT_MEASURED",
@@ -49,7 +49,11 @@
         "52": "CORRECT_MEASURED",
         "53": "WRONG_COUNT",
         "54": "CORRECT_COUNT_ONLY",
-        "55": "CORRECT_MEASURED"
+        "55": "CORRECT_MEASURED",
+        "80": "CORRECT_MEASURED",
+        "81": "CORRECT_MEASURED",
+        "97": "CORRECT_MEASURED",
+        "98": "WRONG_COUNT"
     },
     "variantCorrect": {
         "15": true,
@@ -133,6 +137,14 @@
         "39": true,
         "44": true,
         "45": true,
-        "46": true
+        "46": true,
+        "97": true,
+        "98": true
+    },
+    "aiNamedLiftWhenWrongLiftSelected": {
+        "98": true
+    },
+    "aiComparedWithEarlierSets": {
+        "81": true
     }
 }

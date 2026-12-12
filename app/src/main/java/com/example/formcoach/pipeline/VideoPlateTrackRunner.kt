@@ -55,6 +55,12 @@ interface PlateTrackRunner {
         clipOriginRawMs: Long
     ): List<Long> = findPeakMotionAnchorRawMs(videoFile, clipOriginRawMs)?.let { listOf(it.second) } ?: emptyList()
 
+    /**
+     * PLT-14 / PLT-16: width over height of the upright stored video, or null when it cannot be read. Needed to
+     * place the tracked lifter's joints (pose-frame coordinates) in the video when a plate pick is checked.
+     */
+    fun videoAspectWOverH(videoFile: File): Double? = null
+
     fun trackPlate(
         videoFile: File,
         anchorBox: PlateAnchorBox,
@@ -83,6 +89,24 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
      * PLT-1: Decodes the exact frame at [anchorTimestampRawMs] using `OPTION_CLOSEST` (never sync-frame),
      * already upright-oriented by Android's `MediaMetadataRetriever`, scaled to <= 768 px long edge.
      */
+    override fun videoAspectWOverH(videoFile: File): Double? {
+        if (!videoFile.exists() || videoFile.length() < 1024L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
+            val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dispW = if (rot == 90 || rot == 270) metaH else metaW
+            val dispH = if (rot == 90 || rot == 270) metaW else metaH
+            if (dispW <= 0 || dispH <= 0) null else dispW.toDouble() / dispH.toDouble()
+        } catch (t: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     override fun extractAnchorJpegBytes(
         videoFile: File,
         anchorTimestampRawMs: Long,

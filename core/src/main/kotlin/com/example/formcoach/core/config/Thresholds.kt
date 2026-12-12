@@ -314,6 +314,10 @@ data class ReviewOverlayThresholds(
     val pltWaveMinRepRomCm: Double = 20.0,
     /** PLT-9: minimum fraction of the set's 75th-percentile ROM for a plate-wave cycle to count as a rep. */
     val pltWaveMinRomFractionOfP75: Double = 0.55,
+    /** PLT-9: a plate-wave cycle shorter than this (ms, turning point to turning point) is jitter, not a rep. */
+    val pltWaveMinRepDurationMs: Double = 650.0,
+    /** PLT-9: a plate-wave rep whose movement lasts longer than this (ms) is rejected; standing time around it does not count. */
+    val pltWaveMaxRepDurationMs: Double = 16000.0,
     /** PLT-14: minimum D-FINE sigmoid confidence score to consider an offline plate detection. */
     val pltOfflineMinScore: Double = 0.25,
     /** PLT-14: minimum local frame-diff motion energy (0..255) required to reject stationary rack plates. */
@@ -324,6 +328,16 @@ data class ReviewOverlayThresholds(
     val pltOfflineEarlyExitMotion: Double = 20.0,
     /** PLT-15: default plate diameter (cm) used offline when standing height is occluded (0.0 = strict CUE-7 rejection). */
     val pltOfflineDefaultPlateDiameterCm: Double = 45.0,
+    /** PLT-14: with the lifter's standing size known, a detected box that works out taller than this (cm) is not a plate. */
+    val pltOfflineMaxPlateHeightCm: Double = 95.0,
+    /** PLT-14: a lifter joint counts as seen for the "this box is the lifter" check at or above this visibility. */
+    val pltOfflineLifterJointMinVisibility: Double = 0.5,
+    /** PLT-14: the lifter's joints are taken from the pose frame nearest a candidate frame, at most this far away (ms). */
+    val pltOfflineLifterPoseMaxGapMs: Double = 400.0,
+    /** PLT-14: when the lifter/size checks leave a candidate frame without a plate, frames this much later (ms) and twice this much later are tried. */
+    val pltOfflineRetryStepMs: Double = 500.0,
+    /** PLT-14: most extra frames one plate search may look at because of those retries. */
+    val pltOfflineMaxExtraFrames: Double = 4.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0
 )
@@ -861,11 +875,18 @@ data class ThresholdConfig(
         "pltWaveHysteresisCm" to pltWaveHysteresisCm,
         "pltWaveMinRepRomCm" to pltWaveMinRepRomCm,
         "pltWaveMinRomFractionOfP75" to pltWaveMinRomFractionOfP75,
+        "pltWaveMinRepDurationMs" to pltWaveMinRepDurationMs,
+        "pltWaveMaxRepDurationMs" to pltWaveMaxRepDurationMs,
         "pltOfflineMinScore" to pltOfflineMinScore,
         "pltOfflineMinMotionEnergy" to pltOfflineMinMotionEnergy,
         "pltOfflineEarlyExitScore" to pltOfflineEarlyExitScore,
         "pltOfflineEarlyExitMotion" to pltOfflineEarlyExitMotion,
         "pltOfflineDefaultPlateDiameterCm" to pltOfflineDefaultPlateDiameterCm,
+        "pltOfflineMaxPlateHeightCm" to pltOfflineMaxPlateHeightCm,
+        "pltOfflineLifterJointMinVisibility" to pltOfflineLifterJointMinVisibility,
+        "pltOfflineLifterPoseMaxGapMs" to pltOfflineLifterPoseMaxGapMs,
+        "pltOfflineRetryStepMs" to pltOfflineRetryStepMs,
+        "pltOfflineMaxExtraFrames" to pltOfflineMaxExtraFrames,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
@@ -965,11 +986,18 @@ data class ThresholdConfig(
     val pltWaveHysteresisCm: Double get() = reviewOverlay.pltWaveHysteresisCm
     val pltWaveMinRepRomCm: Double get() = reviewOverlay.pltWaveMinRepRomCm
     val pltWaveMinRomFractionOfP75: Double get() = reviewOverlay.pltWaveMinRomFractionOfP75
+    val pltWaveMinRepDurationMs: Double get() = reviewOverlay.pltWaveMinRepDurationMs
+    val pltWaveMaxRepDurationMs: Double get() = reviewOverlay.pltWaveMaxRepDurationMs
     val pltOfflineMinScore: Double get() = reviewOverlay.pltOfflineMinScore
     val pltOfflineMinMotionEnergy: Double get() = reviewOverlay.pltOfflineMinMotionEnergy
     val pltOfflineEarlyExitScore: Double get() = reviewOverlay.pltOfflineEarlyExitScore
     val pltOfflineEarlyExitMotion: Double get() = reviewOverlay.pltOfflineEarlyExitMotion
     val pltOfflineDefaultPlateDiameterCm: Double get() = reviewOverlay.pltOfflineDefaultPlateDiameterCm
+    val pltOfflineMaxPlateHeightCm: Double get() = reviewOverlay.pltOfflineMaxPlateHeightCm
+    val pltOfflineLifterJointMinVisibility: Double get() = reviewOverlay.pltOfflineLifterJointMinVisibility
+    val pltOfflineLifterPoseMaxGapMs: Double get() = reviewOverlay.pltOfflineLifterPoseMaxGapMs
+    val pltOfflineRetryStepMs: Double get() = reviewOverlay.pltOfflineRetryStepMs
+    val pltOfflineMaxExtraFrames: Double get() = reviewOverlay.pltOfflineMaxExtraFrames
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
@@ -1211,11 +1239,19 @@ data class ThresholdConfig(
                     pltWaveHysteresisCm = map["pltWaveHysteresisCm"] ?: d.reviewOverlay.pltWaveHysteresisCm,
                     pltWaveMinRepRomCm = map["pltWaveMinRepRomCm"] ?: d.reviewOverlay.pltWaveMinRepRomCm,
                     pltWaveMinRomFractionOfP75 = map["pltWaveMinRomFractionOfP75"] ?: d.reviewOverlay.pltWaveMinRomFractionOfP75,
+                    pltWaveMinRepDurationMs = map["pltWaveMinRepDurationMs"] ?: d.reviewOverlay.pltWaveMinRepDurationMs,
+                    pltWaveMaxRepDurationMs = map["pltWaveMaxRepDurationMs"] ?: d.reviewOverlay.pltWaveMaxRepDurationMs,
                     pltOfflineMinScore = map["pltOfflineMinScore"] ?: d.reviewOverlay.pltOfflineMinScore,
                     pltOfflineMinMotionEnergy = map["pltOfflineMinMotionEnergy"] ?: d.reviewOverlay.pltOfflineMinMotionEnergy,
                     pltOfflineEarlyExitScore = map["pltOfflineEarlyExitScore"] ?: d.reviewOverlay.pltOfflineEarlyExitScore,
                     pltOfflineEarlyExitMotion = map["pltOfflineEarlyExitMotion"] ?: d.reviewOverlay.pltOfflineEarlyExitMotion,
                     pltOfflineDefaultPlateDiameterCm = map["pltOfflineDefaultPlateDiameterCm"] ?: d.reviewOverlay.pltOfflineDefaultPlateDiameterCm,
+                    pltOfflineMaxPlateHeightCm = map["pltOfflineMaxPlateHeightCm"] ?: d.reviewOverlay.pltOfflineMaxPlateHeightCm,
+                    pltOfflineLifterJointMinVisibility = map["pltOfflineLifterJointMinVisibility"]
+                        ?: d.reviewOverlay.pltOfflineLifterJointMinVisibility,
+                    pltOfflineLifterPoseMaxGapMs = map["pltOfflineLifterPoseMaxGapMs"] ?: d.reviewOverlay.pltOfflineLifterPoseMaxGapMs,
+                    pltOfflineRetryStepMs = map["pltOfflineRetryStepMs"] ?: d.reviewOverlay.pltOfflineRetryStepMs,
+                    pltOfflineMaxExtraFrames = map["pltOfflineMaxExtraFrames"] ?: d.reviewOverlay.pltOfflineMaxExtraFrames,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
@@ -1295,6 +1331,8 @@ data class ThresholdConfig(
         val DESCRIPTORS: List<ThresholdDescriptor> by lazy {
             DEFAULTS.toMap().map { (key, defaultVal) ->
                 val section = when {
+                    // First, so that a plate key is never claimed by a broader rule below (e.g. one containing "Vis").
+                    key.startsWith("plt") -> "Plate Tracking"
                     key.startsWith("frm") -> "Framing"
                     key.startsWith("pose") || key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
                     key.startsWith("lead") || key.startsWith("snippet") -> "Recording"
@@ -1305,7 +1343,6 @@ data class ThresholdConfig(
                     key.startsWith("op") -> "Overhead Press"
                     key.startsWith("vbt") -> "VBT & Trends"
                     key.startsWith("ovl") -> "Overlays"
-                    key.startsWith("plt") -> "Plate Tracking"
                     key.startsWith("gem") || key.startsWith("nfr") -> "Gemini & Storage"
                     else -> "Cue Engine"
                 }

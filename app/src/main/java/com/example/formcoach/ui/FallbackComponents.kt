@@ -76,6 +76,23 @@ object SetAnalysisNotices {
         "The AI review counted $aiReps ${if (aiReps == 1) "rep" else "reps"}; the phone measured $measuredReps. " +
             "The phone's measurements are shown."
 
+    /** REP-AI-2: true when a measured set and the AI review disagree on the number of reps. */
+    fun aiCountDiffers(countedReps: Int, aiObservedReps: Int?): Boolean =
+        countedReps > 0 && aiObservedReps != null && aiObservedReps != countedReps
+
+    /**
+     * REP-AI-2 / REP-AI-3: the line about the AI review's rep count that goes with a set.
+     * - The counts differ: the sentence naming both, whether the phone measured from the body or from the plate.
+     * - They agree on a plate-measured set: nothing. The AI wrote its own note about the body-tracking numbers it
+     *   was shown, and those were replaced by the plate's.
+     * - Otherwise: the AI's own note.
+     */
+    fun aiRepCountNote(analysisSource: String, countedReps: Int, aiObservedReps: Int?, aiOwnNote: String?): String? = when {
+        aiCountDiffers(countedReps, aiObservedReps) -> aiCountDiffersNote(aiObservedReps ?: 0, countedReps)
+        analysisSource == SetAnalysisSource.PLATE_TRACKED.name && countedReps > 0 -> null
+        else -> aiOwnNote
+    }
+
     fun notMeasuredSentence(what: String): String =
         "$what is not shown for this set: nothing was measured on the phone, and it is never estimated."
 

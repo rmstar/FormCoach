@@ -54,6 +54,17 @@ every measured rep; it had wiped eight correctly measured reps of the Nov 20 6:4
 behaviour was meant for recordings with no lift in which the phone counted some movement; those reps are now
 removed only when the AI names them as false, which its instructions ask it to do. No such case is on record.
 
+## Later evidence (2026-11-30)
+
+Two back squat sets on Nov 30 (9:07 PM and 9:18 PM, four reps each, confirmed by the lifter) are the first
+confirmed plain disagreements in which the AI review was right and the phone was wrong: the AI counted 4 with
+at most one rep outside the stretch covered by the phone's reps, so the phone's 3 was shown on both. The cause
+was on the phone's side and is fixed there (M_PLT4, `docs/milestones/M_PLT4.md`): on the first set the plate
+finder followed the lifter instead of the plate and a timing rule dropped the first rep; on the second, body
+tracking lost the lifter at the bottom of a rep. The rule above is unchanged. The tally of confirmed plain
+disagreements is now phone right 3, AI right 2. Since M_PLT4 the AI's differing count is shown on
+plate-measured sets too; before, it was hidden there.
+
 ## Limits
 
 - 27 sets, one lifter, one gym.

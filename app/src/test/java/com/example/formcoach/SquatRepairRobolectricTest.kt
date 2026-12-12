@@ -524,6 +524,44 @@ class SquatRepairRobolectricTest {
     }
 
     @Test
+    fun `FB-4 a squat filmed as a bench press is relabelled re-measured as a squat and reviewed once more`() {
+        // The Nov 30 9:18 PM case: Bench Press was selected, the lifter squatted.
+        val squatSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 4)
+        val setId = seedSavedSet(
+            epoch = 1_796_102_300_000L,
+            frames = SyntheticLiftGenerator.generateRawFrames(squatSpec),
+            storedLift = LiftType.BENCH_PRESS,
+            storedVariant = LiftVariant.FLAT_BENCH,
+            scalePxPerCm = squatSpec.scalePxPerCm
+        )
+        awaitSettingsLoaded()
+        val dao = database.dao()
+        fakeGemini.simulatedDetectedLift = "BACK_SQUAT"
+        fakeGemini.simulatedObservedRepCount = 4
+        val pass = fallbackPass()
+
+        val report = onIo {
+            pass.reanalyzeExistingSet(
+                setId = setId,
+                mode = com.example.formcoach.gemini.DebriefMode.DEEP,
+                trigger = com.example.formcoach.pipeline.AiReviewTrigger.BUTTON
+            )
+        }
+        assertTrue(report != null)
+
+        val relabelled = runBlocking { dao.getSetById(setId) }!!
+        assertEquals("BACK_SQUAT", relabelled.lift)
+        assertEquals("BENCH_PRESS", relabelled.filmedAsLift)
+        assertEquals("the four squats are measured as squats", 4, runBlocking { dao.getRepsForSet(setId) }.count { it.counted })
+        assertEquals("MEASURED", relabelled.analysisSource)
+        // One review as filmed, one for the corrected lift; no third.
+        assertEquals(2, fakeGemini.callCount)
+        assertEquals(listOf(LiftType.BENCH_PRESS, LiftType.BACK_SQUAT), fakeGemini.recordedRequests.map { it.liftType })
+        val triggers = runBlocking { settingsRepository.usageLedgerFlow.first() }.filter { it.setId == setId }.map { it.trigger }.toSet()
+        assertEquals(setOf("button", "lift_corrected"), triggers)
+    }
+
+    @Test
     fun `FB-5 FB-7 FB-8 when the AI saw reps the phone missed the set is an AI estimate with its rep times in recording time`() {
         // Three squats, then the lifter stays in view for 14 s more.
         val squatSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, leadOutSec = 14.0)

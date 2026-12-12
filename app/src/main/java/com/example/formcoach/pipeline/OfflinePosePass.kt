@@ -53,6 +53,7 @@ import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.Landmark2D
 import com.example.formcoach.core.pose.Landmark3D
 import com.example.formcoach.core.pose.LandmarkIndex
+import com.example.formcoach.core.pose.OfflinePlateSelector
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.StandingSize
 import com.example.formcoach.core.rules.BaselineCalculator
@@ -849,7 +850,8 @@ class OfflinePosePass(
                 nowMs = nowMs,
                 poseScaleNormPerCm = poseScaleNormPerCm,
                 poseSizeReliable = poseSizeReliable,
-                allowCloudLocator = usedGemini && request.appSettings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY
+                allowCloudLocator = usedGemini && request.appSettings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY,
+                lifterFrames = sanitizedRawFrames
             )
             plateTracked = ok
             plateAnchorJson = anchorJson
@@ -1532,7 +1534,8 @@ class OfflinePosePass(
                     nowMs = nowMs,
                     poseScaleNormPerCm = poseScaleNormPerCm,
                     poseSizeReliable = poseSizeReliable,
-                    allowCloudLocator = settings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY
+                    allowCloudLocator = settings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY,
+                    lifterFrames = rawFrames
                 )
                 plateTracked = ok
                 plateAnchorJson = anchorJson ?: plateAnchorJson
@@ -2206,11 +2209,13 @@ class OfflinePosePass(
         var existingPoseReps: List<SegmentedRep> = emptyList()
         var existingRuleEval: SetRuleEvaluation? = null
         var existingKinematicPayload: KinematicSetPayload? = null
+        var lifterFrames: List<PoseFrame> = emptyList()
         val landmarkFile = setEntity.landmarkFileUri?.let(::File)?.takeIf { it.exists() }
         if (landmarkFile != null) {
             runCatching {
                 val stream = LandmarkStreamFile.fromJsonString(landmarkFile.readText())
                 val rawFrames = stream.frames.map { it.rawFrame }
+                lifterFrames = rawFrames
                 val scaleHint = computePoseScaleHint(
                     frames = rawFrames,
                     liftType = liftType,
@@ -2299,7 +2304,8 @@ class OfflinePosePass(
             nowMs = clock.nowMs(),
             poseScaleNormPerCm = poseScaleNormPerCm,
             poseSizeReliable = poseSizeReliable,
-            allowCloudLocator = allowCloud
+            allowCloudLocator = allowCloud,
+            lifterFrames = lifterFrames
         )
         val latestSet = dao.getSetById(setId) ?: setEntity
         if (attempt.succeeded) {
@@ -2389,13 +2395,36 @@ class OfflinePosePass(
         nowMs: Long,
         poseScaleNormPerCm: Double? = null,
         poseSizeReliable: Boolean = false,
-        allowCloudLocator: Boolean = true
+        allowCloudLocator: Boolean = true,
+        lifterFrames: List<PoseFrame> = emptyList()
     ): PlateTrackAttempt {
         if (thresholds.pltEnabled < 0.5) return PlateTrackAttempt(false, cachedAnchorJson, "disabled")
         if (videoFile == null || !videoFile.exists()) return PlateTrackAttempt(false, cachedAnchorJson, "missing_video")
 
-        var anchor = PlateAnchorContract.decode(cachedAnchorJson)
-        var anchorJson = cachedAnchorJson
+        // PLT-14 / PLT-15 / PLT-16: every pick that was found automatically (saved earlier, on-device, or by the
+        // cloud locator) must not be the lifter and must not be bigger than any plate. A hand-made pick is kept.
+        val videoAspectWOverH = if (lifterFrames.isEmpty()) {
+            null
+        } else {
+            runCatching { plateTrackRunner.videoAspectWOverH(videoFile) }.getOrNull()
+        }
+        fun rejectionOf(candidate: PlateAnchorBox): String? = OfflinePlateSelector.automaticAnchorRejection(
+            anchor = candidate,
+            lifterJoints = videoAspectWOverH?.let {
+                OfflinePlateSelector.lifterJointsAt(lifterFrames, candidate.timestampMs, it, thresholds)
+            },
+            poseScaleNormPerCm = poseScaleNormPerCm,
+            poseSizeReliable = poseSizeReliable,
+            thresholds = thresholds
+        )
+        fun PlateAnchorBox.ifPlausible(source: String): PlateAnchorBox? {
+            val why = rejectionOf(this) ?: return this
+            android.util.Log.i("OfflinePosePass", "PlateTrack(set=$setId): $source pick discarded ($why)")
+            return null
+        }
+
+        var anchor = PlateAnchorContract.decode(cachedAnchorJson)?.ifPlausible("saved")
+        var anchorJson = if (anchor == null) null else cachedAnchorJson
         if (anchor == null) {
             val aiAnchorRawMs = aiRepTimesRaw.firstOrNull()?.let {
                 PlateAnchorContract.chooseAnchorTimestampRawMs(liftType, it)
@@ -2422,11 +2451,12 @@ class OfflinePosePass(
                         candidateTimestampsRawMs = offlineCandidates,
                         poseScaleNormPerCm = poseScaleNormPerCm,
                         poseSizeReliable = poseSizeReliable,
-                        thresholds = thresholds
+                        thresholds = thresholds,
+                        lifterFrames = lifterFrames
                     )
                 }.onFailure {
                     android.util.Log.w("OfflinePosePass", "offlinePlateDetector threw on set=$setId", it)
-                }.getOrNull()
+                }.getOrNull()?.ifPlausible("on-device")
             }
 
             suspend fun tryCloudLocate(): Pair<PlateAnchorBox?, String?> {
@@ -2482,11 +2512,12 @@ class OfflinePosePass(
                             calibratedMultiplier = null
                         )
                     }
-                    val found = locatorResp.anchor
+                    val located = locatorResp.anchor
+                    val found = located?.ifPlausible("cloud")
                     if (found != null) {
                         return found to null
                     }
-                    lastFailureReason = locatorResp.failureReason ?: "no_valid_plate_box"
+                    lastFailureReason = if (located != null) "no_valid_plate_box" else locatorResp.failureReason ?: "no_valid_plate_box"
                     if (lastFailureReason == "no_api_key") break
                     android.util.Log.w(
                         "OfflinePosePass",

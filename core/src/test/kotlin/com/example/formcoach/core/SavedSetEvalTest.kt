@@ -242,4 +242,166 @@ class SavedSetEvalTest {
             root.deleteRecursively()
         }
     }
+
+    private fun storedReviews(setId: Long, vararg reviews: Pair<Long, String>): String =
+        """{"set_id": $setId, "reports": [""" + reviews.joinToString(",") { (id, raw) ->
+            """{"report_id": $id, "model": "model-a", "mode": "deep", "created_at_ms": $id, "summary": "x", "raw": ${kotlinx.serialization.json.JsonPrimitive(raw)}}"""
+        } + "]}"
+
+    @Test
+    fun `FB-4 FB-9 on a set filmed with the wrong lift selected every stored AI review must name the lift performed`() {
+        // The Nov 30 9:18 PM case: Bench Press was selected, the lifter squatted. Two reviews were made while the
+        // set was still tagged as a bench press and one after the app corrected it.
+        val truth = SavedSetEval.parseGroundTruth(
+            """{"datasetVersion":"v5","sets":[{"setId":98,"lift":"BACK_SQUAT","variant":"HIGH_BAR","performedReps":4,
+               "confirmedByLifter":true,"filmedAsLift":"BENCH_PRESS"}]}"""
+        ).sets.single()
+        assertEquals(LiftType.BENCH_PRESS, truth.filmedAsLift)
+        val allRight = SavedSetEval.evaluateStoredAiAnswers(
+            truth,
+            SavedSetEval.parseStoredAiReports(
+                storedReviews(
+                    98L,
+                    237L to """{"summary":"s","observed_rep_count":4,"detected_lift":"BACK_SQUAT"}""",
+                    238L to """{"summary":"s","observed_rep_count":4,"detected_lift":"BACK_SQUAT"}""",
+                    240L to """{"summary":"s","observed_rep_count":4,"detected_lift":"BACK_SQUAT"}"""
+                )
+            )
+        )!!
+        assertEquals(LiftType.BENCH_PRESS, allRight.filmedAsLift)
+        assertEquals(true, allRight.everyReviewNamedLiftPerformed)
+        assertEquals(true, allRight.liftCorrect)
+        assertNull(allRight.comparedWithEarlierSets)
+
+        // One earlier review went along with the selected lift: the latest review is right, the set is not.
+        val oneWentAlong = SavedSetEval.evaluateStoredAiAnswers(
+            truth,
+            SavedSetEval.parseStoredAiReports(
+                storedReviews(
+                    98L,
+                    237L to """{"summary":"s","observed_rep_count":0,"detected_lift":"BENCH_PRESS"}""",
+                    240L to """{"summary":"s","observed_rep_count":4,"detected_lift":"BACK_SQUAT"}"""
+                )
+            )
+        )!!
+        assertEquals(true, oneWentAlong.liftCorrect)
+        assertEquals(false, oneWentAlong.everyReviewNamedLiftPerformed)
+
+        // No review named a lift: nothing to score. A set filmed as what it was: not scored either.
+        val silent = SavedSetEval.evaluateStoredAiAnswers(
+            truth, SavedSetEval.parseStoredAiReports(storedReviews(98L, 240L to """{"summary":"s","observed_rep_count":4}"""))
+        )!!
+        assertNull(silent.everyReviewNamedLiftPerformed)
+        val ordinary = SavedSetEval.evaluateStoredAiAnswers(
+            truth.copy(filmedAsLift = null),
+            SavedSetEval.parseStoredAiReports(storedReviews(98L, 237L to """{"summary":"s","detected_lift":"BENCH_PRESS"}"""))
+        )!!
+        assertNull(ordinary.everyReviewNamedLiftPerformed)
+        assertEquals(false, ordinary.liftCorrect)
+
+        // The baseline records it, and breaking it later is a regression; a set that was already failing is not.
+        val baseline = SavedSetEval.baselineOf("v5", emptyList(), listOf(allRight))
+        assertEquals(mapOf("98" to true), baseline.aiNamedLiftWhenWrongLiftSelected)
+        assertTrue(baseline.aiComparedWithEarlierSets.isEmpty())
+        assertTrue(SavedSetEval.regressions(baseline, emptyList(), listOf(allRight)).isEmpty())
+        val found = SavedSetEval.regressions(baseline, emptyList(), listOf(oneWentAlong))
+        assertEquals(1, found.size)
+        assertTrue(found.single(), found.single().contains("set 98") && found.single().contains("BENCH_PRESS") && found.single().contains("BACK_SQUAT"))
+        val failingBaseline = SavedSetEval.baselineOf("v5", emptyList(), listOf(oneWentAlong))
+        assertEquals(mapOf("98" to false), failingBaseline.aiNamedLiftWhenWrongLiftSelected)
+        assertTrue(SavedSetEval.regressions(failingBaseline, emptyList(), listOf(oneWentAlong)).isEmpty())
+        // The new maps survive a round trip, and an older baseline without them still parses.
+        assertEquals(baseline, SavedSetEval.parseBaseline(SavedSetEval.encodeBaseline(baseline)))
+        assertTrue(SavedSetEval.parseBaseline("""{"datasetVersion":"v4","verdicts":{}}""").aiNamedLiftWhenWrongLiftSelected.isEmpty())
+        val table = SavedSetEval.formatAiTable(listOf(allRight))
+        assertTrue(table, table.contains("BENCH_PRESS") && table.contains("every AI review named the lift performed on 1/1 sets"))
+    }
+
+    @Test
+    fun `GEM-2 FB-9 a review that should compare the set with earlier ones is held to it`() {
+        // The Nov 28 8:18 PM deadlift: the review said how the set compared with the sets before it.
+        val truth = SavedSetGroundTruth(
+            81L, LiftType.DEADLIFT, performedReps = 6, confirmedByLifter = true, expectsProgressNote = true
+        )
+        val compares = SavedSetEval.evaluateStoredAiAnswers(
+            truth,
+            SavedSetEval.parseStoredAiReports(
+                storedReviews(
+                    81L,
+                    217L to """{"summary":"s","observed_rep_count":6,"progress_vs_previous":"Clear improvement: early hip rise dropped to a minor blip on rep 2."}"""
+                )
+            )
+        )!!
+        assertEquals(true, compares.comparedWithEarlierSets)
+        assertNull(compares.everyReviewNamedLiftPerformed)
+        val blank = SavedSetEval.evaluateStoredAiAnswers(
+            truth, SavedSetEval.parseStoredAiReports(storedReviews(81L, 217L to """{"summary":"s","progress_vs_previous":"  "}"""))
+        )!!
+        assertEquals(false, blank.comparedWithEarlierSets)
+        val absent = SavedSetEval.evaluateStoredAiAnswers(
+            truth, SavedSetEval.parseStoredAiReports(storedReviews(81L, 217L to """{"summary":"s","progress_vs_previous":null}"""))
+        )!!
+        assertEquals(false, absent.comparedWithEarlierSets)
+        // A set that is not marked is not scored, whatever its review says.
+        assertNull(
+            SavedSetEval.evaluateStoredAiAnswers(
+                truth.copy(expectsProgressNote = false),
+                SavedSetEval.parseStoredAiReports(storedReviews(81L, 217L to """{"summary":"s","progress_vs_previous":"Better."}"""))
+            )!!.comparedWithEarlierSets
+        )
+
+        val baseline = SavedSetEval.baselineOf("v5", emptyList(), listOf(compares))
+        assertEquals(mapOf("81" to true), baseline.aiComparedWithEarlierSets)
+        assertTrue(SavedSetEval.regressions(baseline, emptyList(), listOf(compares)).isEmpty())
+        val found = SavedSetEval.regressions(baseline, emptyList(), listOf(blank))
+        assertEquals(1, found.size)
+        assertTrue(found.single(), found.single().contains("set 81") && found.single().contains("earlier sets"))
+        assertTrue(SavedSetEval.formatAiTable(listOf(compares)).contains("comparison with earlier sets present on 1/1 sets"))
+    }
+
+    @Test
+    fun `DEV-12 FB-9 the runner holds stored AI reviews to the baseline and says when they were not synced`() {
+        val root = Files.createTempDirectory("saved-set-eval-ai").toFile()
+        try {
+            val dataset = File(root, "dataset")
+            val truthFile = File(root, "ground_truth.json")
+            val baselineFile = File(root, "baseline.json")
+            truthFile.writeText(
+                """{"datasetVersion":"v9","sets":[{"setId":7,"lift":"DEADLIFT","variant":"CONVENTIONAL","performedReps":3,
+                   "confirmedByLifter":true,"filmedAsLift":"BACK_SQUAT","expectsProgressNote":true}]}"""
+            )
+            val landmarks = File(File(dataset, "v9"), "landmarks").apply { mkdirs() }
+            File(landmarks, "set_7.json").writeText(LandmarkStreamFile.toJsonString(stream(LiftType.DEADLIFT, 3)))
+            val reports = File(File(dataset, "v9"), "reports").apply { mkdirs() }
+            val reportFile = File(reports, "set_7.json")
+            fun writeReview(lift: String, comparison: String) = reportFile.writeText(
+                storedReviews(7L, 300L to """{"summary":"s","observed_rep_count":3,"detected_lift":"$lift","progress_vs_previous":"$comparison"}""")
+            )
+            val lines = mutableListOf<String>()
+
+            writeReview("DEADLIFT", "Hips rose with the chest this time.")
+            assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, true) { lines += it })
+            val written = SavedSetEval.parseBaseline(baselineFile.readText())
+            assertEquals(mapOf("7" to true), written.aiNamedLiftWhenWrongLiftSelected)
+            assertEquals(mapOf("7" to true), written.aiComparedWithEarlierSets)
+
+            lines.clear()
+            assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
+            assertTrue(lines.last().contains("No regressions"))
+
+            // A review that goes along with the wrongly selected lift and drops the comparison: two regressions.
+            writeReview("BACK_SQUAT", "")
+            lines.clear()
+            assertEquals(SavedSetEval.EXIT_REGRESSION, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
+            assertEquals(2, lines.count { it.contains("set 7:") })
+
+            // Reviews not on disk (landmarks-only sync of an older script): the run says so instead of passing silently.
+            reportFile.delete()
+            lines.clear()
+            assertEquals(SavedSetEval.EXIT_OK, SavedSetEval.run(dataset, truthFile, baselineFile, false) { lines += it })
+            assertTrue(lines.any { it.contains("AI checks not run for sets 7") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

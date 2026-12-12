@@ -59,8 +59,25 @@ a regression, so a movement that is not a rep cannot start showing as a failed r
 
 AI review answers (FB-9): when `reports/` is synced, the runner also prints, for each set's latest stored AI
 review, its rep count against the reps visible in the stored clip (`repsInStoredClip`, else `performedReps`)
-and the lift it named, when it named one. This part is reported only; it is not in the baseline. Comparing
-models on the saved videos, with a gate, is separate work.
+and the lift it named, when it named one. These two columns are reported only; they are not in the baseline.
+Two further checks on the stored reviews are in the baseline (next section). Comparing models on the saved
+videos, with a gate, is separate work.
+
+## Wrong lift selected, and comparison with earlier sets
+
+Two ground-truth fields put part of the AI side into the baseline (FB-4, FB-9, GEM-2):
+
+- `filmedAsLift`: the lift that was selected in the app when the set was filmed, when it was not the lift
+  performed. Every stored AI review of such a set that names a lift must name the lift performed (`lift`),
+  including the reviews made while the wrong lift was still selected. Recorded as
+  `aiNamedLiftWhenWrongLiftSelected` in the baseline.
+- `expectsProgressNote`: the set's AI review was given reviews of earlier sets and should say how this set
+  compares with them. The latest stored review must have a non-empty `progress_vs_previous`. Recorded as
+  `aiComparedWithEarlierSets`. The eval checks that the comparison is there, not what it says.
+
+A set that passed in the baseline and fails now is a regression. These checks read the stored reviews under
+`reports/`; when those are not on disk the run says which sets were not checked. They score reviews that
+already exist: sending a saved video to a model again is the per-model comparison of FB-9, which is not built.
 
 ## Bucket layout
 

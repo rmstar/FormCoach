@@ -3035,6 +3035,13 @@ fun PostSetReviewScreen(
     }
 
     val countedReps = remember(reviewState.reps) { reviewState.reps.filter { it.counted } }
+    // REP-AI-2: what the latest AI review said about the rep count, and whether it differs from the phone's.
+    val aiRepFeedback = remember(reviewState.report?.rawJson, reviewState.report?.mode) {
+        reviewState.report
+            ?.takeIf { it.mode != "rules_only" }
+            ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson) }
+    }
+    val aiCountDiffers = SetAnalysisNotices.aiCountDiffers(countedReps.size, aiRepFeedback?.observedRepCount)
     val setVbtSummary = remember(reviewState.setEntity, reviewState.reps, thresholds) {
         val se = reviewState.setEntity ?: return@remember null
         val lt = runCatching { LiftType.valueOf(se.lift) }.getOrDefault(LiftType.DEADLIFT)
@@ -3234,22 +3241,14 @@ fun PostSetReviewScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp).testTag("review_metrics_header")
             )
-            val aiRepCountNote = remember(reviewState.report?.rawJson, reviewState.report?.mode, countedReps.size, se.analysisSource) {
-                if (se.analysisSource == "PLATE_TRACKED" && countedReps.isNotEmpty()) {
-                    // PLT-4: bar plate tracking already measured every AI-identified rep; don't show stale "missed reps" note.
-                    return@remember null
-                }
-                val feedback = reviewState.report
-                    ?.takeIf { it.mode != "rules_only" }
-                    ?.let { RepCountReconciler.extractFeedbackFromRawJson(it.rawJson) }
-                val aiReps = feedback?.observedRepCount
-                if (countedReps.isNotEmpty() && aiReps != null && aiReps != countedReps.size) {
-                    // REP-AI-2: the phone's measured reps were kept; the AI's own note would contradict them.
-                    SetAnalysisNotices.aiCountDiffersNote(aiReps, countedReps.size)
-                } else {
-                    feedback?.repCountNote
-                }
-            }
+            // REP-AI-2 / REP-AI-3: a different AI count is always shown, for plate-measured sets too (the phone's
+            // reps are kept; the AI's own note would contradict them, so the fixed sentence is used).
+            val aiRepCountNote = SetAnalysisNotices.aiRepCountNote(
+                analysisSource = se.analysisSource,
+                countedReps = countedReps.size,
+                aiObservedReps = aiRepFeedback?.observedRepCount,
+                aiOwnNote = aiRepFeedback?.repCountNote
+            )
             if (countedReps.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -3322,7 +3321,8 @@ fun PostSetReviewScreen(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
                         Text(
-                            text = "Rep count verified by AI video review: $aiRepCountNote",
+                            // "Verified" would be wrong above a count the AI disagrees with.
+                            text = if (aiCountDiffers) aiRepCountNote else "Rep count verified by AI video review: $aiRepCountNote",
                             color = Color(0xFFBAE6FD),
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
@@ -4436,9 +4436,11 @@ fun PostSetReviewScreen(
                                         )
                                     }
 
-                                    // PLT-11 / PLT-17: Allow re-measuring any set from the barbell plate (offline-first, no API key required)
+                                    // PLT-11 / PLT-17: Allow re-measuring any set from the barbell plate (offline-first, no API key required).
+                                    // PLT-16: a plate-measured set has nothing to re-measure, unless the AI review counted
+                                    // differently: then the saved plate pick is checked again and replaced if it was the lifter.
                                     val canRemeasureFromPlate = reviewState.setEntity?.let { se ->
-                                        se.analysisSource != "PLATE_TRACKED" &&
+                                        (se.analysisSource != "PLATE_TRACKED" || aiCountDiffers) &&
                                             !se.videoUri.isNullOrBlank() &&
                                             thresholds.pltEnabled >= 0.5
                                     } == true

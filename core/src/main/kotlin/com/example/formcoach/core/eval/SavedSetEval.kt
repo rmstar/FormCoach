@@ -12,6 +12,7 @@ import com.example.formcoach.core.state.SquatVariantClassifier
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -42,7 +43,17 @@ data class SavedSetGroundTruth(
      * the pose tracking (the plate, with its known diameter as the scale). A null entry is a rep without a
      * usable reference. Compared rep by rep with the first reps the phone measured.
      */
-    val videoMeanSpeedsMpS: List<Double?>? = null
+    val videoMeanSpeedsMpS: List<Double?>? = null,
+    /**
+     * FB-4: the lift selected in the app when the set was filmed, when that was not the lift performed ([lift]).
+     * Every stored AI review of such a set is expected to name the lift performed.
+     */
+    val filmedAsLift: LiftType? = null,
+    /**
+     * GEM-2: true when the AI review of this set was given reviews of the lifter's earlier sets and is expected
+     * to say how this set compares with them (`progress_vs_previous`).
+     */
+    val expectsProgressNote: Boolean = false
 )
 
 @Serializable
@@ -107,7 +118,11 @@ data class SavedSetBaseline(
     val variantCorrect: Map<String, Boolean> = emptyMap(),
     val failedRepsCorrect: Map<String, Boolean> = emptyMap(),
     /** SQV-3: squat sets the phone did not wrongly label a box squat. */
-    val noFalseBoxLabel: Map<String, Boolean> = emptyMap()
+    val noFalseBoxLabel: Map<String, Boolean> = emptyMap(),
+    /** FB-4 / FB-9: sets filmed with the wrong lift selected, and whether every stored AI review named the lift performed. */
+    val aiNamedLiftWhenWrongLiftSelected: Map<String, Boolean> = emptyMap(),
+    /** GEM-2 / FB-9: sets whose AI review should compare them with earlier sets, and whether it does. */
+    val aiComparedWithEarlierSets: Map<String, Boolean> = emptyMap()
 )
 
 /** One stored AI review of a set, as kept in the dataset's `reports/set_<id>.json`. */
@@ -138,7 +153,16 @@ data class SavedSetAiRow(
     val repsCorrect: Boolean?,
     val expectedLift: LiftType,
     val aiLift: LiftType?,
-    val liftCorrect: Boolean?
+    val liftCorrect: Boolean?,
+    /** FB-4: the wrongly selected lift the set was filmed as; null for sets filmed as what they were. */
+    val filmedAsLift: LiftType? = null,
+    /**
+     * FB-4: for a set filmed with the wrong lift selected, whether every stored AI review that named a lift named
+     * the lift performed; null for other sets and when no review named a lift.
+     */
+    val everyReviewNamedLiftPerformed: Boolean? = null,
+    /** GEM-2: for a set whose review should compare it with earlier sets, whether the latest review does. */
+    val comparedWithEarlierSets: Boolean? = null
 )
 
 object SavedSetEval {
@@ -244,12 +268,20 @@ object SavedSetEval {
         )
     }
 
-    fun baselineOf(datasetVersion: String, rows: List<SavedSetEvalRow>): SavedSetBaseline = SavedSetBaseline(
+    fun baselineOf(
+        datasetVersion: String,
+        rows: List<SavedSetEvalRow>,
+        aiRows: List<SavedSetAiRow> = emptyList()
+    ): SavedSetBaseline = SavedSetBaseline(
         datasetVersion = datasetVersion,
         verdicts = rows.associate { it.setId.toString() to it.verdict },
         variantCorrect = rows.mapNotNull { r -> r.variantCorrect?.let { r.setId.toString() to it } }.toMap(),
         failedRepsCorrect = rows.mapNotNull { r -> r.failedRepsCorrect?.let { r.setId.toString() to it } }.toMap(),
-        noFalseBoxLabel = rows.mapNotNull { r -> r.falseBoxLabel?.let { r.setId.toString() to !it } }.toMap()
+        noFalseBoxLabel = rows.mapNotNull { r -> r.falseBoxLabel?.let { r.setId.toString() to !it } }.toMap(),
+        aiNamedLiftWhenWrongLiftSelected = aiRows
+            .mapNotNull { r -> r.everyReviewNamedLiftPerformed?.let { r.setId.toString() to it } }.toMap(),
+        aiComparedWithEarlierSets = aiRows
+            .mapNotNull { r -> r.comparedWithEarlierSets?.let { r.setId.toString() to it } }.toMap()
     )
 
     private fun rank(verdict: SavedSetVerdict): Int = when (verdict) {
@@ -262,11 +294,27 @@ object SavedSetEval {
     /**
      * A regression is a set that got worse than the baseline: a right count that is now wrong, measured reps
      * that are now only a count, a variation that was right and is now wrong, or missed reps that were logged
-     * correctly and no longer are (a movement that was not a rep now shows as a failed rep). Sets missing from the
-     * baseline (new sets) are never regressions.
+     * correctly and no longer are (a movement that was not a rep now shows as a failed rep). On the AI side
+     * ([aiRows], FB-9): a set filmed with the wrong lift selected whose stored reviews named the lift performed and
+     * no longer all do, or a review that compared the set with earlier ones and no longer does. Sets missing from
+     * the baseline (new sets) are never regressions.
      */
-    fun regressions(baseline: SavedSetBaseline, rows: List<SavedSetEvalRow>): List<String> {
+    fun regressions(
+        baseline: SavedSetBaseline,
+        rows: List<SavedSetEvalRow>,
+        aiRows: List<SavedSetAiRow> = emptyList()
+    ): List<String> {
         val found = mutableListOf<String>()
+        for (ai in aiRows) {
+            val key = ai.setId.toString()
+            if (baseline.aiNamedLiftWhenWrongLiftSelected[key] == true && ai.everyReviewNamedLiftPerformed == false) {
+                found += "set ${ai.setId}: filmed as ${ai.filmedAsLift}; an AI review no longer names the lift performed " +
+                    "(${ai.expectedLift})"
+            }
+            if (baseline.aiComparedWithEarlierSets[key] == true && ai.comparedWithEarlierSets == false) {
+                found += "set ${ai.setId}: the AI review no longer compares the set with earlier sets"
+            }
+        }
         for (row in rows) {
             val key = row.setId.toString()
             val before = baseline.verdicts[key]
@@ -369,14 +417,19 @@ object SavedSetEval {
                 if (raw.isString) runCatching { json.parseToJsonElement(raw.content).jsonObject }.getOrNull() else null
             else -> null
         }
-        val latest = stored.reports
-            .filter { it.mode != "rules_only" && reviewObject(it) != null }
-            .maxByOrNull { it.reportId } ?: return null
+        fun liftNamedBy(review: kotlinx.serialization.json.JsonObject): LiftType? =
+            runCatching { review["detected_lift"]?.jsonPrimitive?.content }.getOrNull()
+                ?.let { GeminiContract.parseDetectedLift(it) }
+        val aiReviews = stored.reports.filter { it.mode != "rules_only" && reviewObject(it) != null }
+        val latest = aiReviews.maxByOrNull { it.reportId } ?: return null
         val obj = reviewObject(latest) ?: return null
         val aiReps = runCatching { obj["observed_rep_count"]?.jsonPrimitive?.intOrNull }.getOrNull()
-        val aiLift = runCatching { obj["detected_lift"]?.jsonPrimitive?.content }.getOrNull()
-            ?.let { GeminiContract.parseDetectedLift(it) }
+        val aiLift = liftNamedBy(obj)
         val expectedReps = truth.repsInStoredClip ?: truth.performedReps
+        // FB-4: a review made while the wrong lift was selected is the hard case; one made after the app corrected
+        // the lift must still agree. So every stored review that named a lift is held to the lift performed.
+        val liftsNamed = if (truth.filmedAsLift != null) aiReviews.mapNotNull { r -> reviewObject(r)?.let(::liftNamedBy) } else emptyList()
+        val comparison = runCatching { obj["progress_vs_previous"]?.jsonPrimitive?.contentOrNull }.getOrNull()
         return SavedSetAiRow(
             setId = truth.setId,
             model = latest.model,
@@ -385,23 +438,46 @@ object SavedSetEval {
             repsCorrect = if (expectedReps != null && aiReps != null) aiReps == expectedReps else null,
             expectedLift = truth.lift,
             aiLift = aiLift,
-            liftCorrect = aiLift?.let { it == truth.lift }
+            liftCorrect = aiLift?.let { it == truth.lift },
+            filmedAsLift = truth.filmedAsLift,
+            everyReviewNamedLiftPerformed = if (liftsNamed.isEmpty()) null else liftsNamed.all { it == truth.lift },
+            comparedWithEarlierSets = if (truth.expectsProgressNote) !comparison.isNullOrBlank() else null
         )
     }
 
     fun formatAiTable(rows: List<SavedSetAiRow>): String {
         val sb = StringBuilder()
-        sb.append("AI review answers stored with the dataset (reported, not gated):\n")
-        sb.append(String.format(Locale.US, "%4s %-18s %8s %6s %7s %-15s %s%n", "set", "model", "inClip", "aiReps", "repsOk", "aiLift", "liftOk"))
+        sb.append(
+            "AI review answers stored with the dataset (rep count and lift are reported; on sets filmed with the wrong " +
+                "lift selected the lift, and where expected the comparison with earlier sets, are held to the baseline):\n"
+        )
+        sb.append(
+            String.format(
+                Locale.US, "%4s %-18s %8s %6s %7s %-15s %-7s %-15s %-9s %s%n",
+                "set", "model", "inClip", "aiReps", "repsOk", "aiLift", "liftOk", "filmedAs", "allNamed", "compared"
+            )
+        )
         for (r in rows) {
             sb.append(
                 String.format(
-                    Locale.US, "%4d %-18s %8s %6s %7s %-15s %s%n",
+                    Locale.US, "%4d %-18s %8s %6s %7s %-15s %-7s %-15s %-9s %s%n",
                     r.setId, r.model.take(18), r.expectedRepsInClip?.toString() ?: "-", r.aiReps?.toString() ?: "-",
-                    r.repsCorrect?.toString() ?: "-", r.aiLift?.name ?: "-", r.liftCorrect?.toString() ?: "-"
+                    r.repsCorrect?.toString() ?: "-", r.aiLift?.name ?: "-", r.liftCorrect?.toString() ?: "-",
+                    r.filmedAsLift?.name ?: "-", r.everyReviewNamedLiftPerformed?.toString() ?: "-",
+                    r.comparedWithEarlierSets?.toString() ?: "-"
                 )
             )
         }
+        val wrongLift = rows.filter { it.everyReviewNamedLiftPerformed != null }
+        val compared = rows.filter { it.comparedWithEarlierSets != null }
+        sb.append(
+            String.format(
+                Locale.US, "Wrong lift selected: every AI review named the lift performed on %d/%d sets; " +
+                    "comparison with earlier sets present on %d/%d sets%n",
+                wrongLift.count { it.everyReviewNamedLiftPerformed == true }, wrongLift.size,
+                compared.count { it.comparedWithEarlierSets == true }, compared.size
+            )
+        )
         val repsScored = rows.filter { it.repsCorrect != null }
         val liftScored = rows.filter { it.liftCorrect != null }
         sb.append(
@@ -442,16 +518,18 @@ object SavedSetEval {
         out(formatTable(rows))
         // FB-9: the AI side, when the dataset's stored reviews were synced.
         val reportsDir = File(File(datasetDir, truth.datasetVersion), "reports")
-        if (reportsDir.isDirectory) {
-            val aiRows = truth.sets.mapNotNull { set ->
+        val aiRows = if (reportsDir.isDirectory) {
+            truth.sets.mapNotNull { set ->
                 val file = File(reportsDir, "set_${set.setId}.json")
                 if (!file.exists()) return@mapNotNull null
                 runCatching { evaluateStoredAiAnswers(set, parseStoredAiReports(file.readText())) }.getOrNull()
             }
-            if (aiRows.isNotEmpty()) out(formatAiTable(aiRows))
+        } else {
+            emptyList()
         }
+        if (aiRows.isNotEmpty()) out(formatAiTable(aiRows))
         if (writeBaseline) {
-            baselineFile.writeText(encodeBaseline(baselineOf(truth.datasetVersion, rows)))
+            baselineFile.writeText(encodeBaseline(baselineOf(truth.datasetVersion, rows, aiRows)))
             out("Baseline written to ${baselineFile.path}")
             return EXIT_OK
         }
@@ -459,7 +537,17 @@ object SavedSetEval {
             out("No baseline at ${baselineFile.path}; run with -PwriteBaseline to create one.")
             return EXIT_OK
         }
-        val found = regressions(parseBaseline(baselineFile.readText()), rows)
+        val baseline = parseBaseline(baselineFile.readText())
+        val aiKeysInBaseline = baseline.aiNamedLiftWhenWrongLiftSelected.keys + baseline.aiComparedWithEarlierSets.keys
+        val aiKeysScored = aiRows.map { it.setId.toString() }.toSet()
+        val unscored = aiKeysInBaseline - aiKeysScored
+        if (unscored.isNotEmpty()) {
+            out(
+                "AI checks not run for sets ${unscored.sorted().joinToString(", ")}: their stored reviews are missing " +
+                    "under ${reportsDir.path} (scripts/sync-eval-dataset.sh fetches them)."
+            )
+        }
+        val found = regressions(baseline, rows, aiRows)
         if (found.isEmpty()) {
             out("No regressions against the baseline.")
             return EXIT_OK

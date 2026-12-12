@@ -552,4 +552,115 @@ class BarbellPlateTrackerTest {
         assertEquals("HIGH", parsedSmall.diameterConfidence)
         assertEquals(parsedSmall, PlateAnchorContract.decode(PlateAnchorContract.encode(parsedSmall)))
     }
+
+    // ---- PLT-9: the 16 s limit applies to the movement, not to the standing time around it ----
+
+    /** Builds a 30 fps plate path from (start depth cm, end depth cm, duration ms) pieces; depth 0 is the top. */
+    private fun platePath(scalePxPerCm: Double, pieces: List<Triple<Double, Double, Long>>): List<PlateTrackSample> {
+        val topY = 180.0
+        val samples = mutableListOf<PlateTrackSample>()
+        var tMs = 1_000L
+        for ((startCm, endCm, durationMs) in pieces) {
+            val steps = (durationMs / 33L).toInt().coerceAtLeast(1)
+            for (step in 0 until steps) {
+                val frac = step.toDouble() / steps
+                val depthCm = startCm + (endCm - startCm) * (0.5 - 0.5 * kotlin.math.cos(Math.PI * frac))
+                samples += PlateTrackSample(
+                    timestampMs = tMs,
+                    centerX = 120.0,
+                    centerY = topY + depthCm * scalePxPerCm,
+                    confidence = 0.85,
+                    locked = true
+                )
+                tMs += 33L
+            }
+        }
+        return samples
+    }
+
+    @Test
+    fun `PLT-9 a long stand before the first rep and long pauses do not cost a rep`() {
+        // The Nov 30 9:07 PM squat pattern: the lifter stands 14 s under the bar, then does 4 reps with 4.5 s pauses.
+        // Turning point to turning point the first cycle spans 18 s; the movement itself lasts about 4 s.
+        val scalePxPerCm = 2.0
+        val pieces = mutableListOf(Triple(0.0, 0.0, 14_000L))
+        repeat(4) {
+            pieces += Triple(0.0, 62.0, 2_000L)
+            pieces += Triple(62.0, 62.0, 100L)
+            pieces += Triple(62.0, 0.0, 2_200L)
+            pieces += Triple(0.0, 0.0, 4_500L)
+        }
+        val samples = platePath(scalePxPerCm, pieces)
+
+        val reps = BarbellPlateTracker.segmentRepsFromTrajectory(samples, LiftType.BACK_SQUAT, scalePxPerCm)
+        assertEquals(4, reps.size)
+        // The first rep is cut to the movement: it starts after the 14 s stand and lasts about 4.3 s.
+        assertTrue("rep 1 starts at ${reps[0].startMs}", reps[0].startMs in 14_500L..15_400L)
+        assertTrue("rep 1 lasts ${reps[0].endMs - reps[0].startMs}", (reps[0].endMs - reps[0].startMs) in 3_800L..4_900L)
+
+        // End to end through the tracker's rep extraction: 4 usable reps.
+        val endMs = samples.last().timestampMs + 33L
+        val result = BarbellPlateTracker.extractReps(
+            samples = samples,
+            repWindowsRawMs = emptyList(),
+            liftType = LiftType.BACK_SQUAT,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, endMs, RestCompressionTable.identity(endMs)),
+            thresholds = ThresholdConfig.DEFAULTS,
+            anchorBox = PlateAnchorBox(
+                timestampMs = 16_000L, left = 0.3, top = 0.3, right = 0.5, bottom = 0.5,
+                isStandard45cm = true, estimatedDiameterCm = 45.0, diameterConfidence = "HIGH"
+            ),
+            preferWaveSegmentation = true
+        )
+        assertTrue("Expected usable wave result, got ${result.rejectionReason}", result.usable)
+        assertEquals(4, result.reps.size)
+    }
+
+    @Test
+    fun `PLT-9 a movement longer than the limit is still rejected and both duration limits are thresholds`() {
+        val scalePxPerCm = 2.0
+        // Three normal 40 cm reps, then one "rep" whose descent and ascent take 20.5 s (about 17 s once the slow
+        // first and last 2.5 cm are trimmed off), then one more normal rep.
+        val slowPieces = mutableListOf(Triple(0.0, 0.0, 1_000L))
+        repeat(3) {
+            slowPieces += Triple(0.0, 40.0, 1_500L)
+            slowPieces += Triple(40.0, 0.0, 1_500L)
+            slowPieces += Triple(0.0, 0.0, 1_000L)
+        }
+        slowPieces += Triple(0.0, 40.0, 10_500L)
+        slowPieces += Triple(40.0, 0.0, 10_000L)
+        slowPieces += Triple(0.0, 0.0, 1_000L)
+        slowPieces += Triple(0.0, 40.0, 1_500L)
+        slowPieces += Triple(40.0, 0.0, 1_500L)
+        slowPieces += Triple(0.0, 0.0, 1_000L)
+        val slow = platePath(scalePxPerCm, slowPieces)
+        assertEquals(4, BarbellPlateTracker.segmentRepsFromTrajectory(slow, LiftType.BACK_SQUAT, scalePxPerCm).size)
+        val patient = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("pltWaveMaxRepDurationMs" to 20_000.0))
+        assertEquals(5, BarbellPlateTracker.segmentRepsFromTrajectory(slow, LiftType.BACK_SQUAT, scalePxPerCm, patient).size)
+
+        // Three normal reps with a 50 cm dip squeezed into under half a second straight after the second one.
+        val fastPieces = mutableListOf(Triple(0.0, 0.0, 1_000L))
+        fastPieces += Triple(0.0, 40.0, 1_500L)
+        fastPieces += Triple(40.0, 0.0, 1_500L)
+        fastPieces += Triple(0.0, 0.0, 1_000L)
+        fastPieces += Triple(0.0, 40.0, 1_500L)
+        fastPieces += Triple(40.0, 0.0, 1_500L)
+        fastPieces += Triple(0.0, 50.0, 231L)
+        fastPieces += Triple(50.0, 0.0, 231L)
+        fastPieces += Triple(0.0, 40.0, 1_500L)
+        fastPieces += Triple(40.0, 0.0, 1_500L)
+        fastPieces += Triple(0.0, 0.0, 1_000L)
+        val fast = platePath(scalePxPerCm, fastPieces)
+        assertEquals(3, BarbellPlateTracker.segmentRepsFromTrajectory(fast, LiftType.BACK_SQUAT, scalePxPerCm).size)
+        val jumpy = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("pltWaveMinRepDurationMs" to 200.0))
+        assertEquals(4, BarbellPlateTracker.segmentRepsFromTrajectory(fast, LiftType.BACK_SQUAT, scalePxPerCm, jumpy).size)
+
+        val map = ThresholdConfig.DEFAULTS.toMap()
+        assertEquals(650.0, map["pltWaveMinRepDurationMs"]!!, 1e-9)
+        assertEquals(16_000.0, map["pltWaveMaxRepDurationMs"]!!, 1e-9)
+        assertEquals(20_000.0, patient.pltWaveMaxRepDurationMs, 1e-9)
+        assertEquals(200.0, jumpy.pltWaveMinRepDurationMs, 1e-9)
+    }
 }

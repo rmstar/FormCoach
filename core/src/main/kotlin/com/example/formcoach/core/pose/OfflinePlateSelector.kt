@@ -29,8 +29,73 @@ data class ScoredPlateCandidate(
 )
 
 /**
- * PLT-14 / PLT-15 / PLT-17: Pure-Kotlin post-processing, physical geometry & motion-energy gating,
- * offline plate-diameter calibration, and manual 1-tap anchor box construction.
+ * PLT-14: where the tracked lifter's shoulders, hips, knees and ankles are in the upright stored video
+ * (normalized `[0.0, 1.0]`, the coordinates of [RawPlateDetection]). A group is empty when none of its joints was seen.
+ */
+data class LifterJointPoints(
+    val shoulders: List<Point2D> = emptyList(),
+    val hips: List<Point2D> = emptyList(),
+    val knees: List<Point2D> = emptyList(),
+    val ankles: List<Point2D> = emptyList()
+) {
+    val groups: List<List<Point2D>> get() = listOf(shoulders, hips, knees, ankles)
+
+    /** True when at least one shoulder, one hip, one knee and one ankle were seen. */
+    val allGroupsSeen: Boolean get() = groups.all { it.isNotEmpty() }
+}
+
+/**
+ * PLT-14: what one candidate frame offers: its best moving plate, and how many moving plate-shaped boxes were
+ * dropped because they are the lifter or bigger than any plate.
+ */
+data class PlateFrameSelection(
+    val best: ScoredPlateCandidate?,
+    val droppedAsNotPlate: Int
+) {
+    /** True when those checks removed every moving plate-shaped box of the frame. */
+    val emptiedByChecks: Boolean get() = best == null && droppedAsNotPlate > 0
+}
+
+/**
+ * PLT-14: the order in which candidate frames are looked at. It starts with the first
+ * [OfflinePlateSelector.MAX_INITIAL_CANDIDATE_FRAMES] candidates. When the lifter/size checks leave one of those
+ * frames without a plate ([retryLater]), the frames `pltOfflineRetryStepMs` and twice that later are looked at next,
+ * up to `pltOfflineMaxExtraFrames` extra frames in total and never past [lastUsableTimestampMs].
+ */
+class PlateCandidateFrameQueue(
+    candidateTimestampsMs: List<Long>,
+    private val lastUsableTimestampMs: Long,
+    private val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+) {
+    private val initial: Set<Long> = candidateTimestampsMs.take(OfflinePlateSelector.MAX_INITIAL_CANDIDATE_FRAMES).toSet()
+    private val queue: MutableList<Long> = candidateTimestampsMs.take(OfflinePlateSelector.MAX_INITIAL_CANDIDATE_FRAMES).toMutableList()
+    private var nextIndex = 0
+    private var extraLeft = thresholds.pltOfflineMaxExtraFrames.toInt().coerceAtLeast(0)
+
+    /** How many frames have been handed out so far. */
+    val framesLookedAt: Int get() = nextIndex
+
+    /** The next frame to look at, or null when there is none left. */
+    fun next(): Long? = queue.getOrNull(nextIndex)?.also { nextIndex++ }
+
+    /** Call for the frame just handed out when the checks removed all of its moving plate-shaped boxes. */
+    fun retryLater(timestampMs: Long) {
+        if (timestampMs !in initial || extraLeft <= 0) return
+        val stepMs = thresholds.pltOfflineRetryStepMs.toLong()
+        if (stepMs <= 0L) return
+        val extras = (1..OfflinePlateSelector.RETRY_STEPS_PER_FRAME)
+            .map { timestampMs + it * stepMs }
+            .filter { it <= lastUsableTimestampMs && it !in queue }
+            .take(extraLeft)
+        extraLeft -= extras.size
+        queue.addAll(nextIndex, extras)
+    }
+}
+
+/**
+ * PLT-14 / PLT-15 / PLT-17: Pure-Kotlin post-processing, physical geometry & motion-energy gating, the
+ * "this box is the lifter" and size checks, offline plate-diameter calibration, and manual 1-tap anchor box
+ * construction.
  *
  * Kept strictly free of Android/ONNX dependencies in `:core` for full JVM unit testing (`>= 90%` coverage).
  */
@@ -44,6 +109,24 @@ object OfflinePlateSelector {
     private const val MAX_BOX_WIDTH_FRAC = 0.34
     private const val MIN_PIXEL_ASPECT_RATIO = 0.28
     private const val MAX_PIXEL_ASPECT_RATIO = 1.45
+
+    /** PLT-14: candidate frames a plate search starts with (before any retry frames). */
+    const val MAX_INITIAL_CANDIDATE_FRAMES: Int = 3
+
+    /** PLT-14: later frames tried for each candidate frame the lifter/size checks left empty (one and two steps on). */
+    const val RETRY_STEPS_PER_FRAME: Int = 2
+
+    /** PLT-17: label prefix of a pick the lifter made by hand; such a pick is never second-guessed. */
+    const val MANUAL_ANCHOR_LABEL_PREFIX: String = "manual "
+
+    /** PLT-14: the box holds the lifter's shoulders, hips, knees and ankles. */
+    const val REJECTION_LIFTER_BOX: String = "lifter_box"
+
+    /** PLT-14: the box works out taller than any plate at the lifter's known size. */
+    const val REJECTION_OVERSIZE_BOX: String = "oversize_box"
+
+    /** A pose scale below this (frame-height fraction per cm) is treated as unknown. */
+    private const val MIN_USABLE_POSE_SCALE_NORM_PER_CM = 0.0005
 
     /**
      * PLT-14: Decodes raw D-FINE ONNX outputs (`logits` of length `N`, `predBoxes` of length `N * 4` in
@@ -103,29 +186,152 @@ object OfflinePlateSelector {
     }
 
     /**
-     * PLT-14: Filters candidate detections by confidence, physical plate geometry, and local motion energy
-     * (eliminating stationary storage plates on racks/weight trees), then picks the closest moving barbell plate.
+     * PLT-14: the tracked lifter's shoulders, hips, knees and ankles from the pose frame nearest [timestampRawMs]
+     * (raw recording time, REC-4), mapped into the upright stored video. The pose frame and the video share the same
+     * centre and the same scale along the side both show in full, so a wider pose frame (the 4:3 analysis stream
+     * beside a 9:16 recording) is cropped left and right, and a taller one top and bottom.
+     * Null when no frame with a lifter lies within `pltOfflineLifterPoseMaxGapMs`.
      */
-    fun selectBestMovingPlate(
+    fun lifterJointsAt(
+        frames: List<PoseFrame>,
+        timestampRawMs: Long,
+        videoAspectWOverH: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): LifterJointPoints? {
+        if (!videoAspectWOverH.isFinite() || videoAspectWOverH <= 0.0) return null
+        val maxGapMs = thresholds.pltOfflineLifterPoseMaxGapMs
+        var nearest: PoseFrame? = null
+        var nearestGapMs = Long.MAX_VALUE
+        for (f in frames) {
+            if (f.numPosesDetected < 1 || f.imageLandmarks.isEmpty() || f.frameWidthPx <= 0 || f.frameHeightPx <= 0) continue
+            val gapMs = abs(f.timestampMs - timestampRawMs)
+            if (gapMs <= maxGapMs && gapMs < nearestGapMs) {
+                nearest = f
+                nearestGapMs = gapMs
+            }
+        }
+        val frame = nearest ?: return null
+        val poseAspect = frame.frameWidthPx.toDouble() / frame.frameHeightPx.toDouble()
+        val xScale = if (poseAspect > videoAspectWOverH) poseAspect / videoAspectWOverH else 1.0
+        val yScale = if (poseAspect < videoAspectWOverH) videoAspectWOverH / poseAspect else 1.0
+        val minVisibility = thresholds.pltOfflineLifterJointMinVisibility
+        fun seen(vararg joints: LandmarkIndex): List<Point2D> = joints.mapNotNull { joint ->
+            val lm = frame.imageLandmarks.getOrNull(joint.index) ?: return@mapNotNull null
+            if (lm.visibility < minVisibility || !lm.x.isFinite() || !lm.y.isFinite()) {
+                null
+            } else {
+                Point2D(0.5 + (lm.x - 0.5) * xScale, 0.5 + (lm.y - 0.5) * yScale)
+            }
+        }
+        return LifterJointPoints(
+            shoulders = seen(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER),
+            hips = seen(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP),
+            knees = seen(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE),
+            ankles = seen(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE)
+        )
+    }
+
+    /**
+     * PLT-14: a box that holds a shoulder, a hip, a knee and an ankle of the tracked lifter is the lifter, not a
+     * plate. A plate is centred on the bar, so it can cover part of the body (a squat plate the shoulders, hips and
+     * knees; a deadlift plate the hips, knees and ankles) but not all four. False when any of the four was not seen.
+     */
+    fun isLifterBox(left: Double, top: Double, right: Double, bottom: Double, lifterJoints: LifterJointPoints?): Boolean {
+        if (lifterJoints == null || !lifterJoints.allGroupsSeen) return false
+        return lifterJoints.groups.all { group -> group.any { it.x in left..right && it.y in top..bottom } }
+    }
+
+    /**
+     * PLT-14 / PLT-15: why a detected box cannot be a plate ([REJECTION_LIFTER_BOX] or [REJECTION_OVERSIZE_BOX]),
+     * or null when it can. The size check needs the lifter's standing size (`poseSizeReliable`).
+     */
+    fun plateBoxRejection(
+        left: Double,
+        top: Double,
+        right: Double,
+        bottom: Double,
+        lifterJoints: LifterJointPoints?,
+        poseScaleNormPerCm: Double?,
+        poseSizeReliable: Boolean,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): String? {
+        if (isLifterBox(left, top, right, bottom, lifterJoints)) return REJECTION_LIFTER_BOX
+        if (poseSizeReliable && poseScaleNormPerCm != null && poseScaleNormPerCm.isFinite() &&
+            poseScaleNormPerCm > MIN_USABLE_POSE_SCALE_NORM_PER_CM
+        ) {
+            val impliedHeightCm = (bottom - top).coerceAtLeast(0.0) / poseScaleNormPerCm
+            if (impliedHeightCm > thresholds.pltOfflineMaxPlateHeightCm) return REJECTION_OVERSIZE_BOX
+        }
+        return null
+    }
+
+    /** PLT-17: true for a pick the lifter made by hand ([buildManualAnchorBox]). */
+    fun isManualAnchor(anchor: PlateAnchorBox): Boolean = anchor.label.startsWith(MANUAL_ANCHOR_LABEL_PREFIX)
+
+    /**
+     * PLT-15 / PLT-16: the same checks for a pick that was found automatically (saved earlier, on-device or by the
+     * cloud locator). A pick made by hand is always kept.
+     */
+    fun automaticAnchorRejection(
+        anchor: PlateAnchorBox,
+        lifterJoints: LifterJointPoints?,
+        poseScaleNormPerCm: Double?,
+        poseSizeReliable: Boolean,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): String? = if (isManualAnchor(anchor)) {
+        null
+    } else {
+        plateBoxRejection(
+            anchor.left, anchor.top, anchor.right, anchor.bottom,
+            lifterJoints, poseScaleNormPerCm, poseSizeReliable, thresholds
+        )
+    }
+
+    /**
+     * PLT-14: Filters one frame's detections by confidence, physical plate geometry and local motion energy
+     * (eliminating stationary storage plates on racks/weight trees), drops moving plate-shaped boxes that are the
+     * lifter or bigger than any plate ([plateBoxRejection]), then picks the closest moving barbell plate.
+     */
+    fun selectMovingPlateInFrame(
         candidates: List<RawPlateDetection>,
         imageWidthPx: Int,
         imageHeightPx: Int,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
-    ): ScoredPlateCandidate? {
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        lifterJoints: LifterJointPoints? = null,
+        poseScaleNormPerCm: Double? = null,
+        poseSizeReliable: Boolean = false
+    ): PlateFrameSelection {
         var best: ScoredPlateCandidate? = null
+        var dropped = 0
         val minScore = thresholds.pltOfflineMinScore
         val minMotion = thresholds.pltOfflineMinMotionEnergy
         for (det in candidates) {
             if (det.score < minScore) continue
             if (det.motionEnergy < minMotion) continue
             if (!isValidPlateGeometry(det, imageWidthPx, imageHeightPx)) continue
+            val rejection = plateBoxRejection(
+                det.left, det.top, det.right, det.bottom,
+                lifterJoints, poseScaleNormPerCm, poseSizeReliable, thresholds
+            )
+            if (rejection != null) {
+                dropped++
+                continue
+            }
             val rank = det.score * min(det.motionEnergy, 35.0) * (0.6 + 2.5 * det.heightFrac)
             if (best == null || rank > best.rank) {
                 best = ScoredPlateCandidate(det, rank)
             }
         }
-        return best
+        return PlateFrameSelection(best, dropped)
     }
+
+    /** PLT-14: [selectMovingPlateInFrame] without the lifter/size checks; returns only the chosen plate. */
+    fun selectBestMovingPlate(
+        candidates: List<RawPlateDetection>,
+        imageWidthPx: Int,
+        imageHeightPx: Int,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): ScoredPlateCandidate? = selectMovingPlateInFrame(candidates, imageWidthPx, imageHeightPx, thresholds).best
 
     /** Returns true when a single frame already has a crisp, high-motion plate hit and no more frames need scanning. */
     fun shouldEarlyExit(
@@ -152,7 +358,9 @@ object OfflinePlateSelector {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): PlateAnchorBox {
         val stdCm = thresholds.pltStandardPlateDiameterCm
-        if (poseSizeReliable && poseScaleNormPerCm != null && poseScaleNormPerCm.isFinite() && poseScaleNormPerCm > 0.0005) {
+        if (poseSizeReliable && poseScaleNormPerCm != null && poseScaleNormPerCm.isFinite() &&
+            poseScaleNormPerCm > MIN_USABLE_POSE_SCALE_NORM_PER_CM
+        ) {
             val impliedCm = candidate.heightFrac / poseScaleNormPerCm
             return when {
                 impliedCm in 35.0..55.0 -> PlateAnchorBox(
@@ -247,7 +455,7 @@ object OfflinePlateSelector {
             right = (cx + rx).coerceIn(0.02, 1.0),
             bottom = (cy + ry).coerceIn(0.02, 1.0),
             isStandard45cm = isStd,
-            label = "manual ${clampedDiam.roundToInt()}cm plate",
+            label = "$MANUAL_ANCHOR_LABEL_PREFIX${clampedDiam.roundToInt()}cm plate",
             estimatedDiameterCm = clampedDiam,
             diameterConfidence = "HIGH"
         )
