@@ -101,6 +101,7 @@ The new eval sets score as follows on the phone's body-tracking replay: Nov 28 8
 - **The Nov 21 6:41 PM wrong-lift set cannot be scored**: its stored review predates the `detected_lift` field. Only the Nov 30 9:18 PM set is scored for now.
 - **Stored reviews only.** The two AI checks score reviews that already exist. Sending a saved video to a model again (`FB-9`) is not built.
 - **Older inline constants remain** in `OfflinePlateSelector` (frame-fraction size limits, aspect-ratio limits, ranking weights) and `OnnxDfinePlateDetector` (motion frame spacing). They were not touched and are not in Settings.
+- **Found on 2026-12-12: the two re-measures changed the rule-based faults of both Nov 30 sets.** The phone check above compared rep counts, speeds and the saved pick, not the fault rows. A re-measure evaluates the form rules without the camera view angle (`OfflinePosePass.trackPlateForExistingSet`; the fault is older than this milestone). Both sets were filmed from behind. Their front/rear entries ("knees caved", "hips shifted") were replaced by side-view entries ("heels lifted", "bar drifted forward", "hips rose faster"), which are switched off for that view on a first analysis. This goes against `CUE-7`. Details in `docs/milestones/M_PLT5.md`.
 
 ## PRD Section 19 items encountered
 - **Evaluation corpus.** Fault labels are still at 0 (plan of record step 1 not started), so fault-level accuracy cannot be measured for body tracking, the plate path or the AI review. Rep-count ground truth grew from 49 to 53 lifter-confirmed sets.
