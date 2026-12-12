@@ -41,6 +41,7 @@ On Nov 30 the owner did two back squat sets of 4 reps (9:07 PM and 9:18 PM, the 
 | `:app:verify16KbAlignment` | PASS, all 7 `arm64-v8a` libraries `p_align = 0x4000`, stored uncompressed |
 | `:app:checkNoAgplDependencies` | PASS |
 | `:app:checkNoRealMediaInRepo` | PASS |
+| On the Pixel 9: install and re-measure the two Nov 30 squat sets (2026-12-11) | PASS. Both sets went from 3 to 4 reps. Details below |
 
 No Gemini request, sampling rate, pose fps or media resolution changed in this milestone, so there are no new token, latency or fps figures.
 
@@ -65,18 +66,34 @@ The new eval sets score as follows on the phone's body-tracking replay: Nov 28 8
   - The replay scripts and their output are in the session scratch folder, outside the repository.
 - **Baseline diff.** Writing the v5 baseline changed no existing entry; it added the four sets and the two new maps.
 
+### On the Pixel 9 (2026-12-11, build `0f9b68f`)
+- **Backup and install.** Database, write-ahead log and shared-memory file were copied off the phone together before the install (integrity check ok, version 11, 104 sets, 548 reps, 246 reports). The build's database schema is the phone's (version 11, same Room identity hash), so no migration ran. `adb install -r` kept the app data.
+- **Before re-measuring.** Both sets showed 3 reps and the new line "The AI review counted 4 reps; the phone measured 3. The phone's measurements are shown." "Re-measure from Barbell Plate" was offered on the plate-measured 9:07 PM set.
+- **Re-measure from Barbell Plate, both sets.**
+
+  | Set | Frames looked at | Plate search | Tracking | Tap to result | Result |
+  |---|---|---|---|---|---|
+  | Nov 30 9:07 PM (46 s clip) | 1 | 1.5 s | 39 s | about 75 s | 4 reps, locked on the plate in 100% of rep frames, 0.42 / 0.37 / 0.30 / 0.29 m/s |
+  | Nov 30 9:18 PM (54 s clip) | 3 | 4.3 s | 46 s | about 90 s | 4 reps, locked on the plate in 100% of rep frames, 0.42 / 0.35 / 0.34 / 0.32 m/s |
+
+  - On the 9:07 PM set the search looked at a frame where the lifter box out-ranks the plate without the new checks (Mac replay of the same frame with the old rules: lifter box, 3 reps). On the phone it returned the plate, the same box as the Mac replay with the new rules.
+  - On the 9:18 PM set the Mac replay picks the plate at these frames with the old rules as well. So this re-measure shows the path working on the phone, not the new check deciding the result; the old build's wrong pick for this set came from the search at set end.
+  - The picked boxes match the Mac replay (identical for the 9:07 PM set, within 0.5% of the frame width for the 9:18 PM set), as do the rep counts and the speeds (within 0.01 m/s).
+  - After the re-measure both sets show 4 reps in the review screen and in History, the AI-count line is gone, and the re-measure button is no longer offered on them.
+- **Nothing else changed.** Comparing the database before the install with the database after both re-measures: only these two sets differ (their reps, their saved plate pick, and the 9:18 PM set's source, now measured from the plate). No set, report or cue log was added or removed, the stored AI reviews are unchanged, and the settings file that holds the usage ledger is byte-identical, so no AI request was made. No crash was logged.
+- **Time on the phone.** The plate search cost about 1.5 s per frame looked at (1.5 s for 1 frame, 4.3 s for 3), so the worst case of this milestone, 3 starting frames plus 4 extra, is about 10 s. A whole re-measure took about 75 s and 90 s; roughly 30 to 35 s of that passed between the tap and the start of the plate search and 39 to 46 s went to tracking. Neither part was changed by this milestone, and the time before the search was not broken down further.
+- **What these two re-measures did not exercise** is listed under Known gaps.
+- The backup, the phone log and before/after screenshots are in the session scratch folder (`db_backup_pre_plt4_20261211_1731`, `live_pixel_check/dec11_plt4`), outside the repository.
+
 ## Not run
-- **On the Pixel 9: install and re-measure.** The phone was not connected on 2026-12-11. Steps:
-  1. Connect the phone. Copy `databases/formcoach.db`, `formcoach.db-wal` and `formcoach.db-shm` off it together (`adb exec-out run-as com.example.formcoach cat databases/<file>`), as a backup.
-  2. `./gradlew :app:installDebug`.
-  3. Open the Nov 30 9:07 PM squat. Expected before re-measuring: 3 reps and the line "The AI review counted 4 reps; the phone measured 3. The phone's measurements are shown." Open the set tools and tap "Re-measure from Barbell Plate". Expected: 4 reps, measured from the plate, and the line gone. Repeat for the Nov 30 9:18 PM squat. Expected: 4 reps.
-  4. `adb logcat -s OnnxDfinePlateDetector OfflinePosePass`: record the "Offline D-FINE hit … in N ms over K frames" line for both sets (time on the phone with the extra frames) and any "pick discarded (lifter_box)" line.
 - **`:app:connectedDebugAndroidTest`** — not run on the owner's Pixel 9 (it would replace the live app data). Manual steps: start an emulator, run `./gradlew :app:connectedDebugAndroidTest`.
 - **Live Gemini smoke test** — not run: no request changed. Manual steps if wanted: the manually triggered smoke test in `GeminiContractIntegrationTest` with an API key set.
 
 ## Known gaps
-- **The proof so far is a Mac replay**, not the phone (see Not run).
+- **On the phone, only the re-measure path was exercised.** A re-measure starts its plate search from the AI review's rep times. The search that runs when a set ends (it starts from the moments of most motion and is the one that failed on Nov 30), the extra-frame retry, the discarding of a saved pick, and the changed timing rule were not what decided these two re-measures: the saved picks of both sets carried no plate size, which the re-measure path never reuses; neither search needed an extra frame; and with the right plate picked at these frames the old timing rule also gives 4. Only the 9:07 PM set shows the new lifter check deciding a result on the phone. Those parts are covered by the tests and the Mac replay. The first check of the set-end path on the phone is the next squat set filmed from behind.
+- **The comparison across all 94 sets is a Mac replay**, not the phone.
 - **Three confirmed sets stay wrong when replayed through the plate path.** Nov 15 8:35 PM bench (the finder follows a stored plate on the rack: 3, the lifter did 7), Nov 16 12:35 PM squat (8, the lifter did 7), Nov 16 12:51 PM squat (neither method finds the single rep). Body tracking has the right count on the first two and the plate result would replace it. The counts stored on the phone for them are right, because they were recorded before plate tracking existed.
+- **Re-measuring is slow.** About 75 to 90 s per set on the Pixel 9 (see above). Not changed by this milestone.
 - **A third kind of wrong box, the lifter's upper body, is not caught.** Seen once (Nov 29 9:28 PM deadlift), only when the search starts from the AI's rep times; the stored count is right.
 - **When the lifter check cannot run.** In 20 of the 210 frame checks of the replay, body tracking had no lifter (6) or a hidden joint (14). The size limit only helps when the standing size is known (56 of the 94 sets).
 - **No automatic real-video check for the plate path.** The saved-set eval replays body tracking only. Against a later change, this fix is guarded by unit tests on made-up data, not by the owner's sets.
