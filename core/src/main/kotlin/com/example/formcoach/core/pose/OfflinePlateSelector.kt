@@ -119,6 +119,15 @@ object OfflinePlateSelector {
     /** PLT-17: label prefix of a pick the lifter made by hand; such a pick is never second-guessed. */
     const val MANUAL_ANCHOR_LABEL_PREFIX: String = "manual "
 
+    /** PLT-15: label prefix of every pick the phone found by itself ([buildOfflineAnchorBox]). */
+    const val ON_DEVICE_LABEL_PREFIX: String = "on-device"
+
+    /** PLT-15: label of a plate found on the phone and measured with the standard plate diameter. */
+    const val STANDARD_PLATE_LABEL: String = "on-device 45cm plate"
+
+    /** PLT-15: label of a pick without a usable plate ruler; the tracker then uses the lifter's standing height. */
+    const val STANDING_HEIGHT_LABEL: String = "on-device plate (standing height)"
+
     /** PLT-14: the box holds the lifter's shoulders, hips, knees and ankles. */
     const val REJECTION_LIFTER_BOX: String = "lifter_box"
 
@@ -268,6 +277,39 @@ object OfflinePlateSelector {
     /** PLT-17: true for a pick the lifter made by hand ([buildManualAnchorBox]). */
     fun isManualAnchor(anchor: PlateAnchorBox): Boolean = anchor.label.startsWith(MANUAL_ANCHOR_LABEL_PREFIX)
 
+    /** PLT-15: true for a pick the phone found by itself ([buildOfflineAnchorBox]), not the cloud locator or the lifter. */
+    fun isOnDeviceAnchor(anchor: PlateAnchorBox): Boolean = anchor.label.startsWith(ON_DEVICE_LABEL_PREFIX)
+
+    /**
+     * PLT-15 / PLT-16: true when the set was measured with the lifter's standing height although a plate had been
+     * found on the phone ([STANDING_HEIGHT_LABEL]). Until 2026-12-11 that happened to every plate that worked out
+     * bigger than 55 cm, which is any plate nearer the camera than the lifter; such a set reads too fast and is
+     * offered a re-measure.
+     */
+    fun wasMeasuredWithStandingHeight(anchor: PlateAnchorBox?): Boolean =
+        anchor != null && anchor.label == STANDING_HEIGHT_LABEL && !anchor.isStandard45cm && anchor.estimatedDiameterCm == null
+
+    /**
+     * PLT-15: a saved pick that the phone found by itself gets its ruler worked out again with the current rule
+     * before it is used again, so a ruler chosen by an older rule is not carried forward. The box and its time are
+     * kept. Picks from the cloud locator and picks made by hand are returned as they are.
+     */
+    fun withCurrentRuler(
+        anchor: PlateAnchorBox,
+        poseScaleNormPerCm: Double?,
+        poseSizeReliable: Boolean,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): PlateAnchorBox {
+        if (!isOnDeviceAnchor(anchor)) return anchor
+        return buildOfflineAnchorBox(
+            timestampMs = anchor.timestampMs,
+            candidate = RawPlateDetection(anchor.left, anchor.top, anchor.right, anchor.bottom, score = 1.0, motionEnergy = 0.0),
+            poseScaleNormPerCm = poseScaleNormPerCm,
+            poseSizeReliable = poseSizeReliable,
+            thresholds = thresholds
+        )
+    }
+
     /**
      * PLT-15 / PLT-16: the same checks for a pick that was found automatically (saved earlier, on-device or by the
      * cloud locator). A pick made by hand is always kept.
@@ -341,14 +383,22 @@ object OfflinePlateSelector {
         candidate.detection.motionEnergy >= thresholds.pltOfflineEarlyExitMotion
 
     /**
-     * PLT-15: Converts an offline-detected moving plate box into a calibrated [PlateAnchorBox] supporting
-     * ALL plate sizes (45 cm bumpers/45 lb iron AND smaller 35/25/10/5 lb metal plates):
-     * - When steady standing pose scale is available (`poseSizeReliable`), computes `impliedDiameterCm`:
-     *   - `35..55 cm` -> locks onto the exact `45 cm` Olympic plate ruler (`isStandard45cm = true`).
-     *   - `12..34.9 cm` -> marks small plate (`MEDIUM`) so Tier 2/3 uses the verified standing-height scale.
-     *   - Outside `12..55 cm` -> marks `LOW` so Tier 3 falls back to steady standing-height scale.
-     * - When standing height is unavailable (e.g., occluded bench while offline), uses the configurable
-     *   Settings default (`pltOfflineDefaultPlateDiameterCm`, default `45.0 cm`; `0.0` enables strict CUE-7 rejection).
+     * PLT-15: turns a moving plate box found on the phone into a [PlateAnchorBox] with its ruler.
+     *
+     * The plate itself is the ruler: a plate found automatically is taken as a standard plate
+     * (`pltStandardPlateDiameterCm`, 45 cm). The lifter's standing size cannot settle the plate's size, because the
+     * plate is not at the lifter's distance from the camera: the near plate is closer and looks bigger, a plate on the
+     * far end of the bar looks smaller (real 45 cm plates worked out at 34 to 84 cm on the owner's sets). The standing
+     * size is therefore used only to catch a box that is clearly too small:
+     * - at or above `pltOfflineSmallPlateBelowCm` (30 cm): a standard plate, whatever it works out at;
+     * - from `pltOfflineMinPlateCm` (12 cm) up to that: a small plate of the size it works out at, as before;
+     * - below `pltOfflineMinPlateCm`: no usable ruler (`LOW`), so the tracker falls back to the standing-height scale.
+     *
+     * When the standing size is not known (e.g. an occluded bench set), the Settings default
+     * (`pltOfflineDefaultPlateDiameterCm`, 45 cm; `0.0` enables strict CUE-7 rejection) is used, as before.
+     *
+     * Until 2026-12-11 a plate that worked out bigger than 55 cm was measured with the lifter's standing height
+     * ([STANDING_HEIGHT_LABEL]), which stretched every distance and speed by how much nearer the plate was.
      */
     fun buildOfflineAnchorBox(
         timestampMs: Long,
@@ -363,18 +413,18 @@ object OfflinePlateSelector {
         ) {
             val impliedCm = candidate.heightFrac / poseScaleNormPerCm
             return when {
-                impliedCm in 35.0..55.0 -> PlateAnchorBox(
+                impliedCm >= thresholds.pltOfflineSmallPlateBelowCm -> PlateAnchorBox(
                     timestampMs = timestampMs,
                     left = candidate.left,
                     top = candidate.top,
                     right = candidate.right,
                     bottom = candidate.bottom,
                     isStandard45cm = true,
-                    label = "on-device 45cm plate",
+                    label = STANDARD_PLATE_LABEL,
                     estimatedDiameterCm = stdCm,
                     diameterConfidence = "HIGH"
                 )
-                impliedCm in 12.0..34.9 -> PlateAnchorBox(
+                impliedCm >= thresholds.pltOfflineMinPlateCm -> PlateAnchorBox(
                     timestampMs = timestampMs,
                     left = candidate.left,
                     top = candidate.top,
@@ -392,7 +442,7 @@ object OfflinePlateSelector {
                     right = candidate.right,
                     bottom = candidate.bottom,
                     isStandard45cm = false,
-                    label = "on-device plate (standing height)",
+                    label = STANDING_HEIGHT_LABEL,
                     estimatedDiameterCm = null,
                     diameterConfidence = "LOW"
                 )
@@ -420,7 +470,7 @@ object OfflinePlateSelector {
             right = candidate.right,
             bottom = candidate.bottom,
             isStandard45cm = isStd,
-            label = if (isStd) "on-device 45cm plate" else "on-device ${defaultCm.roundToInt()}cm plate",
+            label = if (isStd) STANDARD_PLATE_LABEL else "on-device ${defaultCm.roundToInt()}cm plate",
             estimatedDiameterCm = if (isStd) stdCm else defaultCm.coerceIn(10.0, 44.9),
             diameterConfidence = "HIGH"
         )

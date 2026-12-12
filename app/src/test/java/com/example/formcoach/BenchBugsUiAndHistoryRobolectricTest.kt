@@ -28,6 +28,7 @@ import com.example.formcoach.ui.HistoryScreen
 import com.example.formcoach.ui.PostSetReviewScreen
 import com.example.formcoach.ui.SetReviewDetailState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -762,6 +763,106 @@ class BenchBugsUiAndHistoryRobolectricTest {
         composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_remeasure_from_plate").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(listOf(72L), clicked)
+    }
+
+    @Test
+    fun `PLT-16 a plate-measured set that was measured with the lifter's height offers the re-measure, a healthy one does not`() {
+        // The saved plate picks as the phone stores them: the first is from a set measured with the lifter's height
+        // (its plate looked bigger than 55 cm next to the lifter), the second has the plate's 45 cm ruler.
+        val standingHeightPick = """{"timestamp_ms":7140,"left":0.2725,"top":0.4221,"right":0.4249,"bottom":0.5536,"is_standard_45cm":false,"label":"on-device plate (standing height)","estimated_diameter_cm":null,"diameter_confidence":"LOW"}"""
+        val plateRulerPick = """{"timestamp_ms":8328,"left":0.344,"top":0.489,"right":0.513,"bottom":0.617,"is_standard_45cm":true,"label":"on-device 45cm plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
+        fun offered(source: String, pick: String?, aiDiffers: Boolean = false, video: Boolean = true, enabled: Boolean = true) =
+            SetAnalysisNotices.offersPlateRemeasure(source, video, aiDiffers, pick, enabled)
+        assertTrue(SetAnalysisNotices.plateMeasuredWithStandingHeight("PLATE_TRACKED", standingHeightPick))
+        assertFalse(SetAnalysisNotices.plateMeasuredWithStandingHeight("PLATE_TRACKED", plateRulerPick))
+        assertFalse(SetAnalysisNotices.plateMeasuredWithStandingHeight("PLATE_TRACKED", null))
+        assertFalse("a set measured from the body has no plate ruler to be wrong", SetAnalysisNotices.plateMeasuredWithStandingHeight("MEASURED", standingHeightPick))
+        assertTrue(offered("PLATE_TRACKED", standingHeightPick))
+        assertFalse(offered("PLATE_TRACKED", plateRulerPick))
+        assertTrue("the AI counting differently still offers it", offered("PLATE_TRACKED", plateRulerPick, aiDiffers = true))
+        assertTrue("a set not measured from the plate always gets it", offered("MEASURED", null))
+        assertTrue(offered("AI_ESTIMATE", null))
+        assertFalse("no video, nothing to measure", offered("PLATE_TRACKED", standingHeightPick, video = false))
+        assertFalse("plate tracking switched off", offered("MEASURED", null, enabled = false))
+
+        // On the screen: the Nov 29 incline bench set as stored, measured with the lifter's height.
+        val clicked = mutableListOf<Long>()
+        val set = benchSet(id = 91L, status = "analyzed", countOnlyReps = 0).copy(
+            lift = LiftType.BENCH_PRESS.name,
+            variant = LiftVariant.INCLINE_BENCH.name,
+            analysisSource = "PLATE_TRACKED",
+            analysisReason = "NONE",
+            videoUri = "/tmp/set_91_trimmed.mp4",
+            aiPlateBoxJson = standingHeightPick
+        )
+        val reps = listOf(
+            com.example.formcoach.data.db.RepEntity(
+                id = 1L,
+                setId = 91L,
+                repIndex = 1,
+                counted = true,
+                phaseTimestampsJson = """{"repStartMs":2000,"concentricStartMs":3200,"midPointMs":3200,"lockoutMs":4100,"eccentricStartMs":2000,"repEndMs":4100}""",
+                durationsJson = """{"eccentricSec":1.2,"concentricSec":0.9,"bottomDwellSec":0.1,"pauseAfterSec":0.5}""",
+                romCm = 61.0,
+                barPathJson = """[{"timeClipSec":2.0,"xCm":0.0,"yCm":0.0},{"timeClipSec":3.2,"xCm":1.5,"yCm":-61.0},{"timeClipSec":4.1,"xCm":0.0,"yCm":0.0}]""",
+                maxBarDeviationCm = 1.5,
+                peakVelocityMpS = 0.80,
+                meanVelocityMpS = 0.64,
+                anglesAtKeyInstantsJson = "{}",
+                hipShoulderRiseRatio = null,
+                faultsSummaryJson = "[]",
+                notEvaluatedJson = "[]",
+                isReference = true
+            )
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(
+                    setEntity = set,
+                    reps = reps,
+                    report = reportEntity(setId = 91L, mode = "deep", cameraFeedback = null)
+                ),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onMeasurePlateSpeed = { clicked += it },
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_remeasure_from_plate").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(listOf(91L), clicked)
+    }
+
+    @Test
+    fun `PLT-16 a plate-measured set with the plate's ruler and an agreeing AI count has no re-measure button`() {
+        val plateRulerPick = """{"timestamp_ms":8328,"left":0.344,"top":0.489,"right":0.513,"bottom":0.617,"is_standard_45cm":true,"label":"on-device 45cm plate","estimated_diameter_cm":45.0,"diameter_confidence":"HIGH"}"""
+        val set = benchSet(id = 71L, status = "analyzed", countOnlyReps = 0).copy(
+            lift = LiftType.BENCH_PRESS.name,
+            variant = LiftVariant.INCLINE_BENCH.name,
+            analysisSource = "PLATE_TRACKED",
+            analysisReason = "NONE",
+            videoUri = "/tmp/set_71_trimmed.mp4",
+            aiPlateBoxJson = plateRulerPick
+        )
+        composeRule.setContent {
+            PostSetReviewScreen(
+                reviewState = SetReviewDetailState(setEntity = set, report = reportEntity(setId = 71L, mode = "deep", cameraFeedback = null)),
+                appSettings = ModelAndAppSettings(),
+                thresholds = ThresholdConfig.DEFAULTS,
+                hasApiKey = true,
+                onMeasurePlateSpeed = {},
+                onFeedback = { _, _ -> },
+                onExportFixture = {},
+                onBackToHome = {},
+                onGoToHistory = {}
+            )
+        }
+        composeRule.onNodeWithTag("btn_toggle_set_tools").performScrollTo().performClick()
+        assertTrue(composeRule.onAllNodesWithTag("btn_remeasure_from_plate", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
 
     @Test

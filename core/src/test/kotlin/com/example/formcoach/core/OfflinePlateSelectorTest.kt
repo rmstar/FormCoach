@@ -105,15 +105,29 @@ class OfflinePlateSelectorTest {
         assertEquals(22.5, a10.estimatedDiameterCm!!, 0.2)
         assertEquals("MEDIUM", a10.diameterConfidence)
 
-        // Out-of-range implied diameter falls back to LOW (Tier 3 standing height)
-        val aLow = OfflinePlateSelector.buildOfflineAnchorBox(
+        // A plate that works out at 70 cm next to the lifter is nearer the camera, not bigger: the 45 cm ruler.
+        // (Until 2026-12-11 this fell back to the standing-height scale.)
+        val aNear = OfflinePlateSelector.buildOfflineAnchorBox(
             timestampMs = 5_000L,
             candidate = det45,
             poseScaleNormPerCm = 0.15 / 70.0,
             poseSizeReliable = true
         )
+        assertTrue(aNear.isStandard45cm)
+        assertEquals(45.0, aNear.estimatedDiameterCm!!, 1e-6)
+        assertEquals("HIGH", aNear.diameterConfidence)
+
+        // A box that works out smaller than any plate has no usable ruler: LOW (Tier 3 standing height)
+        val aLow = OfflinePlateSelector.buildOfflineAnchorBox(
+            timestampMs = 5_000L,
+            candidate = det45,
+            poseScaleNormPerCm = 0.15 / 8.0,
+            poseSizeReliable = true
+        )
         assertFalse(aLow.isStandard45cm)
+        assertNull(aLow.estimatedDiameterCm)
         assertEquals("LOW", aLow.diameterConfidence)
+        assertEquals(OfflinePlateSelector.STANDING_HEIGHT_LABEL, aLow.label)
 
         // Occluded lifter (poseSizeReliable = false): uses pltOfflineDefaultPlateDiameterCm (default 45 cm)
         val aOccludedDefault = OfflinePlateSelector.buildOfflineAnchorBox(
@@ -138,6 +152,138 @@ class OfflinePlateSelectorTest {
         assertFalse(aStrict.isStandard45cm)
         assertEquals("LOW", aStrict.diameterConfidence)
         assertNull(aStrict.estimatedDiameterCm)
+    }
+
+    /** A detection whose height works out at [impliedCm] next to a lifter with [poseScaleNormPerCm]. */
+    private fun plateWorkingOutAt(impliedCm: Double, poseScaleNormPerCm: Double): RawPlateDetection {
+        val height = impliedCm * poseScaleNormPerCm
+        return RawPlateDetection(0.30, 0.40, 0.30 + height * 16.0 / 9.0, 0.40 + height, score = 0.5, motionEnergy = 30.0)
+    }
+
+    @Test
+    fun `PLT-15 a plate found on the phone is measured with the plate's diameter whatever it works out at next to the lifter`() {
+        // What real 45 cm plates worked out at on 56 of the owner's saved sets (plate checked in the video).
+        val workedOutAtCm = listOf(
+            34, 39, 41, 41, 42, 43, 43, 44, 48, 48, 52, 52, 52, 52, 53, 53, 53, 54, 54, 55, 55, 56, 57, 57, 57, 57, 57, 58,
+            58, 59, 59, 59, 60, 60, 60, 61, 61, 61, 61, 62, 62, 63, 63, 64, 65, 65, 66, 67, 68, 68, 70, 71, 71, 71, 82, 84
+        )
+        assertEquals(56, workedOutAtCm.size)
+        val poseScaleNormPerCm = 0.0027 // a lifter about 175 cm tall filling 47% of the frame height
+        val trackFrameHeightPx = 480
+        for (cm in workedOutAtCm) {
+            val detection = plateWorkingOutAt(cm.toDouble(), poseScaleNormPerCm)
+            val box = OfflinePlateSelector.buildOfflineAnchorBox(9_100L, detection, poseScaleNormPerCm, poseSizeReliable = true)
+            assertTrue("$cm cm", box.isStandard45cm)
+            assertEquals("$cm cm", 45.0, box.estimatedDiameterCm!!, 1e-9)
+            assertEquals("$cm cm", OfflinePlateSelector.STANDARD_PLATE_LABEL, box.label)
+            assertEquals("$cm cm", "HIGH", box.diameterConfidence)
+            // The tracker's scale then comes from the plate, not from the lifter's standing height.
+            val plateHeightPx = (detection.heightFrac * trackFrameHeightPx).toInt()
+            val poseScalePx = poseScaleNormPerCm * trackFrameHeightPx
+            val resolved = com.example.formcoach.core.pose.BarbellPlateTracker.resolveScalePxPerCm(
+                plateHeightPx, box, poseScaleInTrackFramePxPerCm = poseScalePx, poseSizeReliable = true
+            )!!
+            assertEquals("$cm cm", "standard_45cm", resolved.source)
+            assertEquals("$cm cm", plateHeightPx / 45.0, resolved.scalePxPerCm, 1e-9)
+        }
+        // The Nov 28 9:32 PM box squat: the plate worked out at 71 cm. With the lifter's height as the ruler every
+        // distance came out 71/45 = 1.58 times too long; with the plate as the ruler the stretch is gone.
+        val near = plateWorkingOutAt(71.0, poseScaleNormPerCm)
+        val nearPx = near.heightFrac * trackFrameHeightPx
+        val wrongScale = poseScaleNormPerCm * trackFrameHeightPx
+        val rightScale = nearPx / 45.0
+        assertEquals(71.0 / 45.0, rightScale / wrongScale, 1e-6)
+    }
+
+    @Test
+    fun `PLT-15 only a box that is clearly too small is not a standard plate, and the limits are named thresholds`() {
+        val scale = 0.0027
+        fun build(cm: Double, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS) =
+            OfflinePlateSelector.buildOfflineAnchorBox(1_000L, plateWorkingOutAt(cm, scale), scale, true, thresholds)
+
+        assertEquals(30.0, ThresholdConfig.DEFAULTS.pltOfflineSmallPlateBelowCm, 1e-9)
+        assertEquals(12.0, ThresholdConfig.DEFAULTS.pltOfflineMinPlateCm, 1e-9)
+        // At the limit and above: a standard plate.
+        assertTrue(build(30.01).isStandard45cm)
+        assertTrue(build(95.0).isStandard45cm)
+        // Under the limit: a small plate of the size it works out at, as before.
+        val small = build(29.5)
+        assertFalse(small.isStandard45cm)
+        assertEquals(29.5, small.estimatedDiameterCm!!, 0.05)
+        assertEquals("MEDIUM", small.diameterConfidence)
+        assertTrue(small.label, small.label.startsWith("on-device small plate"))
+        assertEquals("MEDIUM", build(12.5).diameterConfidence)
+        // Under the floor: no plate of any size, no ruler.
+        val none = build(11.5)
+        assertFalse(none.isStandard45cm)
+        assertNull(none.estimatedDiameterCm)
+        assertEquals(OfflinePlateSelector.STANDING_HEIGHT_LABEL, none.label)
+
+        // Both limits come from Settings.
+        val stricter = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("pltOfflineSmallPlateBelowCm" to 40.0))
+        assertFalse(build(34.0, stricter).isStandard45cm)
+        assertTrue(build(34.0).isStandard45cm)
+        val lowerFloor = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("pltOfflineMinPlateCm" to 8.0))
+        assertEquals("MEDIUM", build(9.0, lowerFloor).diameterConfidence)
+        for (key in listOf("pltOfflineSmallPlateBelowCm", "pltOfflineMinPlateCm")) {
+            val descriptor = ThresholdConfig.DESCRIPTORS.single { it.key == key }
+            assertEquals(key, "cm", descriptor.unit)
+        }
+        assertEquals(40.0, ThresholdConfig.fromMap(stricter.toMap()).pltOfflineSmallPlateBelowCm, 1e-9)
+
+        // The lifter's size not known: the Settings default, unchanged.
+        val unknown = OfflinePlateSelector.buildOfflineAnchorBox(1_000L, plateWorkingOutAt(71.0, scale), null, false)
+        assertTrue(unknown.isStandard45cm)
+        assertEquals(OfflinePlateSelector.STANDARD_PLATE_LABEL, unknown.label)
+    }
+
+    @Test
+    fun `PLT-15 PLT-16 a saved pick found on the phone gets its ruler worked out again, other picks are kept as they are`() {
+        val scale = 0.0027
+        val near = plateWorkingOutAt(71.0, scale)
+        // As stored until 2026-12-11 for a plate nearer the camera than the lifter: no ruler, standing height.
+        val savedWithStandingHeight = PlateAnchorBox(
+            timestampMs = 9_100L, left = near.left, top = near.top, right = near.right, bottom = near.bottom,
+            isStandard45cm = false, label = "on-device plate (standing height)", estimatedDiameterCm = null, diameterConfidence = "LOW"
+        )
+        assertTrue(OfflinePlateSelector.wasMeasuredWithStandingHeight(savedWithStandingHeight))
+        assertTrue(OfflinePlateSelector.isOnDeviceAnchor(savedWithStandingHeight))
+        val now = OfflinePlateSelector.withCurrentRuler(savedWithStandingHeight, scale, poseSizeReliable = true)
+        assertTrue(now.isStandard45cm)
+        assertEquals(45.0, now.estimatedDiameterCm!!, 1e-9)
+        assertFalse(OfflinePlateSelector.wasMeasuredWithStandingHeight(now))
+        // The plate and its time are the same.
+        assertEquals(savedWithStandingHeight.timestampMs, now.timestampMs)
+        assertEquals(savedWithStandingHeight.left, now.left, 1e-12)
+        assertEquals(savedWithStandingHeight.top, now.top, 1e-12)
+        assertEquals(savedWithStandingHeight.right, now.right, 1e-12)
+        assertEquals(savedWithStandingHeight.bottom, now.bottom, 1e-12)
+
+        // A far plate that the old rule called a 34 cm plate is a standard plate too.
+        val far = plateWorkingOutAt(34.0, scale)
+        val savedAsSmall = PlateAnchorBox(
+            timestampMs = 4_000L, left = far.left, top = far.top, right = far.right, bottom = far.bottom,
+            isStandard45cm = false, label = "on-device small plate (~34cm)", estimatedDiameterCm = 34.0, diameterConfidence = "MEDIUM"
+        )
+        assertFalse(OfflinePlateSelector.wasMeasuredWithStandingHeight(savedAsSmall))
+        assertTrue(OfflinePlateSelector.withCurrentRuler(savedAsSmall, scale, true).isStandard45cm)
+
+        // A pick that already has the plate's ruler stays the same.
+        val healthy = OfflinePlateSelector.buildOfflineAnchorBox(2_000L, plateWorkingOutAt(45.0, scale), scale, true)
+        assertEquals(healthy, OfflinePlateSelector.withCurrentRuler(healthy, scale, true))
+        assertFalse(OfflinePlateSelector.wasMeasuredWithStandingHeight(healthy))
+
+        // Picks made by hand and picks from the cloud locator are not touched, whatever they would work out at.
+        val manual = OfflinePlateSelector.buildManualAnchorBox(6_500L, 0.48, 0.51, 0.09, 9.0 / 16.0, diameterCm = 23.0)
+        assertTrue(OfflinePlateSelector.withCurrentRuler(manual, scale, true) === manual)
+        assertFalse(OfflinePlateSelector.isOnDeviceAnchor(manual))
+        val cloud = PlateAnchorBox(
+            timestampMs = 5_378L, left = 0.35, top = 0.49, right = 0.52, bottom = 0.62,
+            isStandard45cm = false, label = "35 lb iron plate", estimatedDiameterCm = 36.0, diameterConfidence = "HIGH"
+        )
+        assertTrue(OfflinePlateSelector.withCurrentRuler(cloud, scale, true) === cloud)
+        assertFalse(OfflinePlateSelector.wasMeasuredWithStandingHeight(cloud))
+        assertFalse(OfflinePlateSelector.wasMeasuredWithStandingHeight(null))
     }
 
     @Test

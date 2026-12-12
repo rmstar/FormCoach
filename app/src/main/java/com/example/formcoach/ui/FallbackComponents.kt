@@ -95,6 +95,35 @@ object SetAnalysisNotices {
         else -> aiOwnNote
     }
 
+    /**
+     * PLT-15 / PLT-16: true when a plate-measured set was measured with the lifter's standing height instead of
+     * the plate. Until 2026-12-11 that happened whenever the plate looked bigger than 55 cm next to the lifter,
+     * i.e. whenever it was nearer the camera; the set's distances and speeds read too high.
+     */
+    fun plateMeasuredWithStandingHeight(analysisSource: String?, plateAnchorJson: String?): Boolean =
+        analysisSource == SetAnalysisSource.PLATE_TRACKED.name &&
+            com.example.formcoach.core.pose.OfflinePlateSelector.wasMeasuredWithStandingHeight(
+                com.example.formcoach.core.gemini.PlateAnchorContract.decode(plateAnchorJson)
+            )
+
+    /**
+     * PLT-11 / PLT-16: whether "Re-measure from Barbell Plate" is offered for a set that has its video.
+     * A set not yet measured from the plate always gets it. A plate-measured set has nothing to re-measure unless
+     * the AI review counted differently (the saved pick may have been the lifter) or the set was measured with the
+     * lifter's standing height instead of the plate.
+     */
+    fun offersPlateRemeasure(
+        analysisSource: String?,
+        hasVideo: Boolean,
+        aiCountDiffers: Boolean,
+        plateAnchorJson: String?,
+        plateTrackingEnabled: Boolean
+    ): Boolean = hasVideo && plateTrackingEnabled && (
+        analysisSource != SetAnalysisSource.PLATE_TRACKED.name ||
+            aiCountDiffers ||
+            plateMeasuredWithStandingHeight(analysisSource, plateAnchorJson)
+        )
+
     /** S2S-3: the line under the Coach Summary in which the AI review compares the set with the one before it. */
     data class ComparisonLine(val label: String, val sentence: String)
 

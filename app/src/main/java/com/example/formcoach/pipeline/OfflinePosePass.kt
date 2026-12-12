@@ -2323,12 +2323,15 @@ class OfflinePosePass(
             }
         }
 
-        // Reuse cached plate anchor only when it carries valid 45 cm or estimated-diameter metadata (and !forceRelocate)
+        // Reuse the saved plate pick only when it has a ruler (45 cm or an estimated diameter), and !forceRelocate.
+        // PLT-15: a pick the phone found by itself is judged by the current rule, so a set that was measured with
+        // the lifter's standing height keeps its plate and gets the plate's ruler.
         val reusableCachedAnchor = when {
             manualAnchorOverride != null -> PlateAnchorContract.encode(manualAnchorOverride)
             forceRelocate -> null
             else -> setEntity.aiPlateBoxJson?.takeIf { raw ->
                 val decoded = PlateAnchorContract.decode(raw)
+                    ?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
                 decoded != null && (decoded.isStandard45cm || decoded.estimatedDiameterCm != null)
             }
         }
@@ -2478,8 +2481,14 @@ class OfflinePosePass(
             return null
         }
 
-        var anchor = PlateAnchorContract.decode(cachedAnchorJson)?.ifPlausible("saved")
-        var anchorJson = if (anchor == null) null else cachedAnchorJson
+        // PLT-15: a saved pick the phone found by itself gets its ruler worked out again with the current rule.
+        val savedAnchor = PlateAnchorContract.decode(cachedAnchorJson)?.ifPlausible("saved")
+        var anchor = savedAnchor?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
+        var anchorJson = when {
+            anchor == null -> null
+            anchor == savedAnchor -> cachedAnchorJson
+            else -> PlateAnchorContract.encode(anchor)
+        }
         if (anchor == null) {
             val aiAnchorRawMs = aiRepTimesRaw.firstOrNull()?.let {
                 PlateAnchorContract.chooseAnchorTimestampRawMs(liftType, it)

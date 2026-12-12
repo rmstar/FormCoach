@@ -1717,6 +1717,223 @@ class PipelineIntegrationTest {
     }
 
     @Test
+    fun `PLT-15 PLT-16 a plate nearer the camera than the lifter is measured with the plate's diameter, at set end and when a set measured with the lifter's height is measured again`() = runBlocking {
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { File(tempDir, "plt_near_plate.preferences_pb") }
+        )
+        val settingsRepo = SettingsRepository(dataStore = dataStore, apiKeyStore = InMemoryApiKeyStore())
+        val fakeNet = FakeNetworkStatusProvider().apply { update(hasInternet = false, isUnmeteredWifi = false) }
+
+        // Synthetic 2-rep squat video (200x320): a yellow 45 cm plate, 54 px across, travelling 54 cm; each way up
+        // takes 30 frames (0.99 s), so the bar moves at 0.545 m/s.
+        val w = 200
+        val h = 320
+        val radius = 27.0
+        val plateScale = (2.0 * radius) / 45.0
+        val topY = 95.0
+        val botY = topY + 54.0 * plateScale
+        val rgbFrames = mutableListOf<com.example.formcoach.core.pose.RgbFrame>()
+        var tMs = 0L
+        fun drawFrame(ts: Long, cy: Double): com.example.formcoach.core.pose.RgbFrame {
+            val buf = ByteArray(w * h * 3)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val p = (y * w + x) * 3
+                    val d = kotlin.math.hypot(x - 110.0, y - cy)
+                    if (d <= radius) {
+                        val isHub = d < radius * 0.22
+                        buf[p] = (if (isHub) 150 else 235).toByte()
+                        buf[p + 1] = (if (isHub) 155 else 200).toByte()
+                        buf[p + 2] = (if (isHub) 160 else 30).toByte()
+                    } else {
+                        buf[p] = 105.toByte()
+                        buf[p + 1] = 108.toByte()
+                        buf[p + 2] = 114.toByte()
+                    }
+                }
+            }
+            return com.example.formcoach.core.pose.RgbFrame(ts, w, h, buf)
+        }
+        repeat(10) { rgbFrames += drawFrame(tMs, topY); tMs += 33L }
+        repeat(2) {
+            for (k in 0..36) { rgbFrames += drawFrame(tMs, topY + (botY - topY) * (k / 36.0)); tMs += 33L }
+            for (k in 1..30) { rgbFrames += drawFrame(tMs, botY - (botY - topY) * (k / 30.0)); tMs += 33L }
+            repeat(10) { rgbFrames += drawFrame(tMs, topY); tMs += 33L }
+        }
+        val realTrackerRunner = object : com.example.formcoach.pipeline.PlateTrackRunner {
+            override fun extractAnchorJpegBytes(videoFile: File, anchorTimestampRawMs: Long, clipOriginRawMs: Long): ByteArray = ByteArray(64) { 0x42 }
+            override fun findPeakMotionAnchorRawMs(videoFile: File, clipOriginRawMs: Long): Pair<Long, Long> =
+                rgbFrames[12].timestampMs to rgbFrames[46].timestampMs
+            override fun videoAspectWOverH(videoFile: File): Double = w.toDouble() / h.toDouble()
+            override fun trackPlate(
+                videoFile: File,
+                anchorBox: com.example.formcoach.core.gemini.PlateAnchorBox,
+                repWindowsRawMs: List<com.example.formcoach.core.gemini.AiRepTime>,
+                liftType: LiftType,
+                clipOriginRawMs: Long,
+                timeMapping: com.example.formcoach.core.time.RecordingTimeMapping,
+                thresholds: ThresholdConfig,
+                poseScaleNormPerCm: Double?,
+                poseSizeReliable: Boolean,
+                preferWaveSegmentation: Boolean
+            ): com.example.formcoach.core.pose.PlateTrackedSetResult {
+                // The synthetic frames go through the REAL BarbellPlateTracker (never mocked).
+                val (samples, plateH) = com.example.formcoach.core.pose.BarbellPlateTracker.trackBatch(rgbFrames, anchorBox, thresholds)
+                return com.example.formcoach.core.pose.BarbellPlateTracker.extractReps(
+                    samples = samples,
+                    repWindowsRawMs = repWindowsRawMs,
+                    liftType = liftType,
+                    plateHeightPx = plateH,
+                    isStandard45cm = anchorBox.isStandard45cm,
+                    timeMapping = timeMapping,
+                    thresholds = thresholds,
+                    anchorBox = anchorBox,
+                    poseScaleInTrackFramePxPerCm = poseScaleNormPerCm?.times(h.toDouble()),
+                    poseSizeReliable = poseSizeReliable,
+                    preferWaveSegmentation = preferWaveSegmentation
+                )
+            }
+        }
+
+        // Body tracking follows the lifter through the whole set, so the lifter's standing size is known. The lifter
+        // is small in the picture next to the plate: the plate is on the near end of the bar, closer to the camera.
+        val poseFrames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 2, scalePxPerCm = 1.7, leadOutSec = 0.6)
+        )
+        val plateBox = com.example.formcoach.core.pose.RawPlateDetection(
+            left = (110.0 - radius) / w,
+            top = (botY - radius) / h,
+            right = (110.0 + radius) / w,
+            bottom = (botY + radius) / h,
+            score = 0.52,
+            motionEnergy = 34.0
+        )
+        var detectCalls = 0
+        var sizeKnownToFinder = false
+        var plateWorkedOutAtCm = 0.0
+        val plateFinder = object : com.example.formcoach.pipeline.OfflinePlateDetector {
+            override fun isModelAvailable(): Boolean = true
+            override fun detectMovingPlate(
+                videoFile: File,
+                clipOriginRawMs: Long,
+                candidateTimestampsRawMs: List<Long>,
+                poseScaleNormPerCm: Double?,
+                poseSizeReliable: Boolean,
+                thresholds: ThresholdConfig,
+                lifterFrames: List<com.example.formcoach.core.pose.PoseFrame>
+            ): com.example.formcoach.core.gemini.PlateAnchorBox {
+                detectCalls += 1
+                sizeKnownToFinder = poseSizeReliable && poseScaleNormPerCm != null
+                plateWorkedOutAtCm = if (poseScaleNormPerCm != null) plateBox.heightFrac / poseScaleNormPerCm else 0.0
+                return com.example.formcoach.core.pose.OfflinePlateSelector.buildOfflineAnchorBox(
+                    timestampMs = rgbFrames[46].timestampMs,
+                    candidate = plateBox,
+                    poseScaleNormPerCm = poseScaleNormPerCm,
+                    poseSizeReliable = poseSizeReliable,
+                    thresholds = thresholds
+                )
+            }
+        }
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = null,
+            settingsRepository = settingsRepo,
+            networkStatusProvider = fakeNet,
+            clock = FakeClock(1_796_000_000_000L),
+            plateTrackRunner = realTrackerRunner,
+            offlinePlateDetector = plateFinder
+        )
+        val video = File(tempDir, "plt_near_plate_squat.mp4")
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
+        if (video.length() <= 40_000L) video.appendBytes(ByteArray(48_000))
+
+        // 1. Set end, fully offline.
+        val bundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                loadKgOrLb = 180.0,
+                rawVideoFile = video,
+                preRecordedFrames = poseFrames,
+                appSettings = ModelAndAppSettings(
+                    uploadPolicy = com.example.formcoach.core.config.UploadPolicy.NEVER,
+                    plateDetectionMode = com.example.formcoach.core.config.PlateDetectionMode.OFFLINE_FIRST,
+                    retainUntrimmedRecordingHours = 24
+                )
+            )
+        )
+        val dao = database.dao()
+        assertEquals(1, detectCalls)
+        assertTrue("the lifter's standing size must be known for this case", sizeKnownToFinder)
+        // Next to the lifter the plate works out far bigger than any plate: the case that used to get the lifter's
+        // height as the ruler (over 55 cm), which would have stretched 54 cm of travel to plateWorkedOutAtCm / 45 of it.
+        assertTrue("plate worked out at $plateWorkedOutAtCm cm", plateWorkedOutAtCm in 60.0..90.0)
+        val stretched = 54.0 * plateWorkedOutAtCm / 45.0
+        suspend fun assertMeasuredWithThePlate(what: String) {
+            val set = dao.getSetById(bundle.setId)!!
+            assertEquals(what, "PLATE_TRACKED", set.analysisSource)
+            val pick = com.example.formcoach.core.gemini.PlateAnchorContract.decode(set.aiPlateBoxJson)!!
+            assertTrue(what, pick.isStandard45cm)
+            assertEquals(what, com.example.formcoach.core.pose.OfflinePlateSelector.STANDARD_PLATE_LABEL, pick.label)
+            assertFalse(what, com.example.formcoach.core.pose.OfflinePlateSelector.wasMeasuredWithStandingHeight(pick))
+            val reps = dao.getRepsForSet(bundle.setId)
+            assertEquals(what, 2, reps.size)
+            for (rep in reps) {
+                assertTrue("$what: travel ${rep.romCm} cm, true 54, stretched $stretched", rep.romCm in 50.0..58.0)
+                assertTrue("$what: speed ${rep.meanVelocityMpS} m/s, true 0.545", rep.meanVelocityMpS in 0.48..0.61)
+            }
+        }
+        assertMeasuredWithThePlate("at set end")
+        assertFalse(
+            com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure(
+                analysisSource = "PLATE_TRACKED", hasVideo = true, aiCountDiffers = false,
+                plateAnchorJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson, plateTrackingEnabled = true
+            )
+        )
+
+        // 2. The same set as it was stored until 2026-12-11: the plate's box kept, the lifter's height as the ruler,
+        //    every distance and speed stretched. It is offered a re-measure, and re-measuring keeps the plate (the
+        //    finder is not asked again) and puts the plate's ruler on it.
+        val storedPick = com.example.formcoach.core.gemini.PlateAnchorContract.decode(dao.getSetById(bundle.setId)!!.aiPlateBoxJson)!!
+        val standingHeightPick = storedPick.copy(
+            isStandard45cm = false,
+            label = com.example.formcoach.core.pose.OfflinePlateSelector.STANDING_HEIGHT_LABEL,
+            estimatedDiameterCm = null,
+            diameterConfidence = "LOW"
+        )
+        val factor = plateWorkedOutAtCm / 45.0
+        dao.updateSet(
+            dao.getSetById(bundle.setId)!!.copy(
+                aiPlateBoxJson = com.example.formcoach.core.gemini.PlateAnchorContract.encode(standingHeightPick)
+            )
+        )
+        dao.getRepsForSet(bundle.setId).forEach { rep ->
+            // insertRep replaces the row with the same id
+            dao.insertRep(
+                rep.copy(romCm = rep.romCm * factor, meanVelocityMpS = rep.meanVelocityMpS * factor, peakVelocityMpS = rep.peakVelocityMpS * factor)
+            )
+        }
+        assertTrue(dao.getRepsForSet(bundle.setId).all { it.romCm > 70.0 })
+        assertTrue(
+            com.example.formcoach.ui.SetAnalysisNotices.offersPlateRemeasure(
+                analysisSource = "PLATE_TRACKED", hasVideo = true, aiCountDiffers = false,
+                plateAnchorJson = dao.getSetById(bundle.setId)!!.aiPlateBoxJson, plateTrackingEnabled = true
+            )
+        )
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        assertEquals("the saved plate was kept: the finder did not run again", 1, detectCalls)
+        assertMeasuredWithThePlate("after the re-measure")
+        val kept = com.example.formcoach.core.gemini.PlateAnchorContract.decode(dao.getSetById(bundle.setId)!!.aiPlateBoxJson)!!
+        assertEquals(storedPick.timestampMs, kept.timestampMs)
+        assertEquals(storedPick.left, kept.left, 1e-9)
+        assertEquals(storedPick.top, kept.top, 1e-9)
+        dsScope.cancel()
+    }
+
+    @Test
     fun `REC-2 REC-3 VAR-1 controller finalize hook, flat bench repair, and orphan recovery work`() = runBlocking {
         val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

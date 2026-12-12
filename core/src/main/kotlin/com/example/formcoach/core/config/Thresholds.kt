@@ -328,6 +328,14 @@ data class ReviewOverlayThresholds(
     val pltOfflineEarlyExitMotion: Double = 20.0,
     /** PLT-15: default plate diameter (cm) used offline when standing height is occluded (0.0 = strict CUE-7 rejection). */
     val pltOfflineDefaultPlateDiameterCm: Double = 45.0,
+    /**
+     * PLT-15: with the lifter's standing size known, a plate found on the phone is a standard plate unless it works
+     * out smaller than this (cm). One that works out bigger than a standard plate is nearer the camera than the
+     * lifter, not bigger. On 56 of the owner's sets, real 45 cm plates worked out at 34 to 84 cm.
+     */
+    val pltOfflineSmallPlateBelowCm: Double = 30.0,
+    /** PLT-15: with the lifter's standing size known, a box that works out smaller than this (cm) is no plate of any size. */
+    val pltOfflineMinPlateCm: Double = 12.0,
     /** PLT-14: with the lifter's standing size known, a detected box that works out taller than this (cm) is not a plate. */
     val pltOfflineMaxPlateHeightCm: Double = 95.0,
     /** PLT-14: a lifter joint counts as seen for the "this box is the lifter" check at or above this visibility. */
@@ -887,6 +895,8 @@ data class ThresholdConfig(
         "pltOfflineEarlyExitScore" to pltOfflineEarlyExitScore,
         "pltOfflineEarlyExitMotion" to pltOfflineEarlyExitMotion,
         "pltOfflineDefaultPlateDiameterCm" to pltOfflineDefaultPlateDiameterCm,
+        "pltOfflineSmallPlateBelowCm" to pltOfflineSmallPlateBelowCm,
+        "pltOfflineMinPlateCm" to pltOfflineMinPlateCm,
         "pltOfflineMaxPlateHeightCm" to pltOfflineMaxPlateHeightCm,
         "pltOfflineLifterJointMinVisibility" to pltOfflineLifterJointMinVisibility,
         "pltOfflineLifterPoseMaxGapMs" to pltOfflineLifterPoseMaxGapMs,
@@ -999,6 +1009,8 @@ data class ThresholdConfig(
     val pltOfflineEarlyExitScore: Double get() = reviewOverlay.pltOfflineEarlyExitScore
     val pltOfflineEarlyExitMotion: Double get() = reviewOverlay.pltOfflineEarlyExitMotion
     val pltOfflineDefaultPlateDiameterCm: Double get() = reviewOverlay.pltOfflineDefaultPlateDiameterCm
+    val pltOfflineSmallPlateBelowCm: Double get() = reviewOverlay.pltOfflineSmallPlateBelowCm
+    val pltOfflineMinPlateCm: Double get() = reviewOverlay.pltOfflineMinPlateCm
     val pltOfflineMaxPlateHeightCm: Double get() = reviewOverlay.pltOfflineMaxPlateHeightCm
     val pltOfflineLifterJointMinVisibility: Double get() = reviewOverlay.pltOfflineLifterJointMinVisibility
     val pltOfflineLifterPoseMaxGapMs: Double get() = reviewOverlay.pltOfflineLifterPoseMaxGapMs
@@ -1253,6 +1265,8 @@ data class ThresholdConfig(
                     pltOfflineEarlyExitScore = map["pltOfflineEarlyExitScore"] ?: d.reviewOverlay.pltOfflineEarlyExitScore,
                     pltOfflineEarlyExitMotion = map["pltOfflineEarlyExitMotion"] ?: d.reviewOverlay.pltOfflineEarlyExitMotion,
                     pltOfflineDefaultPlateDiameterCm = map["pltOfflineDefaultPlateDiameterCm"] ?: d.reviewOverlay.pltOfflineDefaultPlateDiameterCm,
+                    pltOfflineSmallPlateBelowCm = map["pltOfflineSmallPlateBelowCm"] ?: d.reviewOverlay.pltOfflineSmallPlateBelowCm,
+                    pltOfflineMinPlateCm = map["pltOfflineMinPlateCm"] ?: d.reviewOverlay.pltOfflineMinPlateCm,
                     pltOfflineMaxPlateHeightCm = map["pltOfflineMaxPlateHeightCm"] ?: d.reviewOverlay.pltOfflineMaxPlateHeightCm,
                     pltOfflineLifterJointMinVisibility = map["pltOfflineLifterJointMinVisibility"]
                         ?: d.reviewOverlay.pltOfflineLifterJointMinVisibility,
