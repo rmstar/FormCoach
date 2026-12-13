@@ -59,16 +59,18 @@ No set is counted right by the old order and wrong by the new one.
 | `:app:verify16KbAlignment` | PASS, all 7 `arm64-v8a` libraries `p_align = 0x4000`, stored uncompressed |
 | `:app:checkNoAgplDependencies` | PASS |
 | `:app:checkNoRealMediaInRepo` | PASS |
-| On the Pixel 9 | Not installed yet; see below |
+| On the Pixel 9 | Installed on 2026-12-12 with the `M_PLT7` build; see below |
 
 No AI request is part of this milestone. Nothing was spent.
 
-## On the Pixel 9
-Not installed. The phone has the `M_PLT6` build (commit `faba27c`). This build goes on the phone together with the next milestone, at a time the owner names. Steps: copy the database and the settings file off the phone, install, confirm that every table matches the copy. The change shows only on a new recording: the first set filmed with it is the first check of the search at the end of a set.
+## On the Pixel 9 (2026-12-12, 4:27 PM to 4:38 PM)
+Installed as part of the `M_PLT7` build (commit `bcf86b3`); the full record is in `docs/milestones/M_PLT7.md`. The database and the settings file were copied off the phone first. After the first start every table matched the copy (104 sets), three saved sets opened as before, and the app did not crash.
+
+Not exercised: the change itself. It shows only on a new recording: the first set filmed with this build is the first check of the search at the end of a set.
 
 ## Not run
 - **`:app:connectedDebugAndroidTest`** — not run on the owner's Pixel 9 (it would replace the live app data). Manual steps: start an emulator, run `./gradlew :app:connectedDebugAndroidTest`.
-- **The install on the phone** (above).
+- **A new recording with this build** (above).
 
 ## Known gaps
 - **A re-measure is no longer a second try.** It now searches the same way as the first measurement, so on a set recorded with this build it will usually pick the same box. A set that is still wrong needs "Pick Barbell Plate Manually". The re-measure still helps for sets that an older build measured.

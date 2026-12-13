@@ -98,18 +98,35 @@ Four copies of the phone's database were opened on the development Mac with the 
 | `:app:verify16KbAlignment` | PASS, all 7 `arm64-v8a` libraries `p_align = 0x4000`, stored uncompressed |
 | `:app:checkNoAgplDependencies` | PASS |
 | `:app:checkNoRealMediaInRepo` | PASS |
-| On the Pixel 9 | Not installed yet; see below |
+| On the Pixel 9 | Installed and checked on 2026-12-12; see below |
 
 No AI request is part of this milestone. Nothing was spent.
 
-## On the Pixel 9
-Not installed. The phone has the `M_PLT6` build (commit `faba27c`). This build and `M_PLT6B` go on the phone together, at a time the owner names. Steps: copy the database and the settings file off the phone, install, confirm that every table matches the copy, open the Nov 29 9:28 PM deadlift and two other plate-measured sets. No warning line is expected on any set the phone had at 2:16 PM, so the line itself will not be seen there until a set reads far from the others.
+## On the Pixel 9 (2026-12-12, 4:27 PM to 4:38 PM)
+With the owner's go-ahead ("the phone is unlocked, proceed with install").
 
-The line has been seen in two places only: the screen test above, and the IDE's preview of the review screen with the deadlift's old numbers.
+- **Install.** The database (with its two side files) and the settings file were copied off the phone first. They were identical to the copy of 2:16 PM: nothing had been recorded since. The debug build of commit `bcf86b3` was installed over the `M_PLT6` build (versionCode 12, no schema change). It carries `M_PLT6B` too. It is the file the gates above built at 3:35 PM (SHA-256 `4ce6a4c4…`).
+- **After the first start** every table matched the copy row for row: 104 sets, 549 reps, 246 reviews. The settings file was unchanged.
+- **Three sets opened**, driven over adb:
+
+| Set | On its review screen |
+|---|---|
+| Nov 29 9:28 PM deadlift | 5 reps, 0.52 m/s. No warning line |
+| Nov 28 8:49 PM box squat | 6 reps, 0.44 m/s. No warning line |
+| Dec 7 6:01 PM squat (11.4% from its usual travel, the fourth furthest of the 40 judged sets) | 5 reps, 0.43 m/s. No warning line |
+
+- **As the database copies had it.** On each set the tabs follow directly under the speed tiles. "Re-measure from Barbell Plate" and "Pick Barbell Plate Manually" are offered under More options on all three.
+- **Nothing changed on the phone.** After the three sets had been opened, the database and the settings file still matched the copy taken before the install. No AI request was made.
+- **No crash.** The app ran in one process from the install to the end, and the phone's log holds no fatal error from that time.
+- **The lock screen.** At the start the phone reported its lock screen as up with the app shown over it, as in the `M_PLT6` step; after the install it reported none. The step used the app's own screens only and sent nothing to the lock screen.
+- **Left as found:** the app on its Record screen, History on All Lifts.
+- **Not seen on the phone:**
+  - The warning line itself: no set on the phone is far from its usual travel. It has been seen in the screen test above and in the IDE's preview of the review screen with the deadlift's old numbers.
+  - The two thresholds in Settings.
+  - A new recording with this build. The first one is the first check of the plate search at the end of a set (`M_PLT6B`).
 
 ## Not run
 - **`:app:connectedDebugAndroidTest`** — not run on the owner's Pixel 9 (it would replace the live app data). Manual steps: start an emulator, run `./gradlew :app:connectedDebugAndroidTest`.
-- **The install on the phone** (above).
 
 ## Differences from the plan
 - **"As stored today gives exactly one flag."** The plan's test was worded while the Nov 29 9:28 PM deadlift was still wrong. It was measured again in the `M_PLT6` phone step before these tests were written. The core test now says that no set is flagged as stored; the deadlift's wrong state is one of the seven wrong measurements; and the database copy from before the re-measure gives exactly that one flag.
@@ -133,7 +150,7 @@ The line has been seen in two places only: the screen test above, and the IDE's 
   - The app tests did not stall in this milestone's two full runs.
   - A likely cause of the two earlier stalls was found in the clean-up of `FormCoachUiFlowRobolectricTest`. It was fixed after the milestone; see the last section.
   - The scratch test for the database copies stalled twice for reasons of its own: it read the settings with `runBlocking` on the main thread, and later held four database copies in one process and ran out of memory. Neither is in the repository.
-- **Carried over:** the 34% width limit, the detector's box being about 8% bigger than the plate, and plates smaller than 45 cm wait for the owner's recordings with a smaller plate. `M_PLT6B` is not on the phone either.
+- **Carried over:** the 34% width limit, the detector's box being about 8% bigger than the plate, and plates smaller than 45 cm wait for the owner's recordings with a smaller plate.
 
 ## PRD Section 19 items encountered
 - **Evaluation corpus.** The 25% limit, and the finding that right sets stay within 15%, rest on 45 plate-measured sets of one lifter in one gym. Both are to be looked at again as sets are added, in particular the owner's planned recordings with a smaller plate.
