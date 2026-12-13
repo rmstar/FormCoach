@@ -1,14 +1,17 @@
 package com.example.formcoach.core
 
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.state.LiftStateMachine
 import com.example.formcoach.core.state.RecordingSegmentClass
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SetState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -433,21 +436,158 @@ class LiftStateMachineAndLocalizationTest {
         append(4.0, tracked = false)
         append(5.0, tracked = true)
         val lastAtBarMs = frames.last().timestampMs
-        append(3.0, tracked = false)
+        append(15.0, tracked = false)
 
         val localized = SetLocalizer.localizeAndSegment(frames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5)
         assertEquals(3, localized.stateMachineSnapshot.repCount)
         val lastRepEnd = localized.stateMachineSnapshot.completedReps.last().phaseTimestamps.repEndMs
         assertTrue("Fixture: the lifter is at the bar well after the last counted rep", lastAtBarMs > lastRepEnd + 6_000L)
         assertTrue(
-            "Trim must reach the last moment at the bar ($lastAtBarMs), got ${localized.requestedTrimEndRawMs}",
-            localized.requestedTrimEndRawMs >= lastAtBarMs
+            "M_TRIM1: trim must keep segMissedRepTailSec past a trailing setup ($lastAtBarMs + 10s), got ${localized.requestedTrimEndRawMs}",
+            localized.requestedTrimEndRawMs >= lastAtBarMs + 9_900L
         )
         assertTrue(
-            "The untracked tail after the lifter left is still trimmed away",
+            "The untracked tail after the missed-rep window is still trimmed away",
             localized.requestedTrimEndRawMs < frames.last().timestampMs
         )
         // The set itself (reps, SET classification) is unchanged: only the stored clip is wider.
         assertEquals(lastRepEnd, localized.setEndRawMs)
+    }
+
+    @Test
+    fun `M_TRIM1 REC-2 REC-3 trailing deadlift setup after missed reps keeps full missed rep including pause and lockout`() {
+        // Real case (Dec 12 9:54 PM paused deadlift, set 117): body tracking counted rep 1, missed rep 2,
+        // saw the setup for rep 3 (lastAtBarMs = 28.6s), then rep 3 pulled/paused/locked out/lowered (29.5-34.0s)
+        // and the lifter stood upright immediately. Keeping only leadOutSec (2 s) cut rep 3 off at 30.6 s.
+        val rep1 = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 1, leadOutSec = 0.0)
+        )
+        val setupFrame = rep1.first()
+        val uprightLockoutFrame = rep1.minBy { it.imageLandmark(LandmarkIndex.RIGHT_SHOULDER).y }
+        val frames = rep1.toMutableList()
+        fun appendFrame(template: com.example.formcoach.core.pose.PoseFrame, seconds: Double, tracked: Boolean) {
+            repeat((seconds * 30).toInt()) {
+                frames += template.copy(
+                    frameIndex = frames.size,
+                    timestampMs = frames.last().timestampMs + 33L,
+                    numPosesDetected = if (tracked) 1 else 0
+                )
+            }
+        }
+        // Missed rep 2 (occluded)
+        appendFrame(setupFrame, 4.0, tracked = false)
+        // Setup for rep 3 in start posture
+        appendFrame(setupFrame, 2.0, tracked = true)
+        val rep3SetupEndMs = frames.last().timestampMs
+        // Rep 3 pull + pause + lockout + stand-up (5.0 s while NOT in deadlift start posture)
+        appendFrame(uprightLockoutFrame, 5.0, tracked = true)
+        val rep3FinishMs = frames.last().timestampMs
+        // Long walkout to stop the phone (10.0 s)
+        appendFrame(uprightLockoutFrame, 10.0, tracked = false)
+
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals(1, localized.stateMachineSnapshot.repCount)
+        assertTrue(
+            "Trim end (${localized.requestedTrimEndRawMs}) must extend past rep 3 finish ($rep3FinishMs), not stop 2 s after setup ($rep3SetupEndMs)",
+            localized.requestedTrimEndRawMs >= rep3FinishMs
+        )
+        assertTrue(
+            "Long walkout past segMissedRepTailSec must still be trimmed (${localized.requestedTrimEndRawMs} < ${frames.last().timestampMs})",
+            localized.requestedTrimEndRawMs < frames.last().timestampMs
+        )
+
+        // Thresholds are named constants in ThresholdConfig, round-trip via toMap/fromMap, and appear in Settings
+        val defaults = ThresholdConfig.DEFAULTS
+        assertEquals(2.0, defaults.segTrailingSetupGapSec, 1e-9)
+        assertEquals(10.0, defaults.segMissedRepTailSec, 1e-9)
+        val custom = ThresholdConfig.fromMap(
+            defaults.toMap() + ("segTrailingSetupGapSec" to 3.5) + ("segMissedRepTailSec" to 12.0)
+        )
+        assertEquals(3.5, custom.segTrailingSetupGapSec, 1e-9)
+        assertEquals(12.0, custom.segMissedRepTailSec, 1e-9)
+        assertEquals(12.0, ThresholdConfig.fromMap(custom.toMap()).segMissedRepTailSec, 1e-9)
+        val gapDesc = ThresholdConfig.DESCRIPTORS.single { it.key == "segTrailingSetupGapSec" }
+        val tailDesc = ThresholdConfig.DESCRIPTORS.single { it.key == "segMissedRepTailSec" }
+        assertEquals("Segmentation", gapDesc.section)
+        assertEquals("s", gapDesc.unit)
+        assertEquals("Segmentation", tailDesc.section)
+        assertEquals("s", tailDesc.unit)
+
+        // Raising segTrailingSetupGapSec above the gap reverts to standard leadOutSec (2 s)
+        val hugeGap = ThresholdConfig.fromMap(defaults.toMap() + ("segTrailingSetupGapSec" to 60.0))
+        val unextended = SetLocalizer.localizeAndSegment(frames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5, thresholds = hugeGap)
+        assertTrue(
+            "With segTrailingSetupGapSec=60s, trim stays at standard leadOutSec (<= setup + 2.5s), got ${unextended.requestedTrimEndRawMs}",
+            unextended.requestedTrimEndRawMs <= rep3SetupEndMs + 2_500L
+        )
+    }
+
+    @Test
+    fun `M_TRIM1 REC-3 healthy set without trailing setup gap keeps standard leadOutSec`() {
+        val reps = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.0)
+        )
+        val setupFrame = reps.first()
+        val uprightFrame = reps.minBy { it.imageLandmark(LandmarkIndex.RIGHT_SHOULDER).y }
+        val frames = reps.toMutableList()
+        // Brief 1.0 s setup linger (< segTrailingSetupGapSec = 2.0 s) followed by 12 s walkout
+        repeat(30) {
+            frames += setupFrame.copy(frameIndex = frames.size, timestampMs = frames.last().timestampMs + 33L)
+        }
+        val briefAtBarEndMs = frames.last().timestampMs
+        repeat(360) {
+            frames += uprightFrame.copy(frameIndex = frames.size, timestampMs = frames.last().timestampMs + 33L, numPosesDetected = 0)
+        }
+
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals(3, localized.stateMachineSnapshot.repCount)
+        assertTrue(
+            "Healthy set must keep standard 2 s leadOutSec (<= $briefAtBarEndMs + 2200), got ${localized.requestedTrimEndRawMs}",
+            localized.requestedTrimEndRawMs <= briefAtBarEndMs + 2_200L
+        )
+    }
+
+    @Test
+    fun `M_TRIM1 SEG-4 deadlift isLiftStartPosture handles ankle occlusion when camera tilt places bar above y=0_58`() {
+        val setupFrame = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 1, leadOutSec = 0.0)
+        ).first()
+        val sm = LiftStateMachine(
+            liftType = LiftType.DEADLIFT,
+            nearSide = com.example.formcoach.core.pose.BodySide.RIGHT,
+            scalePxPerCm = 3.5
+        )
+        // Shift whole skeleton upward so bar sits at y ~ 0.56 (< 0.58) and hide both ankles behind bumper plates
+        val currentWrY = setupFrame.imageLandmark(LandmarkIndex.RIGHT_WRIST).y
+        val dy = 0.56 - currentWrY
+        val shiftedOccludedAnkle = setupFrame.copy(
+            imageLandmarks = setupFrame.imageLandmarks.mapIndexed { idx, lm ->
+                val isAnkle = idx == LandmarkIndex.LEFT_ANKLE.index || idx == LandmarkIndex.RIGHT_ANKLE.index
+                lm.copy(
+                    y = (lm.y + dy).coerceIn(0.02, 0.98),
+                    visibility = if (isAnkle) 0.0 else lm.visibility
+                )
+            }
+        )
+        assertTrue(
+            "Ankle-occluded deadlift setup at y=0.56 (bar below knee) must be recognized as start posture",
+            sm.isLiftStartPosture(shiftedOccludedAnkle)
+        )
+
+        // Lifting the wrists well above knee height (mid-pull/thighs) must NOT match start posture
+        val kneeY = shiftedOccludedAnkle.imageLandmark(LandmarkIndex.RIGHT_KNEE).y
+        val wristsAboveKnee = shiftedOccludedAnkle.copy(
+            imageLandmarks = shiftedOccludedAnkle.imageLandmarks.mapIndexed { idx, lm ->
+                if (idx == LandmarkIndex.LEFT_WRIST.index || idx == LandmarkIndex.RIGHT_WRIST.index) {
+                    lm.copy(y = kneeY - (10.0 * 3.5 / shiftedOccludedAnkle.frameHeightPx))
+                } else {
+                    lm
+                }
+            }
+        )
+        assertFalse(
+            "Bent over with wrists 10 cm above knees must not match deadlift start posture",
+            sm.isLiftStartPosture(wristsAboveKnee)
+        )
     }
 }

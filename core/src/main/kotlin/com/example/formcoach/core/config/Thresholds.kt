@@ -514,7 +514,15 @@ data class SegmentationRefinementThresholds(
     /** POSE-1 / POSE-12: MediaPipe PoseLandmarker pose-presence confidence gate. */
     val poseMinPresenceConfidence: Double = 0.50,
     /** POSE-1 / POSE-12: MediaPipe PoseLandmarker ROI tracking confidence gate. */
-    val poseMinTrackingConfidence: Double = 0.50
+    val poseMinTrackingConfidence: Double = 0.50,
+    /**
+     * REC-2 / REC-3 / SEG-4 (M_TRIM1): if the lifter is still seen in lift start posture more than this many
+     * seconds past the last body-tracked rep end, body tracking stopped counting early and the clip keeps
+     * [segMissedRepTailSec] past that trailing setup so the missed rep (e.g. a paused deadlift) is not cut off.
+     */
+    val segTrailingSetupGapSec: Double = 2.0,
+    /** REC-2 / REC-3 / SEG-4 (M_TRIM1): tail duration (s) kept past a trailing start posture after missed reps. */
+    val segMissedRepTailSec: Double = 10.0
 )
 
 @Serializable
@@ -955,6 +963,8 @@ data class ThresholdConfig(
         "poseMinDetectionConfidence" to poseMinDetectionConfidence,
         "poseMinPresenceConfidence" to poseMinPresenceConfidence,
         "poseMinTrackingConfidence" to poseMinTrackingConfidence,
+        "segTrailingSetupGapSec" to segTrailingSetupGapSec,
+        "segMissedRepTailSec" to segMissedRepTailSec,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -1072,6 +1082,8 @@ data class ThresholdConfig(
     val poseMinDetectionConfidence: Double get() = segRefinement.poseMinDetectionConfidence
     val poseMinPresenceConfidence: Double get() = segRefinement.poseMinPresenceConfidence
     val poseMinTrackingConfidence: Double get() = segRefinement.poseMinTrackingConfidence
+    val segTrailingSetupGapSec: Double get() = segRefinement.segTrailingSetupGapSec
+    val segMissedRepTailSec: Double get() = segRefinement.segMissedRepTailSec
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -1336,6 +1348,8 @@ data class ThresholdConfig(
                     poseMinDetectionConfidence = map["poseMinDetectionConfidence"] ?: d.segRefinement.poseMinDetectionConfidence,
                     poseMinPresenceConfidence = map["poseMinPresenceConfidence"] ?: d.segRefinement.poseMinPresenceConfidence,
                     poseMinTrackingConfidence = map["poseMinTrackingConfidence"] ?: d.segRefinement.poseMinTrackingConfidence,
+                    segTrailingSetupGapSec = map["segTrailingSetupGapSec"] ?: d.segRefinement.segTrailingSetupGapSec,
+                    segMissedRepTailSec = map["segMissedRepTailSec"] ?: d.segRefinement.segMissedRepTailSec,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

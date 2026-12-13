@@ -1677,7 +1677,9 @@ class LiftStateMachine(
                 val nearFloor = if (ankle != null) {
                     abs(ankle.pointPx.y - bar.pointPx.y) <= 26.0 * scalePxPerCm
                 } else {
-                    bar.normalizedPoint.y >= 0.58
+                    // M_TRIM1: when bumper plates hide the ankles, judge floor proximity relative to the knee
+                    // rather than a fixed screen-height fraction (0.58) that fails when the camera is tilted higher.
+                    bar.pointPx.y >= knee.pointPx.y - (2.0 * scalePxPerCm)
                 }
                 backAng in 0.0..75.0 && wristBelowOrNearKnee && nearFloor
             }

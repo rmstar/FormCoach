@@ -177,10 +177,25 @@ object SetLocalizer {
             emptyList()
         }
         val trimAnchorStartMs = min(setStartRawMs, atBarTimesMs.firstOrNull() ?: setStartRawMs)
-        val trimAnchorEndMs = max(setEndRawMs, atBarTimesMs.lastOrNull() ?: setEndRawMs)
+        val lastAtBarMs = atBarTimesMs.lastOrNull()
+        val trimAnchorEndMs = max(setEndRawMs, lastAtBarMs ?: setEndRawMs)
+        val trailingSetupGapMs = (thresholds.segTrailingSetupGapSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
+        val missedRepTailMs = (thresholds.segMissedRepTailSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
+        // M_TRIM1 (REC-2 / REC-3 / SEG-4): when the lifter is still seen set up at the bar well past the last
+        // body-tracked rep (e.g. a paused deadlift where body tracking missed trailing reps), lastAtBarMs marks
+        // the start of a missed rep, not its end; keeping only leadOutSec (2 s) chops off the rep mid-pull.
+        val effectiveLeadOutMs = if (
+            hasMeasuredReps &&
+            lastAtBarMs != null &&
+            lastAtBarMs > setEndRawMs + trailingSetupGapMs
+        ) {
+            max(leadOutMs, missedRepTailMs)
+        } else {
+            leadOutMs
+        }
 
         val requestedTrimStartRawMs = max(firstRecordingMs, trimAnchorStartMs - leadInMs)
-        val requestedTrimEndRawMs = max(requestedTrimStartRawMs, min(lastRecordingMs, trimAnchorEndMs + leadOutMs))
+        val requestedTrimEndRawMs = max(requestedTrimStartRawMs, min(lastRecordingMs, trimAnchorEndMs + effectiveLeadOutMs))
 
         val classifications = smoothedFrames.map { f ->
             when {
