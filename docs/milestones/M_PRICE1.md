@@ -55,15 +55,25 @@
 | `:app:checkNoAgplDependencies` | PASS | 0 AGPL dependencies |
 | `:app:checkNoRealMediaInRepo` | PASS | 0 real media files in git |
 
-## 4. Not run
+## 4. Pixel 9 install & verification (2026-12-12, 20:01 PST)
 
-- **`:app:connectedDebugAndroidTest`** — not run (no instrumentation test run requested; phone not touched). Manual command when connected:
+- Installed gated debug APK of commit `405afd5` (`M_PRICE1` + `M_COST1`; `265,430,280` bytes, SHA-256 `6cc8bbb68c03668a…`, `versionCode 12`) onto Pixel 9 (`4B080DLAQ001CS`) via `adb install -r` after backing up `formcoach.db` (+ WAL/SHM) and `formcoach_settings.preferences_pb`.
+- Cold launch succeeded (`1,373 ms`, 0 crashes).
+- Full table-by-table and DataStore diff against pre-install backup:
+  - DataStore: `price_migration_dec_2026_done` flipped `false -> true`; **10 / 117** ledger entries updated (`sets 101..110`, only `costUsd` changed); December ledger sum **`$1.293436 -> $2.580273`** (`+$1.286837`); all-time total **`$14.025422 -> $15.312259`** (`+$1.286837`).
+  - Room `coach_reports`: **10 / 246** rows updated (`ids 243..252`, only `actual_cost_usd` changed). Row `242` (Dec 5 copy of Nov 30 set 98) untouched (`$0.165522`).
+  - All other tables (`reps` 549, `faults` 1,055, `cue_logs` 350, `snippets` 365, `issue_questions` 1, `sessions` 110, `lifter_profiles` 1) identical.
+  - Visually verified Settings & **AI Usage & Cost History** screen showing `All-Time: 117 calls • $15.3123 USD`, Set #110 `$0.2673`, Set #109 `$0.2835`, Set #108 `$0.2761`, Set #107 `$0.2123`.
+  - **Incidental finding (pre-existing bug outside `M_PRICE1`):** `sets` rows `78` and `79` (Nov 28, 7:50 & 7:56 PM) had `video_uri` cleared by `StorageRetentionManager` on cold start even though `rawVideoRetentionDays = 0` ("Keep forever") is saved on the phone — because `FormCoachController.init` passed `appSettingsState.value` (default `14` before DataStore emits) instead of awaiting `settingsRepository.getAppSettings()`. Both videos are already backed up on the Mac (`scratch/eval_dataset/nov28_new/videos/set_78.mp4` and `set_79.mp4`).
+
+## 5. Not run
+
+- **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
   ```
-- **Phone install of `M_PRICE1`** — deferred until `M_COST1` completes (or whenever the owner asks to install on the Pixel 9).
 
-## 5. Known gaps & Section 19 items encountered
+## 6. Known gaps & Section 19 items encountered
 
 - **Time zone of price transitions:** Google's pricing page specifies calendar dates without a time zone; `GeminiPrices` uses Pacific time (`America/Los_Angeles`). Five reviews on the evening of 2026-11-30 fall after midnight UTC; only the owner's actual Google Cloud/AI Studio invoice can confirm whether Google flipped at midnight UTC or midnight Pacific.
 - **Unanswered/timed-out attempts:** The app logs only answered requests; timed-out attempts before a retry are not billed in the app's ledger.

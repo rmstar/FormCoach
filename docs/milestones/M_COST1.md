@@ -54,13 +54,14 @@
 | `:app:checkNoAgplDependencies` | PASS | 0 AGPL dependencies |
 | `:app:checkNoRealMediaInRepo` | PASS | 0 real media files in git |
 
-## 4. Not run
+## 4. Pixel 9 install (2026-12-12, 20:01 PST) & Not run
 
-- **`:app:connectedDebugAndroidTest`** — not run (phone not touched). Manual command when connected:
+- Installed gated debug APK of commit `405afd5` (`M_PRICE1` + `M_COST1`; `265,430,280` bytes, SHA-256 `6cc8bbb68c03668a…`) onto Pixel 9 (`4B080DLAQ001CS`) via `adb install -r`; cold launch succeeded with 0 crashes (see `docs/milestones/M_PRICE1.md` Section 4 for full DB/DataStore diff).
+- **Not yet exercised on the Pixel 9:** a live gym recording sending the new single-copy `cacheControl: OFF` request from the phone itself (next workout is its first on-phone check).
+- **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
   ```
-- **Phone install of `M_PRICE1` + `M_COST1`** — waiting for the owner to say the Pixel 9 is connected and unlocked.
 
 ## 5. Known gaps & Section 19 items encountered
 
