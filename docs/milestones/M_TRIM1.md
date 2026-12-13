@@ -46,9 +46,15 @@
 
 ---
 
-## 4. Pixel 9 install & Not run
+## 4. Pixel 9 install & live verification (2026-12-13, 00:30–00:54 PST) & Not run
 
-- Pending install of `M_TRIM1` onto Pixel 9 (`4B080DLAQ001CS`), restoration + plate re-measure of `set 117` (3 reps), and High Bar variant update on `set 114`.
+- Installed gated debug APK of commit `43af0a5` (`262,816,717` bytes, SHA-256 `52b112093dc0d868…`) onto Pixel 9 (`4B080DLAQ001CS`) via `adb install --no-streaming -r` (`Success`).
+- Confirmed live that `M_RET1` kept all **8/8** restored Nov 28 videos (`sets 78..85`) intact across cold starts (`video_uri` non-null on all 8).
+- Restored `set 117`'s full unmodified `39.1 s` `REC-6` clip (`12,670,736` bytes, `trimmed_start = 0`, `trimmed_end = 39170`) and updated `set 114` to `HIGH_BAR` (`variant_user_selected = 1`); table-by-table diff across all 15 tables verified 0 other changes and `PRAGMA integrity_check = ok`.
+- Re-measured `set 117` on the Pixel 9:
+  - First exercised automatic **Re-measure from Barbell Plate**, which counted 3 reps but grabbed an oversized box during walkout (`28 cm` bar travel)—`M_PLT7` immediately caught it live on screen (`Bar travel reads 28 cm here. Your other Conventional Deadlift sets read about 54 cm. The plate may have been picked wrongly. [Pick Barbell Plate Manually]`).
+  - Placed the manual plate ring on the 45 cm FringeSport plate via **Pick Barbell Plate Manually (Offline)**: `PlateTrack(set=117, lift=DEADLIFT): usable=true reps=3 lock=1.0 scale=1.33 (standard_45cm)`, writing **3 reps** (`0.21 / 0.22 / 0.21 m/s`, peak `0.49 / 0.43 / 0.46 m/s`, ROM `54.17 / 53.14 / 52.89 cm`, `5%` slowdown) and clearing the `M_PLT7` warning.
+  - Verified `set 114` listed under **High Bar Squat** in History and returned the app to the **Record** screen.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
