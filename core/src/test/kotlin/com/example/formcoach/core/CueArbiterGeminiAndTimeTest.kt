@@ -18,6 +18,7 @@ import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.gemini.CostEstimator
 import com.example.formcoach.core.gemini.GeminiContract
+import com.example.formcoach.core.gemini.GeminiPrices
 import com.example.formcoach.core.gemini.KinematicJsonBuilder
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.gemini.StreamingSummaryExtractor
@@ -290,7 +291,12 @@ class CueArbiterGeminiAndTimeTest {
     fun `GeminiContract schema validation, StreamingSummaryExtractor, CostEstimator, and KinematicJsonBuilder`() {
         val estimator = CostEstimator()
         // Appendix E.3 worked example: 60s set at 8 fps low video (33,600), 20 keyframes medium (11,200), ~7,700 words text (10,010) -> ~54,810 input tokens
-        val estArgon = estimator.estimateDebriefCost(
+        val nov30Ms = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS - 1_000L
+        val dec1Ms = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS + 1_000L
+        val dec31Ms = GeminiPrices.FLASH_JAN_2027_EFFECTIVE_MS - 1_000L
+        val jan1Ms = GeminiPrices.FLASH_JAN_2027_EFFECTIVE_MS + 1_000L
+
+        val estCarbonNov = estimator.estimateDebriefCost(
             clipDurationSec = 60.0,
             sampledFps = 8,
             videoResolution = MediaResolution.LOW,
@@ -298,23 +304,44 @@ class CueArbiterGeminiAndTimeTest {
             keyframeResolution = MediaResolution.MEDIUM,
             textWordCount = 7_692,
             thinkingLevel = ThinkingLevel.LOW,
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID
+            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            atEpochMs = nov30Ms
         )
-        assertEquals(480, estArgon.videoFramesCount)
-        assertEquals(33_600, estArgon.videoInputTokens)
-        assertEquals(11_200, estArgon.keyframeInputTokens)
-        assertEquals(54_800.0, estArgon.totalInputTokens.toDouble(), 25.0)
-        assertEquals(4_500, estArgon.totalOutputTokens)
-        assertEquals(0.155, estArgon.introductoryCostUsd, 0.01)
-        assertEquals(0.309, estArgon.standardCostUsd, 0.01)
+        val estCarbonDec = estimator.estimateDebriefCost(
+            clipDurationSec = 60.0,
+            sampledFps = 8,
+            videoResolution = MediaResolution.LOW,
+            keyframeCount = 20,
+            keyframeResolution = MediaResolution.MEDIUM,
+            textWordCount = 7_692,
+            thinkingLevel = ThinkingLevel.LOW,
+            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            atEpochMs = dec1Ms
+        )
+        assertEquals(480, estCarbonDec.videoFramesCount)
+        assertEquals(33_600, estCarbonDec.videoInputTokens)
+        assertEquals(11_200, estCarbonDec.keyframeInputTokens)
+        assertEquals(54_800.0, estCarbonDec.totalInputTokens.toDouble(), 25.0)
+        assertEquals(4_500, estCarbonDec.totalOutputTokens)
+        assertEquals(0.155, estCarbonNov.estimatedCostUsd, 0.01)
+        assertEquals(0.309, estCarbonDec.estimatedCostUsd, 0.01)
 
-        val estFlash = estimator.estimateDebriefCost(
+        val estFlashDec = estimator.estimateDebriefCost(
             clipDurationSec = 60.0,
             sampledFps = 8,
             keyframeCount = 20,
-            modelId = ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID
+            modelId = ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID,
+            atEpochMs = dec31Ms
         )
-        assertEquals(0.058, estFlash.introductoryCostUsd, 0.01)
+        val estFlashJan = estimator.estimateDebriefCost(
+            clipDurationSec = 60.0,
+            sampledFps = 8,
+            keyframeCount = 20,
+            modelId = ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID,
+            atEpochMs = jan1Ms
+        )
+        assertEquals(0.058, estFlashDec.estimatedCostUsd, 0.01)
+        assertEquals(0.116, estFlashJan.estimatedCostUsd, 0.01)
 
         val actualUsage = UsageMetadata(
             promptTokenCount = 56_000,
@@ -322,9 +349,9 @@ class CueArbiterGeminiAndTimeTest {
             thoughtsTokenCount = 2_800,
             cachedContentTokenCount = 6_500
         )
-        assertTrue(estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, actualUsage, false) > 0.0)
-        assertTrue(estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, actualUsage, true) > 0.0)
-        estimator.calibrateWithActualUsage(estArgon.totalInputTokens, actualUsage)
+        assertTrue(estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, actualUsage, dec1Ms) > 0.0)
+        assertTrue(estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, actualUsage, jan1Ms) > 0.0)
+        estimator.calibrateWithActualUsage(estCarbonDec.totalInputTokens, actualUsage)
         assertTrue(estimator.currentCalibrationMultiplier() in 0.9..1.2)
 
         // GEM-19 static coaching prefix >= 6,144 tokens (~4 chars/token -> >= 24,576 chars)

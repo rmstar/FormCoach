@@ -295,6 +295,9 @@ class FormCoachController(
         }
         scope.launch(Dispatchers.IO) {
             runCatching {
+                settingsRepository.repriceDecember2026UsageIfNeeded(database.dao())
+            }
+            runCatching {
                 val retention = StorageRetentionManager(context, database, clock)
                 _storageStatusState.value = retention.enforceRetentionAndEvaluateStorage(
                     appSettings = appSettingsState.value,
@@ -1461,7 +1464,11 @@ class FormCoachController(
             val response = geminiClient.askFollowUp(request)
             val nowMs = clock.nowMs()
             val usage = response.usageMetadata
-            val costUsd = if (response.usedGemini) CostEstimator().calculateActualCostUsd(response.modelUsed, usage) else 0.0
+            val costUsd = if (response.usedGemini) {
+                CostEstimator().calculateActualCostUsd(response.modelUsed, usage, atEpochMs = nowMs)
+            } else {
+                0.0
+            }
             if (response.usedGemini) {
                 // ASK-8: recorded like an AI review, including questions whose answer could not be shown
                 settingsRepository.recordDetailedGeminiUsage(

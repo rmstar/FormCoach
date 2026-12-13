@@ -7,6 +7,7 @@ import com.example.formcoach.core.gemini.FollowUpContext
 import com.example.formcoach.core.gemini.FollowUpContract
 import com.example.formcoach.core.gemini.FollowUpRepNumbers
 import com.example.formcoach.core.gemini.FollowUpTurn
+import com.example.formcoach.core.gemini.GeminiPrices
 import com.example.formcoach.core.gemini.UsageMetadata
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -257,21 +258,29 @@ class AskAiFollowUpContractTest {
     @Test
     fun cost_followUpModelUsesItsOwnRates() {
         val estimator = CostEstimator()
-        val usage = UsageMetadata(promptTokenCount = 1_000_000, candidatesTokenCount = 60_000, thoughtsTokenCount = 40_000, cachedContentTokenCount = 200_000)
-        val expected = (800_000 * CostEstimator.HYDROGEN_INPUT_PER_M +
-            200_000 * CostEstimator.HYDROGEN_CACHE_PER_M +
-            100_000 * CostEstimator.HYDROGEN_OUTPUT_PER_M) / 1_000_000.0
+        val nov30 = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS - 1_000L
+        val dec12 = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS + 11 * 86_400_000L
+        val jan2 = GeminiPrices.FLASH_JAN_2027_EFFECTIVE_MS + 86_400_000L
+        val usage = UsageMetadata(
+            promptTokenCount = 1_000_000,
+            candidatesTokenCount = 60_000,
+            thoughtsTokenCount = 40_000,
+            cachedContentTokenCount = 200_000
+        )
+        val expected = (800_000 * GeminiPrices.HYDROGEN_STANDARD.inputUsdPerMillion +
+            200_000 * GeminiPrices.HYDROGEN_STANDARD.cachedInputUsdPerMillion +
+            100_000 * GeminiPrices.HYDROGEN_STANDARD.outputUsdPerMillion) / 1_000_000.0
         val model = ModelAndAppSettings.DEFAULT_ASK_AI_MODEL_ID
-        assertEquals(expected, estimator.calculateActualCostUsd(model, usage), 1e-9)
-        // One price: the introductory/standard switch makes no difference for this model.
-        assertEquals(expected, estimator.calculateActualCostUsd(model, usage, useStandardPricing = true), 1e-9)
-        val estimate = estimator.estimateDebriefCost(clipDurationSec = 10.0, sampledFps = 8, keyframeCount = 0, modelId = model)
-        assertEquals(estimate.introductoryCostUsd, estimate.standardCostUsd, 1e-12)
-        // The other models keep their existing rates.
-        val small = UsageMetadata(promptTokenCount = 1_000_000, candidatesTokenCount = 0)
-        assertEquals(CostEstimator.ARGON_INTRO_INPUT_PER_M, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, small), 1e-9)
-        assertEquals(CostEstimator.ARGON_STD_INPUT_PER_M, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, small, true), 1e-9)
-        assertEquals(CostEstimator.FLASH_INTRO_INPUT_PER_M, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, small), 1e-9)
-        assertEquals(CostEstimator.FLASH_STD_INPUT_PER_M, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, small, true), 1e-9)
+        assertEquals(expected, estimator.calculateActualCostUsd(model, usage, atEpochMs = nov30), 1e-9)
+        assertEquals(expected, estimator.calculateActualCostUsd(model, usage, atEpochMs = dec12), 1e-9)
+        val estNov = estimator.estimateDebriefCost(clipDurationSec = 10.0, sampledFps = 8, keyframeCount = 0, modelId = model, atEpochMs = nov30)
+        val estDec = estimator.estimateDebriefCost(clipDurationSec = 10.0, sampledFps = 8, keyframeCount = 0, modelId = model, atEpochMs = dec12)
+        assertEquals(estNov.estimatedCostUsd, estDec.estimatedCostUsd, 1e-12)
+        // Other models use their dated rates.
+        val oneMillionIn = UsageMetadata(promptTokenCount = 1_000_000, candidatesTokenCount = 0)
+        assertEquals(GeminiPrices.CARBON_THROUGH_NOV_2026.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn, nov30), 1e-9)
+        assertEquals(GeminiPrices.CARBON_FROM_DEC_2026.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn, dec12), 1e-9)
+        assertEquals(GeminiPrices.FLASH_THROUGH_DEC_2026.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, oneMillionIn, dec12), 1e-9)
+        assertEquals(GeminiPrices.FLASH_FROM_JAN_2027.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, oneMillionIn, jan2), 1e-9)
     }
 }

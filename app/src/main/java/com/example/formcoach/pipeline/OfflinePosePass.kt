@@ -561,7 +561,8 @@ class OfflinePosePass(
             keyframeCount = phaseStills.size,
             keyframeResolution = request.appSettings.keyframeMediaResolution,
             thinkingLevel = request.appSettings.thinkingLevel,
-            modelId = targetModelId
+            modelId = targetModelId,
+            atEpochMs = clock.nowMs()
         )
 
         val gateDecision = if (networkStatusProvider != null && settingsRepository != null) {
@@ -598,6 +599,7 @@ class OfflinePosePass(
         var schemaFailedRaw: String? = null
         var actualUsage = UsageMetadata(0, 0)
         var actualCostUsd = 0.0
+        var geminiBilledAtMs: Long? = null
         val validatedIssues: List<ValidatedIssue>
 
         val finalReportDto: CoachReportDto = if (canCallGeminiNow && geminiClient != null) {
@@ -648,22 +650,24 @@ class OfflinePosePass(
             actualUsage = resp.usageMetadata
             validatedIssues = resp.validatedIssues
             if (resp.usedGemini) {
+                val billedAtMs = clock.nowMs()
+                geminiBilledAtMs = billedAtMs
                 val inputTok = if (resp.usageMetadata.promptTokenCount > 0) {
                     resp.usageMetadata.promptTokenCount
                 } else {
                     costEstimate.totalInputTokens
                 }
                 actualCostUsd = if (resp.usageMetadata.promptTokenCount > 0) {
-                    costEstimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
+                    costEstimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata, atEpochMs = billedAtMs)
                 } else {
-                    costEstimate.introductoryCostUsd
+                    costEstimate.estimatedCostUsd
                 }
                 costEstimator.calibrateWithActualUsage(costEstimate.totalInputTokens, resp.usageMetadata)
                 settingsRepository?.recordDetailedGeminiUsage(
                     entry = UsageLedgerEntry(
                         setId = setId,
                         sessionId = sessionId,
-                        timestampMs = nowMs,
+                        timestampMs = billedAtMs,
                         modelId = resp.modelUsed,
                         mode = request.debriefMode.name.lowercase(),
                         estimatedInputTokens = costEstimate.totalInputTokens,
@@ -858,7 +862,7 @@ class OfflinePosePass(
                 existingRuleEval = effectiveRuleEval,
                 existingKinematicPayload = effectiveKinematicPayload,
                 existingCueLogs = cueLogs,
-                nowMs = nowMs,
+                nowMs = clock.nowMs(),
                 poseScaleNormPerCm = poseScaleNormPerCm,
                 poseSizeReliable = poseSizeReliable,
                 allowCloudLocator = usedGemini && request.appSettings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY,
@@ -914,7 +918,7 @@ class OfflinePosePass(
                 safetyFlag = effectiveReportDto.safetyFlag,
                 disagreementNotes = effectiveReportDto.disagreementWithMeasurements,
                 cameraFeedback = effectiveReportDto.cameraFeedback,
-                createdAt = nowMs,
+                createdAt = geminiBilledAtMs ?: nowMs,
                 // S2S-4: only an AI review is compared with anything
                 comparedWithSetId = if (usedGemini) previousSet?.setId else null
             )
@@ -1462,7 +1466,8 @@ class OfflinePosePass(
             keyframeCount = phaseStills.size,
             keyframeResolution = settings.keyframeMediaResolution,
             thinkingLevel = thinking,
-            modelId = modelId
+            modelId = modelId,
+            atEpochMs = clock.nowMs()
         )
 
         val req = DebriefRequest(
@@ -1495,9 +1500,9 @@ class OfflinePosePass(
         val resp = client.generateDebrief(req, onStreamingSummary)
         val nowMs = clock.nowMs()
         val actualCost = if (resp.usedGemini && resp.usageMetadata.promptTokenCount > 0) {
-            estimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
+            estimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata, atEpochMs = nowMs)
         } else if (resp.usedGemini) {
-            estimate.introductoryCostUsd
+            estimate.estimatedCostUsd
         } else 0.0
 
         var effectiveReps = segmentedReps
@@ -2665,7 +2670,11 @@ class OfflinePosePass(
                     }
                     if (locatorResp.usedGemini && locatorResp.usageMetadata.promptTokenCount > 0) {
                         val est = CostEstimator(settings.tokenCalibrationMultiplier)
-                        val cost = est.calculateActualCostUsd(locatorResp.modelUsed, locatorResp.usageMetadata)
+                        val cost = est.calculateActualCostUsd(
+                            locatorResp.modelUsed,
+                            locatorResp.usageMetadata,
+                            atEpochMs = nowMs
+                        )
                         settingsRepository?.recordDetailedGeminiUsage(
                             entry = UsageLedgerEntry(
                                 setId = setId,
