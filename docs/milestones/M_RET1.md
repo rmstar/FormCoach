@@ -44,9 +44,11 @@
 
 ---
 
-## 4. Pixel 9 install & Not run
+## 4. Pixel 9 install & Nov 28 video recovery (2026-12-13, 00:14 PST) & Not run
 
-- Pending install onto Pixel 9 (`4B080DLAQ001CS`) and restoration of Nov 28 videos (`sets 78..85`) from verified Mac backups.
+- Installed gated debug APK of commit `7926709` (`262,816,717` bytes, SHA-256 `663855069b69b1b5…`) onto Pixel 9 (`4B080DLAQ001CS`) via `adb install --no-streaming -r` (`Success`).
+- Force-stopped the app, backed up the quiescent DB (`scratch/m_ret1/phone_before_restore/`), restored all **8** Nov 28 videos that had been cleared by the pre-fix cold-start race during the Dec 12 workout (`sets 78..85`: `live_set_1795924200890_deadlift_trimmed.mp4` through `live_set_1795930374916_back_squat_trimmed.mp4`) from verified Mac backups (`scratch/eval_dataset/nov28_new/videos/set_78..85.mp4`), verified every restored file size on the device, updated only `sets.video_uri` on rows `78..85` (table-by-table diff across all 15 tables confirmed 0 other changes; `PRAGMA integrity_check = ok`, WAL checkpointed), and verified the pushed `formcoach.db` byte-for-byte (`SHA-256 f9c78fb36f9ef129…`, exact match).
+- Left the app stopped because the phone screen was locked (`mDreamingLockscreen=true`); the owner's next launch runs `M_RET1` directly and keeps all 8 restored videos + all newer sets intact.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
