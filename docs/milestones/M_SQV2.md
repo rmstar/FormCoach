@@ -47,9 +47,10 @@
 
 ---
 
-## 4. Not run
+## 4. Pixel 9 install & live verification (2026-12-13, 12:48 PST) & Not run
 
-- **Pixel 9 install:** Not yet installed (built and gated; awaiting owner go-ahead to push APK).
+- Installed gated debug APK of commit `24d48a8` (`262,816,717` bytes, SHA-256 `674b22e7878bd2fd…`) onto Pixel 9 (`4B080DLAQ001CS`) via `adb install --no-streaming -r` (`Success`, `lastUpdateTime=2026-12-13 12:48:08`).
+- Verified live launch (`PID 28554`, `0` crashes in `logcat`), `PRAGMA integrity_check = ok`, and an exact table-by-table diff across all 16 SQLite tables (`0` diffs vs pre-install backup): all `8/8` restored Nov 28 videos (`sets 78..85`), `set 114` (`HIGH_BAR`, 4 reps), and `set 117` (`CONVENTIONAL`, 3 reps) remain intact.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
