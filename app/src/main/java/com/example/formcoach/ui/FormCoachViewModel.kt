@@ -298,10 +298,12 @@ class FormCoachController(
                 settingsRepository.repriceDecember2026UsageIfNeeded(database.dao())
             }
             runCatching {
+                val persistedSettings = settingsRepository.getAppSettings()
+                val persistedThresholds = settingsRepository.getThresholds()
                 val retention = StorageRetentionManager(context, database, clock)
                 _storageStatusState.value = retention.enforceRetentionAndEvaluateStorage(
-                    appSettings = appSettingsState.value,
-                    thresholds = thresholdsState.value
+                    appSettings = persistedSettings,
+                    thresholds = persistedThresholds
                 )
             }
             kotlinx.coroutines.delay(600L)
@@ -674,7 +676,7 @@ class FormCoachController(
      */
     suspend fun drainQueuedSetsIfEligible(): Int {
         val net = networkStatusProvider ?: return 0
-        val settings = appSettingsState.value
+        val settings = settingsRepository.getAppSettings()
         val hasKey = settingsRepository.apiKeyStore.getApiKey().isNotBlank() || geminiClient !is RealGeminiClient
         val decision = DebriefUploadGate.evaluate(
             policy = settings.uploadPolicy,

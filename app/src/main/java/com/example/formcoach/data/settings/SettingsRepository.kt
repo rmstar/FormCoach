@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -237,7 +238,7 @@ class SettingsRepository(
         encodeDefaults = true
     }
 
-    val appSettingsFlow: Flow<ModelAndAppSettings> = dataStore.data.map { prefs ->
+    val appSettingsFlow: Flow<ModelAndAppSettings> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
         val raw = prefs[KEY_APP_SETTINGS_JSON]
         if (raw.isNullOrBlank()) {
             ModelAndAppSettings()
@@ -274,7 +275,7 @@ class SettingsRepository(
         }
     }
 
-    val thresholdsFlow: Flow<ThresholdConfig> = dataStore.data.map { prefs ->
+    val thresholdsFlow: Flow<ThresholdConfig> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
         val raw = prefs[KEY_THRESHOLDS_JSON]
         if (raw.isNullOrBlank()) {
             ThresholdConfig.DEFAULTS
@@ -284,7 +285,7 @@ class SettingsRepository(
         }
     }
 
-    val usageSummaryFlow: Flow<UsageSummary> = dataStore.data.map { prefs ->
+    val usageSummaryFlow: Flow<UsageSummary> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
         UsageSummary(
             requestCount = prefs[KEY_USAGE_REQUEST_COUNT] ?: 0,
             totalInputTokens = prefs[KEY_USAGE_INPUT_TOKENS] ?: 0,
@@ -294,7 +295,7 @@ class SettingsRepository(
         )
     }
 
-    val usageLedgerFlow: Flow<List<UsageLedgerEntry>> = dataStore.data.map { prefs ->
+    val usageLedgerFlow: Flow<List<UsageLedgerEntry>> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
         val raw = prefs[KEY_USAGE_LEDGER_JSON]
         if (raw.isNullOrBlank()) {
             emptyList()
