@@ -522,7 +522,22 @@ data class SegmentationRefinementThresholds(
      */
     val segTrailingSetupGapSec: Double = 2.0,
     /** REC-2 / REC-3 / SEG-4 (M_TRIM1): tail duration (s) kept past a trailing start posture after missed reps. */
-    val segMissedRepTailSec: Double = 10.0
+    val segMissedRepTailSec: Double = 10.0,
+    /**
+     * VAR-1 / CUE-7 (M_SQV2): minimum fraction of frames with a detected person required before inferring
+     * Safety Squat Bar (SSB) from side-view wrist offset on-device.
+     */
+    val sqSsbMinPoseCoverage: Double = 0.50,
+    /**
+     * VAR-1 / CUE-7 (M_SQV2): minimum fraction of pose frames where the near-side wrist itself meets
+     * [ThresholdConfig.minLandmarkVisibility] before inferring SSB on-device (blocks plate-occluded straight bars).
+     */
+    val sqSsbMinNearWristVisibleFraction: Double = 0.60,
+    /**
+     * VAR-1 / CUE-7 (M_SQV2): minimum median elbow forward offset relative to the shoulder (cm) for on-device
+     * SSB detection, rejecting straight-bar squats whose elbows sit far behind the torso.
+     */
+    val sqSsbMinElbowForwardOffsetCm: Double = -15.0
 )
 
 @Serializable
@@ -965,6 +980,9 @@ data class ThresholdConfig(
         "poseMinTrackingConfidence" to poseMinTrackingConfidence,
         "segTrailingSetupGapSec" to segTrailingSetupGapSec,
         "segMissedRepTailSec" to segMissedRepTailSec,
+        "sqSsbMinPoseCoverage" to sqSsbMinPoseCoverage,
+        "sqSsbMinNearWristVisibleFraction" to sqSsbMinNearWristVisibleFraction,
+        "sqSsbMinElbowForwardOffsetCm" to sqSsbMinElbowForwardOffsetCm,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -1084,6 +1102,9 @@ data class ThresholdConfig(
     val poseMinTrackingConfidence: Double get() = segRefinement.poseMinTrackingConfidence
     val segTrailingSetupGapSec: Double get() = segRefinement.segTrailingSetupGapSec
     val segMissedRepTailSec: Double get() = segRefinement.segMissedRepTailSec
+    val sqSsbMinPoseCoverage: Double get() = segRefinement.sqSsbMinPoseCoverage
+    val sqSsbMinNearWristVisibleFraction: Double get() = segRefinement.sqSsbMinNearWristVisibleFraction
+    val sqSsbMinElbowForwardOffsetCm: Double get() = segRefinement.sqSsbMinElbowForwardOffsetCm
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -1350,6 +1371,11 @@ data class ThresholdConfig(
                     poseMinTrackingConfidence = map["poseMinTrackingConfidence"] ?: d.segRefinement.poseMinTrackingConfidence,
                     segTrailingSetupGapSec = map["segTrailingSetupGapSec"] ?: d.segRefinement.segTrailingSetupGapSec,
                     segMissedRepTailSec = map["segMissedRepTailSec"] ?: d.segRefinement.segMissedRepTailSec,
+                    sqSsbMinPoseCoverage = map["sqSsbMinPoseCoverage"] ?: d.segRefinement.sqSsbMinPoseCoverage,
+                    sqSsbMinNearWristVisibleFraction = map["sqSsbMinNearWristVisibleFraction"]
+                        ?: d.segRefinement.sqSsbMinNearWristVisibleFraction,
+                    sqSsbMinElbowForwardOffsetCm = map["sqSsbMinElbowForwardOffsetCm"]
+                        ?: d.segRefinement.sqSsbMinElbowForwardOffsetCm,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,
@@ -1385,14 +1411,14 @@ data class ThresholdConfig(
         val DESCRIPTORS: List<ThresholdDescriptor> by lazy {
             DEFAULTS.toMap().map { (key, defaultVal) ->
                 val section = when {
-                    // First, so that a plate key is never claimed by a broader rule below (e.g. one containing "Vis").
+                    // First, so lift/plate keys are never claimed by a broader rule below (e.g. one containing "Vis").
                     key.startsWith("plt") -> "Plate Tracking"
+                    key.startsWith("sq") -> "Back Squat"
                     key.startsWith("frm") -> "Framing"
                     key.startsWith("pose") || key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
                     key.startsWith("lead") || key.startsWith("snippet") -> "Recording"
                     key.startsWith("auto") || key.startsWith("manual") || key.startsWith("min") || key.startsWith("hardCap") || key.startsWith("pause") || key.startsWith("seg") -> "Segmentation"
                     key.startsWith("dl") -> "Deadlift"
-                    key.startsWith("sq") -> "Back Squat"
                     key.startsWith("bp") -> "Bench Press"
                     key.startsWith("op") -> "Overhead Press"
                     key.startsWith("vbt") -> "VBT & Trends"

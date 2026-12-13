@@ -54,16 +54,33 @@ object SquatVariantClassifier {
         // 2. SSB vs Straight Barbell detection from sagittal forward hand-grip offset + tucked elbows.
         // Only a side view shows how far the hands sit in front of the shoulders. From an angled, front or rear
         // camera the sideways width of the grip dominates the same measurement (about 25 cm either way on a
-        // straight bar), so nothing is inferred there: SSB then comes only from the lifter's pick or the AI review.
-        val forwardHandOffsetsCm = if (viewAngle == CameraViewAngle.SIDE) {
-            validFrames.mapNotNull { f ->
+        // straight bar), so nothing is inferred there. Likewise, when a side-view clip is heavily occluded by a
+        // rack or plates (low pose coverage or a mostly hidden near-side wrist), wrist positions are unreliable
+        // (CUE-7: stay silent rather than mis-tag a straight bar as SSB; SSB then comes only from the lifter's
+        // pick or the AI review).
+        val poseCoverage = if (frames.isNotEmpty()) validFrames.size.toDouble() / frames.size else 0.0
+        val nearWristVisibleFraction = if (validFrames.isNotEmpty()) {
+            validFrames.count { f ->
+                f.imageLandmark(SideLandmarkIndices.wrist(nearSide)).visibility >= thresholds.minLandmarkVisibility
+            }.toDouble() / validFrames.size
+        } else {
+            0.0
+        }
+        val canMeasureSideSsb = viewAngle == CameraViewAngle.SIDE &&
+            poseCoverage >= thresholds.sqSsbMinPoseCoverage &&
+            nearWristVisibleFraction >= thresholds.sqSsbMinNearWristVisibleFraction
+
+        val forwardHandOffsetsCm = mutableListOf<Double>()
+        val forwardElbowOffsetsCm = mutableListOf<Double>()
+        if (canMeasureSideSsb) {
+            for (f in validFrames) {
                 val sh = Geometry.effectiveJoint2D(
                     f,
                     SideLandmarkIndices.shoulder(nearSide),
                     SideLandmarkIndices.shoulder(nearSide.opposite()),
                     thresholds
-                ) ?: return@mapNotNull null
-                val wr = Geometry.barProxy(f, nearSide, thresholds) ?: return@mapNotNull null
+                ) ?: continue
+                val wr = Geometry.barProxy(f, nearSide, thresholds) ?: continue
                 val el = Geometry.effectiveJoint2D(
                     f,
                     SideLandmarkIndices.elbow(nearSide),
@@ -72,19 +89,25 @@ object SquatVariantClassifier {
                 )
                 // Elbows must not sit above shoulders (rules out overhead/unrack gestures)
                 if (el != null && el.pointPx.y < sh.pointPx.y - 4.0 * safeScale) {
-                    return@mapNotNull null
+                    continue
                 }
                 val toeSign = Geometry.toeDirectionSign(f, nearSide, thresholds)
-                ((wr.pointPx.x - sh.pointPx.x) * toeSign) / safeScale
+                forwardHandOffsetsCm += ((wr.pointPx.x - sh.pointPx.x) * toeSign) / safeScale
+                if (el != null) {
+                    forwardElbowOffsetsCm += ((el.pointPx.x - sh.pointPx.x) * toeSign) / safeScale
+                }
             }
-        } else {
-            emptyList()
         }
 
         val medianHandForwardCm = medianOrNull(forwardHandOffsetsCm)
+        val medianElbowForwardCm = medianOrNull(forwardElbowOffsetsCm)
+        val elbowsNotFarBehind = medianElbowForwardCm == null ||
+            medianElbowForwardCm >= thresholds.sqSsbMinElbowForwardOffsetCm
         val isSsb = when {
             baseFallback.isSsb && (medianHandForwardCm == null || medianHandForwardCm >= thresholds.sqSsbMinForwardHandOffsetCm * 0.6) -> true
-            medianHandForwardCm != null && medianHandForwardCm >= thresholds.sqSsbMinForwardHandOffsetCm -> true
+            medianHandForwardCm != null &&
+                medianHandForwardCm >= thresholds.sqSsbMinForwardHandOffsetCm &&
+                elbowsNotFarBehind -> true
             else -> false
         }
 
@@ -198,16 +221,39 @@ object SquatVariantClassifier {
             }
         }
         if (modelVariant == null) return lowBarOnlyWhenPicked(kinematic.detectedVariant, userSelected = false)
-        // Combine visual + kinematic signals (e.g. quick touch-box seen visually + SSB seen kinematically -> BOX_SSB).
-        // Neither signal may label a squat Low Bar: bar position is the lifter's pick (owner decision 2026-11-15).
+        // Combine visual + kinematic signals:
+        // - Box: either signal detects a box (e.g. quick touch-and-go box seen visually).
+        // - Bar type (SSB vs straight barbell): when the AI review explicitly names a bar type
+        //   (HIGH_BAR, LOW_BAR, BOX_BARBELL, SSB, BOX_SSB, or mentions barbell/straight/SSB), trust its visual
+        //   verdict over an on-device kinematic guess so a false SSB tag is cleared (VAR-2 / CUE-7).
+        //   When the model only says a generic "box squat" without naming the bar, keep kinematic SSB.
+        // - Neither signal may label a squat Low Bar: bar position is the lifter's pick (owner decision 2026-11-15).
         val finalBox = kinematic.isBoxSquatDetected || modelVariant.isBoxSquat
-        val finalSsb = kinematic.isSsbDetected || modelVariant.isSsb
+        val finalSsb = if (modelSpecifiesSquatBarType(modelDetectedVariantRaw)) {
+            modelVariant.isSsb
+        } else {
+            kinematic.isSsbDetected
+        }
         return when {
             finalBox && finalSsb -> LiftVariant.BOX_SSB
             finalBox -> LiftVariant.BOX_BARBELL
             finalSsb -> LiftVariant.SSB
             else -> LiftVariant.HIGH_BAR
         }
+    }
+
+    private fun modelSpecifiesSquatBarType(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val norm = raw.trim().uppercase()
+            .replace("-", "_")
+            .replace(" ", "_")
+        return norm.contains("SSB") ||
+            norm.contains("SAFETY_SQUAT") ||
+            norm.contains("SAFETY_BAR") ||
+            norm.contains("HIGH_BAR") ||
+            norm.contains("LOW_BAR") ||
+            norm.contains("BARBELL") ||
+            norm.contains("STRAIGHT")
     }
 
     /**

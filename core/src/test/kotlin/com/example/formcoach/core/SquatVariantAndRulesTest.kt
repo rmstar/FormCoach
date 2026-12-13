@@ -491,4 +491,257 @@ class SquatVariantAndRulesTest {
             mirrorPayload.reps.all { it.maxHorizontalBarDeviationCm <= 6.0 }
         )
     }
+
+    @Test
+    fun `occluded side-view wrists and behind-torso elbows do not trigger false SSB while real side-view SSB and user picks stay intact`() {
+        val baseSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 2)
+        val rawSsbFrames = SyntheticLiftGenerator.generateRawFrames(baseSpec)
+        val smoother = PoseFrameSmoother(ThresholdConfig.DEFAULTS)
+        val cleanSsbFrames = rawSsbFrames.map { smoother.smooth(it) }
+
+        // 1. Low pose coverage (25% < sqSsbMinPoseCoverage 0.50, like rack-occluded straight-bar set 114 at 23%)
+        val occludedCoverageFrames = cleanSsbFrames.mapIndexed { idx, f ->
+            if (idx % 4 == 0) f else f.copy(numPosesDetected = 0)
+        }
+        val lowCovRes = SquatVariantClassifier.classify(
+            frames = occludedCoverageFrames,
+            completedReps = emptyList(),
+            nearSide = baseSpec.nearSide,
+            scalePxPerCm = baseSpec.scalePxPerCm
+        )
+        assertEquals(CameraViewAngle.SIDE, lowCovRes.cameraViewAngle)
+        assertFalse("Low pose coverage must not infer SSB", lowCovRes.isSsbDetected)
+        assertEquals(LiftVariant.HIGH_BAR, lowCovRes.detectedVariant)
+        assertEquals(null, lowCovRes.medianForwardHandOffsetCm)
+
+        // User-picked SSB is preserved even when pose coverage is low
+        val lowCovUserSsb = SquatVariantClassifier.classify(
+            frames = occludedCoverageFrames,
+            completedReps = emptyList(),
+            nearSide = baseSpec.nearSide,
+            scalePxPerCm = baseSpec.scalePxPerCm,
+            fallbackVariant = LiftVariant.SSB
+        )
+        assertTrue(lowCovUserSsb.isSsbDetected)
+        assertEquals(LiftVariant.SSB, lowCovUserSsb.detectedVariant)
+
+        // Lowering the named sqSsbMinPoseCoverage threshold enables detection on the same clip
+        val relaxedCov = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("sqSsbMinPoseCoverage" to 0.20))
+        val relaxedCovRes = SquatVariantClassifier.classify(
+            frames = occludedCoverageFrames,
+            completedReps = emptyList(),
+            nearSide = baseSpec.nearSide,
+            scalePxPerCm = baseSpec.scalePxPerCm,
+            thresholds = relaxedCov
+        )
+        assertTrue(relaxedCovRes.isSsbDetected)
+        assertEquals(LiftVariant.SSB, relaxedCovRes.detectedVariant)
+
+        // 2. Full pose coverage, but near-side wrist hidden on 55% of frames (45% < sqSsbMinNearWristVisibleFraction 0.60)
+        // while far-side wrist remains visible (so barProxy would still emit points).
+        val nearWristIdx = LandmarkIndex.LEFT_WRIST.index
+        val farWristIdx = LandmarkIndex.RIGHT_WRIST.index
+        val hiddenNearWristFrames = cleanSsbFrames.mapIndexed { idx, f ->
+            val nearVis = if (idx % 20 < 9) 0.95 else 0.15 // 45% visible
+            f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                when (i) {
+                    nearWristIdx -> lm.copy(visibility = nearVis)
+                    farWristIdx -> lm.copy(visibility = 0.95)
+                    else -> lm
+                }
+            })
+        }
+        val hiddenNearRes = SquatVariantClassifier.classify(
+            frames = hiddenNearWristFrames,
+            completedReps = emptyList(),
+            nearSide = baseSpec.nearSide,
+            scalePxPerCm = baseSpec.scalePxPerCm
+        )
+        assertFalse("Occluded near-side wrist must not infer SSB", hiddenNearRes.isSsbDetected)
+        assertEquals(LiftVariant.HIGH_BAR, hiddenNearRes.detectedVariant)
+        assertEquals(null, hiddenNearRes.medianForwardHandOffsetCm)
+
+        val relaxedWristVis = ThresholdConfig.fromMap(
+            ThresholdConfig.DEFAULTS.toMap() + ("sqSsbMinNearWristVisibleFraction" to 0.40)
+        )
+        assertTrue(
+            SquatVariantClassifier.classify(
+                frames = hiddenNearWristFrames,
+                completedReps = emptyList(),
+                nearSide = baseSpec.nearSide,
+                scalePxPerCm = baseSpec.scalePxPerCm,
+                thresholds = relaxedWristVis
+            ).isSsbDetected
+        )
+
+        // Real SSB with 75% near-side wrist visibility (>= 0.60, matching real side-view SSB) still detects SSB
+        val partialRealSsbFrames = cleanSsbFrames.mapIndexed { idx, f ->
+            val nearVis = if (idx % 4 != 0) 0.95 else 0.15 // 75% visible
+            f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                if (i == nearWristIdx) lm.copy(visibility = nearVis) else lm
+            })
+        }
+        assertTrue(
+            SquatVariantClassifier.classify(
+                frames = partialRealSsbFrames,
+                completedReps = emptyList(),
+                nearSide = baseSpec.nearSide,
+                scalePxPerCm = baseSpec.scalePxPerCm
+            ).isSsbDetected
+        )
+
+        // 3. Straight-bar elbow posture (elbows 22 cm behind shoulder < sqSsbMinElbowForwardOffsetCm -15 cm)
+        // rejects SSB even when wrist landmarks read forward of shoulders.
+        val shiftBehindNorm = (22.0 * baseSpec.scalePxPerCm) / baseSpec.frameWidthPx
+        val behindElbowFrames = cleanSsbFrames.map { f ->
+            val shX = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER).x
+            f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                if (i == LandmarkIndex.LEFT_ELBOW.index || i == LandmarkIndex.RIGHT_ELBOW.index) {
+                    lm.copy(x = (shX - shiftBehindNorm).coerceIn(0.02, 0.98))
+                } else {
+                    lm
+                }
+            })
+        }
+        val behindElbowRes = SquatVariantClassifier.classify(
+            frames = behindElbowFrames,
+            completedReps = emptyList(),
+            nearSide = baseSpec.nearSide,
+            scalePxPerCm = baseSpec.scalePxPerCm
+        )
+        assertNotNull(behindElbowRes.medianForwardHandOffsetCm)
+        assertTrue(behindElbowRes.medianForwardHandOffsetCm!! >= ThresholdConfig.DEFAULTS.sqSsbMinForwardHandOffsetCm)
+        assertFalse("Elbows far behind torso must reject SSB", behindElbowRes.isSsbDetected)
+        assertEquals(LiftVariant.HIGH_BAR, behindElbowRes.detectedVariant)
+
+        val relaxedElbow = ThresholdConfig.fromMap(
+            ThresholdConfig.DEFAULTS.toMap() + ("sqSsbMinElbowForwardOffsetCm" to -30.0)
+        )
+        assertTrue(
+            SquatVariantClassifier.classify(
+                frames = behindElbowFrames,
+                completedReps = emptyList(),
+                nearSide = baseSpec.nearSide,
+                scalePxPerCm = baseSpec.scalePxPerCm,
+                thresholds = relaxedElbow
+            ).isSsbDetected
+        )
+
+        // Real SSB with elbows slightly behind shoulders (-5 cm >= -15 cm) still detects SSB
+        val slightBackNorm = (5.0 * baseSpec.scalePxPerCm) / baseSpec.frameWidthPx
+        val slightBackElbowFrames = cleanSsbFrames.map { f ->
+            val shX = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER).x
+            f.copy(imageLandmarks = f.imageLandmarks.mapIndexed { i, lm ->
+                if (i == LandmarkIndex.LEFT_ELBOW.index || i == LandmarkIndex.RIGHT_ELBOW.index) {
+                    lm.copy(x = (shX - slightBackNorm).coerceIn(0.02, 0.98))
+                } else {
+                    lm
+                }
+            })
+        }
+        assertTrue(
+            SquatVariantClassifier.classify(
+                frames = slightBackElbowFrames,
+                completedReps = emptyList(),
+                nearSide = baseSpec.nearSide,
+                scalePxPerCm = baseSpec.scalePxPerCm
+            ).isSsbDetected
+        )
+
+        // 4. Named thresholds round-trip and appear in Settings descriptors under Back Squat (Section 0 #3)
+        val roundTripped = ThresholdConfig.fromMap(
+            ThresholdConfig.DEFAULTS.toMap() + mapOf(
+                "sqSsbMinPoseCoverage" to 0.55,
+                "sqSsbMinNearWristVisibleFraction" to 0.65,
+                "sqSsbMinElbowForwardOffsetCm" to -12.0
+            )
+        )
+        assertEquals(0.55, roundTripped.sqSsbMinPoseCoverage, 1e-6)
+        assertEquals(0.65, roundTripped.sqSsbMinNearWristVisibleFraction, 1e-6)
+        assertEquals(-12.0, roundTripped.sqSsbMinElbowForwardOffsetCm, 1e-6)
+        val byKey = ThresholdConfig.DESCRIPTORS.associateBy { it.key }
+        assertEquals("Back Squat", byKey["sqSsbMinPoseCoverage"]?.section)
+        assertEquals("Back Squat", byKey["sqSsbMinNearWristVisibleFraction"]?.section)
+        assertEquals("Back Squat", byKey["sqSsbMinElbowForwardOffsetCm"]?.section)
+    }
+
+    @Test
+    fun `reconcileWithModelVariant lets explicit AI straight-bar verdict clear false kinematic SSB while keeping generic box and user pins`() {
+        val (_, ssbCls) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 2)
+        )
+        assertTrue(ssbCls.isSsbDetected)
+        val (_, boxSsbCls) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.BOX_SSB, repCount = 3)
+        )
+        assertTrue(boxSsbCls.isSsbDetected && boxSsbCls.isBoxSquatDetected)
+        val (_, highCls) = segmentAndClassify(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.HIGH_BAR, repCount = 2)
+        )
+        assertFalse(highCls.isSsbDetected)
+
+        // Explicit straight-bar AI verdicts clear a false kinematic SSB guess (still honoring Low Bar = user-pick only)
+        assertEquals(
+            LiftVariant.HIGH_BAR,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "LOW_BAR", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.HIGH_BAR,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "HIGH_BAR", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.BOX_BARBELL,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "BOX_BARBELL", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.BOX_BARBELL,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "straight box squat", userPinnedVariant = false)
+        )
+        // Kinematic box + false kinematic SSB cleared by AI straight-bar verdict -> BOX_BARBELL
+        assertEquals(
+            LiftVariant.BOX_BARBELL,
+            SquatVariantClassifier.reconcileWithModelVariant(boxSsbCls, "HIGH_BAR", userPinnedVariant = false)
+        )
+        // End-to-end via VariantReconciler (the entry point used by OfflinePosePass)
+        assertEquals(
+            LiftVariant.HIGH_BAR,
+            com.example.formcoach.core.state.VariantReconciler.reconcile(
+                liftType = LiftType.BACK_SQUAT,
+                currentVariant = LiftVariant.SSB,
+                modelDetectedVariantRaw = "LOW_BAR",
+                userPinnedVariant = false,
+                squatClassification = ssbCls
+            )
+        )
+
+        // Explicit AI SSB verdicts turn straight-bar kinematic guess into SSB / BOX_SSB
+        assertEquals(
+            LiftVariant.SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(highCls, "SSB", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(highCls, "Safety Squat Bar", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.BOX_SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(highCls, "BOX_SSB", userPinnedVariant = false)
+        )
+
+        // Generic "box squat" without bar type preserves kinematic SSB; offline (null) preserves kinematic SSB
+        assertEquals(
+            LiftVariant.BOX_SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "box squat", userPinnedVariant = false)
+        )
+        assertEquals(
+            LiftVariant.SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, null, userPinnedVariant = false)
+        )
+
+        // User-pinned SSB is never cleared by AI straight-bar verdict
+        assertEquals(
+            LiftVariant.SSB,
+            SquatVariantClassifier.reconcileWithModelVariant(ssbCls, "HIGH_BAR", userPinnedVariant = true, pinnedVariant = LiftVariant.SSB)
+        )
+    }
 }

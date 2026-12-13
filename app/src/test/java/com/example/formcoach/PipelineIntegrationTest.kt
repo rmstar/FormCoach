@@ -557,23 +557,54 @@ class PipelineIntegrationTest {
             assertTrue("Clean $targetVariant must not false-flag SQ-3 forward shift, got $sq3Faults", sq3Faults.isEmpty())
         }
 
-        // 2. Reconcile kinematic SSB + visual Gemini BOX_BARBELL -> BOX_SSB when unlocked; keep locked variant when variantLockedByUser=true
-        fakeGemini.simulatedDetectedVariant = "BOX_BARBELL"
+        // 2. Reconcile kinematic SSB + visual Gemini variant when unlocked vs locked (VAR-2 / M_SQV2):
+        // - Generic "box squat" (no bar type named) keeps kinematic SSB -> BOX_SSB
+        // - Explicit straight-bar verdict ("BOX_BARBELL", "LOW_BAR") clears an unpinned kinematic SSB guess
+        // - User pin keeps the bar type (straight bar, not SSB) and adds a box the AI visually sees
         val ssbSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 3)
         val ssbFrames = SyntheticLiftGenerator.generateRawFrames(ssbSpec)
 
-        val unlockedVideo = File(tempDir, "reconcile_unlocked.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        fakeGemini.simulatedDetectedVariant = "box squat"
+        val unlockedBoxVideo = File(tempDir, "reconcile_unlocked_box.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val reconciledBoxBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                variantLockedByUser = false,
+                rawVideoFile = unlockedBoxVideo,
+                preRecordedFrames = ssbFrames,
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+            )
+        )
+        assertEquals("BOX_SSB", database.dao().getSetById(reconciledBoxBundle.setId)?.variant)
+
+        fakeGemini.simulatedDetectedVariant = "LOW_BAR"
+        val unlockedStraightVideo = File(tempDir, "reconcile_unlocked_straight.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val reconciledStraightBundle = pass.processRecordedSet(
+            SetProcessingRequest(
+                liftType = LiftType.BACK_SQUAT,
+                liftVariant = LiftVariant.HIGH_BAR,
+                variantLockedByUser = false,
+                rawVideoFile = unlockedStraightVideo,
+                preRecordedFrames = ssbFrames,
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+            )
+        )
+        assertEquals("HIGH_BAR", database.dao().getSetById(reconciledStraightBundle.setId)?.variant)
+
+        fakeGemini.simulatedDetectedVariant = "BOX_BARBELL"
+        val unlockedBoxBarbellVideo = File(tempDir, "reconcile_unlocked.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
         val reconciledBundle = pass.processRecordedSet(
             SetProcessingRequest(
                 liftType = LiftType.BACK_SQUAT,
                 liftVariant = LiftVariant.HIGH_BAR,
                 variantLockedByUser = false,
-                rawVideoFile = unlockedVideo,
+                rawVideoFile = unlockedBoxBarbellVideo,
                 preRecordedFrames = ssbFrames,
                 overrideScalePxPerCm = ssbSpec.scalePxPerCm
             )
         )
-        assertEquals("BOX_SSB", database.dao().getSetById(reconciledBundle.setId)?.variant)
+        assertEquals("BOX_BARBELL", database.dao().getSetById(reconciledBundle.setId)?.variant)
 
         val lockedVideo = File(tempDir, "reconcile_locked.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
         val lockedBundle = pass.processRecordedSet(
