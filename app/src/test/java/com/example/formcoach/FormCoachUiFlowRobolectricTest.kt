@@ -39,8 +39,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,12 +113,31 @@ class FormCoachUiFlowRobolectricTest {
     @After
     fun tearDown() {
         composeRule.waitForIdle()
-        runBlocking {
-            controllerScope.coroutineContext[Job]?.cancelAndJoin()
-            dsScope.coroutineContext[Job]?.cancelAndJoin()
-        }
+        val controllerEnded = cancelAndAwait(controllerScope)
+        val settingsEnded = cancelAndAwait(dsScope)
         database.close()
         tempDir.deleteRecursively()
+        assertTrue("the controller's jobs ended within 30 s of being cancelled", controllerEnded)
+        assertTrue("the settings store's jobs ended within 30 s of being cancelled", settingsEnded)
+    }
+
+    /**
+     * Cancels [scope] and waits until its jobs have ended, with the main looper kept turning meanwhile.
+     *
+     * A controller job that is working on another thread when it is cancelled can only end on the main thread.
+     * Waiting for it there with `runBlocking { cancelAndJoin() }` parks that thread, and the wait never ends. The Back
+     * Squat flow ends by clearing the baseline, which starts such a job, so its clean-up could hang: measured on
+     * 2026-12-12, the job was still on its way in one of five runs of the whole suite.
+     */
+    private fun cancelAndAwait(scope: CoroutineScope): Boolean {
+        val job = scope.coroutineContext[Job] ?: return true
+        job.cancel()
+        val deadline = System.currentTimeMillis() + 30_000L
+        while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (!job.isCompleted) Thread.sleep(5L)
+        }
+        return job.isCompleted
     }
 
     @Test

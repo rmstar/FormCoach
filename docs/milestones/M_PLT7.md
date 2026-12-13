@@ -131,11 +131,27 @@ The line has been seen in two places only: the screen test above, and the IDE's 
 - **The evidence is one lifter, one gym, 45 sets,** and the line has not been seen on the phone itself.
 - **Test stalls.**
   - The app tests did not stall in this milestone's two full runs.
-  - A likely cause of the two earlier stalls was found by reading the test. The test is not changed. `FormCoachUiFlowRobolectricTest.tearDown` waits on the test's main thread for the controller's jobs to end (`runBlocking { cancelAndJoin() }`). A job that is working on another thread at that moment can only end on the main thread, which is waiting for it.
-  - The clean-up was reproduced in a scratch test with one such job. Written as in that test, it had not ended after ten seconds: the main thread parked, no other thread working. Written so that it cancels and then keeps the main looper turning, it ended in under half a second.
-  - This fits what was seen in both stalls (the main thread parked, every other thread idle, always in this class). No thread dump of those two stalls exists, so it is not proven to be their cause.
+  - A likely cause of the two earlier stalls was found in the clean-up of `FormCoachUiFlowRobolectricTest`. It was fixed after the milestone; see the last section.
   - The scratch test for the database copies stalled twice for reasons of its own: it read the settings with `runBlocking` on the main thread, and later held four database copies in one process and ran out of memory. Neither is in the repository.
 - **Carried over:** the 34% width limit, the detector's box being about 8% bigger than the plate, and plates smaller than 45 cm wait for the owner's recordings with a smaller plate. `M_PLT6B` is not on the phone either.
 
 ## PRD Section 19 items encountered
 - **Evaluation corpus.** The 25% limit, and the finding that right sets stay within 15%, rest on 45 plate-measured sets of one lifter in one gym. Both are to be looked at again as sets are added, in particular the owner's planned recordings with a smaller plate.
+
+## After the milestone: the clean-up of `FormCoachUiFlowRobolectricTest` (2026-12-12)
+Section 15.2, the app's unit-test gate. Test code only; the app is unchanged. The owner was asked on 2026-12-12 whether this may be fixed; the answer "continue" was read as yes, and the owner was told so.
+
+- **What was wrong.** After each test the clean-up waited, on the test's main thread, for the controller's jobs to end (`runBlocking { cancelAndJoin() }`). A job that is working on another thread at that moment can only end on the main thread, which was parked in that wait. The Back Squat flow test ends by tapping "clear baseline", which starts such a job, and returns at once.
+- **What changed.** The clean-up cancels the jobs and then keeps the main looper turning until they have ended, for at most 30 s. If they have not ended by then, the test fails and says so. Nothing else in the class changed, and no other test class waits this way.
+- **Shown with a probe in the class.** A job of the controller's scope, three seconds long, was left working on another thread when a test ended.
+  - Old clean-up: the wait had not ended after 20 s, with the main thread parked in `runBlocking` in `tearDown`. The test process was stopped.
+  - New clean-up: the test passed, and the job ended as its work finished.
+  - A first version of the probe put nothing on the screen and hung with neither. Without a screen the clean-up's first step (`composeRule.waitForIdle()`) waits two seconds and then turns the main looper, which let the job end before the wait began. Every real test of the class shows a screen. The stand-alone reproduction first recorded in this document had left that first step out.
+- **Shown with the real test.** The Back Squat flow test was run with the database work of its last step slowed down off the main thread (150 ms per call).
+  - Old clean-up: not ended after 20 s, with the main thread parked in the same wait and no other thread running the app's code. That is the picture seen in the two stalls (main thread parked, the other threads idle).
+  - New clean-up: the test passed; the wait took 475 ms.
+- **How often it happens by itself.** The class was run with a clean-up that writes down, for every test, whether the controller's jobs ended without the main looper, which is all the old clean-up gave them.
+  - The class alone, 20 runs: the Back Squat test returned with a controller job still running in 20 of 20 runs; no other test did in any run. The job had always ended by the time the wait began.
+  - The whole suite, 5 runs: in one run the job had not ended by then. Three seconds passed without the main looper and the jobs did not end; one turn of the looper ended them. The old clean-up would have hung there.
+- **Gates with the new clean-up.** `:core:test` 289/289; core LINE coverage 94.02% (14266/15173); `:core:evalSavedSets` no regressions; `:app:testDebugUnitTest` 172/172 in 113 s; `:app:assembleDebug`, `:app:verify16KbAlignment` (7 libraries), `:app:checkNoAgplDependencies` and `:app:checkNoRealMediaInRepo` PASS. The comment above the new function was reworded after that run, and the class was run once more (8/8).
+- **Limits.** No thread dump of the two original stalls exists. That this was their cause rests on the same test, the same picture and the one run in five. Whether the gate stalls again can only be seen over further runs.
