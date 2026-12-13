@@ -179,6 +179,8 @@ object PlateAnchorContract {
                     put("responseSchema", buildResponseSchema())
                 }
             )
+            // GEM-19 (M_COST1): opt out of paid cache writes on single-frame plate lookup requests.
+            put("cacheControl", GeminiContract.buildCacheControlOffJson())
         }
     }
 

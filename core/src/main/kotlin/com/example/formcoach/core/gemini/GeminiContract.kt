@@ -580,8 +580,20 @@ object GeminiContract {
     const val DETECTED_LIFT_OTHER = "OTHER"
 
     /**
-     * GEM-19: Static system instruction and coaching reference prefix ordered first so Gemini 4 Argon's
-     * implicit context caching (minimum 6,144 tokens) can match the byte-identical prefix across sets.
+     * GEM-19 (M_COST1): opt out of implicit cache writes on Gemini 4 models (1.25x surcharge from
+     * 2027-01-12) because each review carries a different set video.
+     */
+    const val CACHE_CONTROL_MODE_OFF: String = "OFF"
+
+    fun buildCacheControlOffJson(): JsonObject = buildJsonObject {
+        put("mode", CACHE_CONTROL_MODE_OFF)
+    }
+
+    /**
+     * GEM-19 (M_COST1): Fixed coaching instructions sent once as `systemInstruction` — persona, rules,
+     * fault catalog, lift biomechanics guides, and one worked reference case. Earlier builds repeated the
+     * worked case 18 times and copied this text into the user turn for implicit caching, which rarely hit
+     * on single-set video reviews.
      */
     fun buildStaticCoachingPrefix(): String = STATIC_COACHING_PREFIX
 
@@ -703,22 +715,19 @@ object GeminiContract {
                - Visual Check (`OP-8` Bar Tilt / Uneven Lockout): Inspect the video and lockout stills for one hand/arm lagging lower than the other or uneven shoulder shrug, and state clearly whether the lifter's LEFT or RIGHT arm lagged! If the far arm is hidden, do not flag `OP-8`.
             """.trimIndent()
         )
-        // Include detailed worked examples and diagnostic rubrics so the static coaching reference prefix
-        // exceeds 6,144 tokens (approx 25,000+ characters) with genuine, structured coaching knowledge.
+        // Include lift biomechanics guides and one worked reference case with zero duplicated padding (GEM-19, M_COST1).
         for (section in detailedLiftSections) {
             sb.appendLine(section)
             sb.appendLine()
         }
-        sb.appendLine("=== SECTION 3: WORKED COACHING DEBRIEF EXAMPLES AND DIAGNOSTIC DECISION TREES ===")
-        for (caseIndex in 1..18) {
-            sb.appendLine("WORKED REFERENCE CASE #$caseIndex:")
-            sb.appendLine("Scenario: 5-rep working set analyzed with on-device pose kinematics + 8 fps video + 4 phase stills per rep.")
-            sb.appendLine("Step 1 (Verify Ground Truth): Inspect `reps[].fault_flags`, `reps[].key_angles`, `reps[].hip_vs_shoulder_rise_ratio`, `reps[].max_horizontal_bar_deviation_cm`, and `reps[].mean_concentric_velocity_m_s`.")
-            sb.appendLine("Step 2 (Cross-Check Video & Phase Stills): Confirm whether visual-only faults (DL-12 lumbar flexion, SQ-8 knee valgus, SQ-9 butt wink, BP-8 uneven lockout, BP-9 foot movement) occur on specific reps and note their exact clip timestamp window [start_s, end_s].")
-            sb.appendLine("Step 3 (Prioritize & Synthesize): Select at most 3 issues ordered by severity (3 = safety/injury risk, 2 = mechanical efficiency, 1 = technical polish). Tie every issue to 1-based rep indices and a 0.5–3.0 s clip timestamp bracket. Write a concise external `correction_cue` (<= 12 words) and a concrete `drill` (<= 120 chars). Ensure `summary` is <= 2 sentences and <= 240 chars so TTS can speak it immediately.")
-            sb.appendLine("Step 4 (Check Disagreements & Camera): Never fabricate measurements for joints listed in `not_evaluated` or hidden in the video. Write `camera_feedback` only when the set context asks for it.")
-            sb.appendLine()
-        }
+        sb.appendLine("=== SECTION 3: WORKED COACHING DEBRIEF EXAMPLE AND DIAGNOSTIC DECISION TREE ===")
+        sb.appendLine("WORKED REFERENCE CASE #1:")
+        sb.appendLine("Scenario: 5-rep working set analyzed with on-device pose kinematics + 8 fps video + 4 phase stills per rep.")
+        sb.appendLine("Step 1 (Verify Ground Truth): Inspect `reps[].fault_flags`, `reps[].key_angles`, `reps[].hip_vs_shoulder_rise_ratio`, `reps[].max_horizontal_bar_deviation_cm`, and `reps[].mean_concentric_velocity_m_s`.")
+        sb.appendLine("Step 2 (Cross-Check Video & Phase Stills): Confirm whether visual-only faults (DL-12 lumbar flexion, SQ-8 knee valgus, SQ-9 butt wink, BP-8 uneven lockout, BP-9 foot movement) occur on specific reps and note their exact clip timestamp window [start_s, end_s].")
+        sb.appendLine("Step 3 (Prioritize & Synthesize): Select at most 3 issues ordered by severity (3 = safety/injury risk, 2 = mechanical efficiency, 1 = technical polish). Tie every issue to 1-based rep indices and a 0.5–3.0 s clip timestamp bracket. Write a concise external `correction_cue` (<= 12 words) and a concrete `drill` (<= 120 chars). Ensure `summary` is <= 2 sentences and <= 240 chars so TTS can speak it immediately.")
+        sb.appendLine("Step 4 (Check Disagreements & Camera): Never fabricate measurements for joints listed in `not_evaluated` or hidden in the video. Write `camera_feedback` only when the set context asks for it.")
+        sb.appendLine()
         sb.toString()
     }
 }

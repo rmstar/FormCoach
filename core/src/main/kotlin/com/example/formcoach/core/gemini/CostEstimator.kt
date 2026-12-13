@@ -49,7 +49,7 @@ class CostEstimator(
         videoResolution: MediaResolution = MediaResolution.LOW,
         keyframeCount: Int,
         keyframeResolution: MediaResolution = MediaResolution.MEDIUM,
-        textWordCount: Int = 7_700,
+        textWordCount: Int? = null,
         thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
         modelId: String = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
         cachedTokensEstimate: Int = 0,
@@ -58,7 +58,11 @@ class CostEstimator(
         val frames = ceil(clipDurationSec.coerceAtLeast(0.0) * sampledFps.coerceAtLeast(1)).toInt()
         val videoTokens = frames * videoResolution.videoTokensPerFrame
         val imageTokens = keyframeCount.coerceAtLeast(0) * keyframeResolution.imageTokens
-        val textTokens = ceil(textWordCount.coerceAtLeast(0) * TOKENS_PER_WORD).toInt()
+        val textTokens = if (textWordCount != null) {
+            ceil(textWordCount.coerceAtLeast(0) * TOKENS_PER_WORD).toInt()
+        } else {
+            DEFAULT_STATIC_PREFIX_TOKENS + DEFAULT_DYNAMIC_TEXT_TOKENS
+        }
 
         val rawInputTokens = videoTokens + imageTokens + textTokens
         val calibratedInputTokens = (rawInputTokens * calibrationMultiplier).roundToInt()
@@ -114,5 +118,14 @@ class CostEstimator(
         // Appendix E.1 & E.2 constants
         const val TOKENS_PER_WORD: Double = 1.3
         const val DEFAULT_JSON_OUTPUT_TOKENS: Int = 1_500
+
+        /**
+         * GEM-19 (M_COST1): measured token count of the single-copy trimmed coaching instructions + response
+         * schema prefix on gemini-4-carbon (verified 2026-12-12: 8,864 via :countTokens, 8,985 cached prefix).
+         */
+        const val DEFAULT_STATIC_PREFIX_TOKENS: Int = 8_985
+
+        /** Typical per-set lifter context, kinematic JSON, and optional previous-set section tokens. */
+        const val DEFAULT_DYNAMIC_TEXT_TOKENS: Int = 2_400
     }
 }

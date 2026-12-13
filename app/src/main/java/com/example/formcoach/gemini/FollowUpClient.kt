@@ -4,6 +4,7 @@ import com.example.formcoach.core.config.MediaResolution
 import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.gemini.FollowUpContext
 import com.example.formcoach.core.gemini.FollowUpContract
+import com.example.formcoach.core.gemini.GeminiContract
 import com.example.formcoach.core.gemini.UsageMetadata
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.time.Clock
@@ -151,6 +152,8 @@ object FollowUpRequestPayloadBuilder {
                     put("thinkingConfig", buildJsonObject { put("thinkingLevel", request.thinkingLevel.apiValue) })
                 }
             )
+            // GEM-19 (M_COST1): opt out of paid cache writes on follow-up requests.
+            put("cacheControl", GeminiContract.buildCacheControlOffJson())
         }
     }
 

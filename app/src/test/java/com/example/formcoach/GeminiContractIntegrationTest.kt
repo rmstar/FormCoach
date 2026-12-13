@@ -22,7 +22,10 @@ import com.example.formcoach.gemini.DebriefMode
 import com.example.formcoach.gemini.DebriefRequest
 import com.example.formcoach.gemini.FakeGeminiBehavior
 import com.example.formcoach.gemini.FakeGeminiClient
+import com.example.formcoach.gemini.FollowUpRequest
+import com.example.formcoach.gemini.FollowUpRequestPayloadBuilder
 import com.example.formcoach.gemini.GeminiRequestPayloadBuilder
+import com.example.formcoach.gemini.PostRepEnrichmentRequest
 import com.example.formcoach.gemini.RealGeminiClient
 import com.example.formcoach.gemini.RecordingGeminiClient
 import com.example.formcoach.gemini.RulesOnlyReportBuilder
@@ -33,6 +36,7 @@ import java.net.SocketTimeoutException
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -188,9 +192,9 @@ class GeminiContractIntegrationTest {
         assertEquals(0, count(withPrevious, none))
         assertEquals(0, count(withPrevious, "PREVIOUS SET SUMMARIES FOR CONTINUITY"))
         assertEquals(0, count(withPrevious, "CONTINUITY: PREVIOUS"))
-        // It is in the set context (the last part), not in the fixed instructions, which stay the same for every set.
+        // It is in the set context (the last part), while the fixed instructions sit once in systemInstruction.
         assertTrue(withPrevious.last().contains(header))
-        assertEquals(com.example.formcoach.core.gemini.GeminiContract.buildStaticCoachingPrefix(), withPrevious.first())
+        assertFalse(withPrevious.any { it == com.example.formcoach.core.gemini.GeminiContract.buildStaticCoachingPrefix() })
 
         // Without one: the request says so, once, and carries nothing about any other set.
         val withoutPrevious = textParts(buildSampleDebriefRequest(previousSet = null))
@@ -199,7 +203,7 @@ class GeminiContractIntegrationTest {
         assertTrue(withoutPrevious.last().contains(none))
         assertFalse(withoutPrevious.last().contains("Recorded "))
         assertFalse(withoutPrevious.last().contains("Its summary"))
-        assertEquals(withPrevious.first(), withoutPrevious.first())
+        assertFalse(withoutPrevious.any { it == com.example.formcoach.core.gemini.GeminiContract.buildStaticCoachingPrefix() })
     }
 
     @Test
@@ -209,15 +213,21 @@ class GeminiContractIntegrationTest {
         assertEquals("gemini-4-carbon", deepReq.modelId)
         val payload = GeminiRequestPayloadBuilder.buildGenerateContentJson(deepReq)
 
-        // GEM-19: Static coaching prefix in systemInstruction and first user part (>= 6,144 estimated tokens)
+        // GEM-19 (M_COST1): Fixed coaching text sent once in systemInstruction (not duplicated in contents),
+        // with one worked reference case and cacheControl.mode = OFF.
         val sysPrefix = payload["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0]
             .jsonObject["text"]!!.jsonPrimitive.content
-        val estimatedPrefixTokens = (sysPrefix.split(Regex("\\s+")).size * 1.3).toInt()
-        assertTrue("Expected >= 6144 static prefix tokens, got $estimatedPrefixTokens", estimatedPrefixTokens >= 6_144)
-        assertTrue(sysPrefix.length > 20_000)
+        assertEquals(com.example.formcoach.core.gemini.GeminiContract.buildStaticCoachingPrefix(), sysPrefix)
+        assertTrue(sysPrefix.contains("WORKED REFERENCE CASE #1:"))
+        assertFalse(sysPrefix.contains("WORKED REFERENCE CASE #2:"))
+        assertTrue(sysPrefix.length in 28_000..36_000)
+        assertEquals("OFF", payload["cacheControl"]!!.jsonObject["mode"]!!.jsonPrimitive.content)
 
         val parts = payload["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
-        assertEquals(sysPrefix, parts[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertFalse(
+            "Static coaching text must not be repeated inside user parts",
+            parts.any { it.jsonObject["text"]?.jsonPrimitive?.content == sysPrefix }
+        )
 
         // GEM-3 / AGENTS.md Rule 5: Explicit videoMetadata.fps = 8 and Part.mediaResolution.level = MEDIA_RESOLUTION_LOW
         val videoPart = parts.first { it.jsonObject["inlineData"]?.jsonObject?.get("mimeType")?.jsonPrimitive?.content == "video/mp4" }.jsonObject
@@ -1253,5 +1263,139 @@ class GeminiContractIntegrationTest {
         assertEquals(3, exhaustedCalls)
         assertNotNull(exhaustedResp.schemaFailedRawOutput)
         assertTrue(exhaustedResp.schemaFailedRawOutput!!.contains("HTTP 503"))
+    }
+
+    @Test
+    fun `GEM-19 M_COST1 sends fixed coaching text once, keeps set parts in order, and sets cacheControl OFF on every request`() = runBlocking {
+        // 1. Debrief payload: fixed text once in systemInstruction, set parts in exact order, cacheControl.mode = OFF
+        val req = buildSampleDebriefRequest(mode = DebriefMode.DEEP, samplingFps = 8, agenticVideoMode = false)
+        val payload = GeminiRequestPayloadBuilder.buildGenerateContentJson(
+            request = req,
+            repairInstruction = "Include missing summary."
+        )
+        assertEquals("OFF", payload["cacheControl"]!!.jsonObject["mode"]!!.jsonPrimitive.content)
+
+        val sysParts = payload["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray
+        assertEquals(1, sysParts.size)
+        val sysText = sysParts[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertEquals(com.example.formcoach.core.gemini.GeminiContract.buildStaticCoachingPrefix(), sysText)
+        assertEquals(1, Regex("WORKED REFERENCE CASE #\\d+:").findAll(sysText).count())
+
+        val userParts = payload["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        assertFalse(userParts.any { it.jsonObject["text"]?.jsonPrimitive?.content == sysText })
+
+        // Exact order of set content: video -> (label, still) pairs -> kinematic JSON + previous set -> repair instruction
+        assertEquals("video/mp4", userParts[0].jsonObject["inlineData"]!!.jsonObject["mimeType"]!!.jsonPrimitive.content)
+        assertEquals(8, userParts[0].jsonObject["videoMetadata"]!!.jsonObject["fps"]!!.jsonPrimitive.content.toInt())
+        val stillCount = req.phaseStills.size
+        for (i in 0 until stillCount) {
+            val labelIdx = 1 + i * 2
+            val imageIdx = labelIdx + 1
+            assertTrue(userParts[labelIdx].jsonObject["text"]!!.jsonPrimitive.content.startsWith("Keyframe Rep "))
+            assertEquals("image/jpeg", userParts[imageIdx].jsonObject["inlineData"]!!.jsonObject["mimeType"]!!.jsonPrimitive.content)
+        }
+        val contextIdx = 1 + stillCount * 2
+        val contextText = userParts[contextIdx].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(contextText.startsWith("AUTHORITATIVE ON-DEVICE KINEMATIC JSON:\n"))
+        assertTrue(contextText.contains(com.example.formcoach.core.gemini.GeminiDynamicPromptBuilder.PREVIOUS_SET_HEADER))
+        assertEquals(
+            "SCHEMA REPAIR INSTRUCTION: Include missing summary.",
+            userParts[contextIdx + 1].jsonObject["text"]!!.jsonPrimitive.content
+        )
+        assertEquals(contextIdx + 2, userParts.size)
+
+        // Inspector preview surfaces cacheControlMode = OFF
+        val (_, previewJson) = GeminiRequestPayloadBuilder.buildRedactedInspectorPreview(req)
+        assertTrue(previewJson.contains("\"cacheControlMode\":\"OFF\""))
+
+        // 2. Ask AI payload (text-only and with attached clip): cacheControl.mode = OFF
+        val followUpReq = FollowUpRequest(
+            setId = 1L,
+            issueKey = "summary",
+            modelId = ModelAndAppSettings.DEFAULT_ASK_AI_MODEL_ID,
+            context = com.example.formcoach.core.gemini.FollowUpContext(
+                liftDisplayName = "Deadlift",
+                variantDisplayName = "Conventional",
+                cameraView = "side",
+                loadText = "225 lb",
+                repCount = 5,
+                countOnly = false,
+                repNumbers = emptyList(),
+                card = com.example.formcoach.core.gemini.FollowUpCard(
+                    title = "Summary",
+                    whatWasSeen = "Solid set.",
+                    whyItMatters = "Overall review.",
+                    cue = "Push the floor away.",
+                    drill = "",
+                    reps = listOf(1, 2, 3, 4, 5),
+                    measuredOnDevice = true
+                ),
+                priorTurns = emptyList(),
+                question = "How was my bar path?",
+                videoAttached = false,
+                videoShows = null
+            ),
+            maxSentences = 4,
+            maxPriorTurns = 6,
+            thinkingLevel = ThinkingLevel.LOW,
+            samplingFps = 8,
+            videoMediaResolution = MediaResolution.LOW
+        )
+        val followUpPayload = FollowUpRequestPayloadBuilder.build(followUpReq)
+        assertEquals("OFF", followUpPayload["cacheControl"]!!.jsonObject["mode"]!!.jsonPrimitive.content)
+
+        // 3. Cloud plate search & post-rep enrichment wire requests through RealGeminiClient carry cacheControl.mode = OFF
+        val capturedBodies = mutableListOf<JsonObject>()
+        val wireHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                val buf = okio.Buffer()
+                r.body?.writeTo(buf)
+                capturedBodies += Json.parseToJsonElement(buf.readUtf8()).jsonObject
+                val replyBody = if (r.url.encodedPath.contains("hydrogen")) {
+                    """{"candidates":[{"content":{"parts":[{"text":"{\"box_2d\":[300,300,500,500],\"is_standard_45cm\":true,\"estimated_diameter_cm\":45.0,\"diameter_confidence\":\"HIGH\",\"label\":\"plate\"}"}]}}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":30}}"""
+                } else {
+                    """{"candidates":[{"content":{"parts":[{"text":"{\"id\":\"DL-7\",\"confidence\":0.9,\"correction_cue\":\"Push the floor away.\",\"tip\":\"Brace hard before pulling.\"}"}]}}],"usageMetadata":{"promptTokenCount":400,"candidatesTokenCount":25}}"""
+                }
+                Response.Builder()
+                    .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(replyBody.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+        val client = RealGeminiClient(
+            apiKeyProvider = { "test_key_m_cost1" },
+            clock = FakeClock(100_000L),
+            httpClient = wireHttp,
+            baseUrl = "https://example.invalid/v1beta"
+        )
+        val plateResp = client.locateBarbellPlate(
+            com.example.formcoach.core.gemini.PlateLocatorRequest(
+                setId = 1L,
+                liftType = LiftType.DEADLIFT,
+                modelId = ModelAndAppSettings.DEFAULT_PLATE_LOCATOR_MODEL_ID,
+                anchorTimestampRawMs = 1_500L,
+                jpegBytes = byteArrayOf(1, 2, 3)
+            )
+        )
+        assertNotNull(plateResp.anchor)
+
+        val enrichResp = client.enrichCompletedRep(
+            PostRepEnrichmentRequest(
+                setId = 1L,
+                liftType = LiftType.DEADLIFT,
+                variantDisplayName = "Conventional",
+                repNumber = 1,
+                modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+                repMetricsJson = """{"rep":1}""",
+                faultFlagsSummary = "DL-7",
+                keyframes = listOf(ExtractedPhaseStill(1, 0, "setup", 1000L, byteArrayOf(1, 2, 3), 320, 180))
+            )
+        )
+        assertTrue(enrichResp.isValid)
+        assertEquals(2, capturedBodies.size)
+        for (body in capturedBodies) {
+            assertEquals("OFF", body["cacheControl"]!!.jsonObject["mode"]!!.jsonPrimitive.content)
+        }
     }
 }

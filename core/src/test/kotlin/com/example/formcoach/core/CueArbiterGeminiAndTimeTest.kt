@@ -354,10 +354,11 @@ class CueArbiterGeminiAndTimeTest {
         estimator.calibrateWithActualUsage(estCarbonDec.totalInputTokens, actualUsage)
         assertTrue(estimator.currentCalibrationMultiplier() in 0.9..1.2)
 
-        // GEM-19 static coaching prefix >= 6,144 tokens (~4 chars/token -> >= 24,576 chars)
+        // GEM-19 (M_COST1): single-copy fixed coaching text with one worked example (no 17-copy padding)
         val staticPrefix = GeminiContract.buildStaticCoachingPrefix()
-        val approxPrefixTokens = (staticPrefix.split(Regex("\\s+")).size * 1.3).toInt()
-        assertTrue("Expected static coaching prefix >= 6144 tokens, got $approxPrefixTokens", approxPrefixTokens >= 6144)
+        assertTrue(staticPrefix.contains("WORKED REFERENCE CASE #1:"))
+        assertFalse(staticPrefix.contains("WORKED REFERENCE CASE #2:"))
+        assertTrue("Expected trimmed fixed coaching text, got ${staticPrefix.length} chars", staticPrefix.length in 28_000..36_000)
 
         val schemaObj = GeminiContract.buildResponseSchemaJsonObject()
         assertTrue(schemaObj.toString().contains("\"summary\""))

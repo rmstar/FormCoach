@@ -439,7 +439,7 @@ object GeminiRequestPayloadBuilder {
         )
 
         return buildJsonObject {
-            // GEM-19: Static coaching system instruction placed first for implicit context caching
+            // GEM-19 (M_COST1): Fixed coaching instructions sent once as systemInstruction (not repeated in user parts).
             put(
                 "systemInstruction",
                 buildJsonObject {
@@ -465,17 +465,7 @@ object GeminiRequestPayloadBuilder {
                             put(
                                 "parts",
                                 buildJsonArray {
-                                    // 1. Static prefix repeated at top of user content for prefix cache matching
-                                    add(
-                                        buildJsonObject {
-                                            put("text", GeminiContract.buildStaticCoachingPrefix())
-                                        }
-                                    )
-
-                                    // 2. (S2S-2) The previous set is described once, in the set context that follows the
-                                    //    video and stills (GeminiDynamicPromptBuilder.previousSetSection); no separate part.
-
-                                    // 3. Trimmed set video with EXPLICIT sampling fps & mediaResolution (GEM-3, GEM-5, GEM-15, GEM-18)
+                                    // 1. Trimmed set video with EXPLICIT sampling fps & mediaResolution (GEM-3, GEM-5, GEM-15, GEM-18)
                                     add(
                                         buildJsonObject {
                                             if (cleanUploadedUri != null) {
@@ -596,6 +586,8 @@ object GeminiRequestPayloadBuilder {
                     )
                 }
             )
+            // GEM-19 (M_COST1): opt out of paid implicit cache writes on Gemini 4 models (1.25x surcharge from 2027-01-12).
+            put("cacheControl", GeminiContract.buildCacheControlOffJson())
         }
     }
 
@@ -634,6 +626,7 @@ object GeminiRequestPayloadBuilder {
                 }
             )
             put("thinkingLevel", request.thinkingLevel.apiValue)
+            put("cacheControlMode", GeminiContract.CACHE_CONTROL_MODE_OFF)
             put("keyframesCount", request.phaseStills.size)
             put("staticCoachingPrefixChars", GeminiContract.buildStaticCoachingPrefix().length)
         }.toString()
@@ -1103,6 +1096,7 @@ class RealGeminiClient(
                         )
                     }
                 )
+                put("cacheControl", GeminiContract.buildCacheControlOffJson())
             }
             val req = Request.Builder()
                 .url("$baseUrl/models/${request.modelId}:generateContent")
