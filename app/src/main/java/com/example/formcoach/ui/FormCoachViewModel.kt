@@ -1281,17 +1281,16 @@ class FormCoachController(
         return decision
     }
 
+    /**
+     * "Delete Video from Phone" on the set review. Section 12 / REC-6 / REC-2 / GEM-8 (M_DEL1B): the video goes in
+     * every copy, the untrimmed recording included, so nothing of it stays on the phone and
+     * [recoverOrphanedLiveSetVideosLocked] cannot save the recording as a second set.
+     * See [StorageRetentionManager.deleteSetVideoKeepMetrics].
+     */
     fun deleteCurrentSetVideoKeepMetrics() {
         val currentSet = _reviewDetailState.value.setEntity ?: return
         scope.launch(Dispatchers.IO) {
-            currentSet.videoUri?.let { path ->
-                val rawFile = File(path)
-                rawFile.delete()
-                val trimmedSibling = File(rawFile.parentFile, "${rawFile.nameWithoutExtension}_trimmed.mp4")
-                trimmedSibling.delete()
-            }
-            currentSet.proxyVideoUri?.let { File(it).delete() }
-            database.dao().clearSetVideoKeepMetrics(currentSet.id)
+            StorageRetentionManager(context, database, clock).deleteSetVideoKeepMetrics(currentSet.id)
             val refreshed = database.dao().getSetById(currentSet.id)
             _reviewDetailState.value = _reviewDetailState.value.copy(setEntity = refreshed)
         }
@@ -1759,17 +1758,10 @@ class FormCoachController(
         com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
         val dao = database.dao()
         val updatedSets = dao.getAllSets()
-        val trackedPrefixes = updatedSets.mapNotNull { s ->
-            s.videoUri?.let(::File)?.nameWithoutExtension?.removeSuffix("_trimmed")
-        }.toSet()
+        val savedRecordingNames = updatedSets.mapNotNull { s -> StorageRetentionManager.recordingNameOf(s.videoUri) }.toSet()
+        // M_DEL1B: a set's own files (trimmed clip, snippet clips, upload copy) are never taken for a recording
         val orphanVideos = setsDir.listFiles { f ->
-            f.isFile &&
-                f.name.startsWith("live_set_") &&
-                f.extension.equals("mp4", ignoreCase = true) &&
-                !f.nameWithoutExtension.endsWith("_trimmed") &&
-                !f.nameWithoutExtension.contains("_snippet_") &&
-                f.length() > 32_768L &&
-                f.nameWithoutExtension !in trackedPrefixes
+            StorageRetentionManager.isRecordingWithNoSet(f, savedRecordingNames)
         }?.sortedBy { it.name }.orEmpty()
         if (orphanVideos.isEmpty()) return
 
@@ -1790,7 +1782,7 @@ class FormCoachController(
             com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             // Re-check DB in case background live analysis finished writing this file while waiting
             val stillUntracked = dao.getAllSets().none { s ->
-                s.videoUri?.let(::File)?.nameWithoutExtension?.removeSuffix("_trimmed") == orphan.nameWithoutExtension
+                StorageRetentionManager.recordingNameOf(s.videoUri) == orphan.nameWithoutExtension
             }
             if (!stillUntracked) continue
             val lowerName = orphan.nameWithoutExtension.lowercase()

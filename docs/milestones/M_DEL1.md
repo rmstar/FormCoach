@@ -52,13 +52,14 @@ No code in `:core` changed; the core numbers are those of `166ba8d`.
 
 ---
 
-## 4. Not run
+## 4. Pixel 9 install (2026-12-15, 6:09 PM) & Not run
 
-- **On the Pixel 9.** Not installed. The copy of the deleted Dec 14 11:40 PM press set (set 129) is still in History. Steps once the owner says the phone is free:
-  1. Copy the database and settings off the phone.
-  2. `adb install --no-streaming -r app/build/outputs/apk/debug/app-debug.apk`.
-  3. Delete the 11:40 PM press set with History's Delete.
-  4. Check that `files/sets/` holds no `live_set_1797320405965_*` file, go to Home and back to History, relaunch the app, and check that no new set and no new usage entry appear and that every other table is unchanged.
+- The phone's database, settings and file list were copied off first (`scratch/m_del1/phone_before/`: 124 sets, 266 reviews, integrity check ok, no recording without a set).
+- Installed the gated debug APK of `36c1228` (262,816,717 bytes, SHA-256 `edcdfdc75ad2ad60…`) on the Pixel 9 (`4B080DLAQ001CS`) with `adb install --no-streaming -r` (`Success`, `lastUpdateTime=2026-12-15 18:09:23`).
+- **Not done: the returned copy of the Dec 14 11:40 PM press (set 129) is still in History.** The app had been stopped for the copy, the phone's screen went off after its 30 seconds and the phone locked before the install had finished. The app was left stopped. Steps once the phone is unlocked:
+  1. Open the app and delete the 11:40 PM press set with History's Delete.
+  2. Check that `files/sets/` holds no `live_set_1797320405965_*` file, go to Home and back to History, relaunch the app, and check that no new set and no new usage entry appear and that every other table is unchanged.
+- At its next start the app will also remove the untrimmed recordings of the eight Dec 13 sets, which are past their 24 hours (`REC-6`, unchanged behaviour; copies are on the Mac).
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
@@ -69,10 +70,10 @@ No code in `:core` changed; the core numbers are those of `166ba8d`.
 ## 5. Known gaps & Section 19 items encountered
 
 - **Deleting a set whose AI review is still running** is not handled here; the review then finishes for a set that no longer exists. Not tested.
-- **The same hole has two more ways in. Both were reproduced on this commit in throwaway tests (not committed) and are not fixed.** Each ends with the recording imported as a second set and sent to the AI review again:
+- **The same hole had two more ways in, both closed by `M_DEL1B` (`docs/milestones/M_DEL1B.md`).** Both were reproduced on this commit in throwaway tests. Each ends with the recording imported as a second set and sent to the AI review again:
   - **"Delete Video from Phone"** on the set review, used on a set whose untrimmed recording is still on disk (a set recorded in the last 24 hours). The button deletes the trimmed clip and leaves the untrimmed recording, so the video the lifter asked to delete stays on the phone and comes back as a new set.
   - **The retention sweep**, when it removes a set's clip while its untrimmed recording is still on disk (the app not opened between 24 hours and the retention time after a set). The owner's phone keeps videos forever, so this does not arise there.
-- **Related, found by reading the code, not reproduced and not fixed:** the copy made for upload (`<clip>_upload_proxy.mp4`, written for clips over 90 s or with the low-bitrate upload setting) matches the import's rule for a recording with no set. None of the owner's 124 sets has such a copy.
+- **Related, found by reading the code, also closed by `M_DEL1B`:** the copy made for upload (`<clip>_upload_proxy.mp4`, written for clips over 90 s or with the low-bitrate upload setting) matches the import's rule for a recording with no set. None of the owner's 124 sets has such a copy.
 - **How the Nov 29 3:06 PM bench came to be saved twice** was not looked into.
 - The second review of the Dec 14 press (`$0.1555`) was really paid and stays in the usage total.
 - No Section 19 experimental items were modified in this milestone.

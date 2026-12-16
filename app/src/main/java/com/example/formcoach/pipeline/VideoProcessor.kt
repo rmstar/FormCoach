@@ -57,6 +57,9 @@ class ExtractedPhaseStill(
  */
 object VideoProcessor {
 
+    /** GEM-18: the copy of a clip made for upload is named `<clip>_upload_proxy.mp4` and kept beside the clip. */
+    const val UPLOAD_PROXY_SUFFIX = "_upload_proxy"
+
     /**
      * GEM-3 / AGENTS.md Rule 6:
      * Decode phase stills at exact frame timestamp using MediaMetadataRetriever.OPTION_CLOSEST.
@@ -247,7 +250,7 @@ object VideoProcessor {
         }
         val proxyFile = File(
             trimmedClipFile.parentFile ?: context.filesDir,
-            "${trimmedClipFile.nameWithoutExtension}_upload_proxy.mp4"
+            "${trimmedClipFile.nameWithoutExtension}$UPLOAD_PROXY_SUFFIX.mp4"
         )
         val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
         if (!trimmedClipFile.exists() || trimmedClipFile.length() < 256L || isRobolectric) {

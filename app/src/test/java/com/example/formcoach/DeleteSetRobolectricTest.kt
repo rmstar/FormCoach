@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.formcoach.audio.FakeCueAudioPlayer
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
+import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.live.LiveCoachingSession
@@ -23,6 +24,7 @@ import com.example.formcoach.data.settings.SettingsRepository
 import com.example.formcoach.gemini.FakeGeminiClient
 import com.example.formcoach.gemini.FakeNetworkStatusProvider
 import com.example.formcoach.gemini.NetworkStatusSnapshot
+import com.example.formcoach.pipeline.VideoProcessor
 import com.example.formcoach.ui.FormCoachController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,10 @@ import java.io.File
  *
  * The first test drives the real path end to end: a live set saved by the controller, History's delete, then
  * the same import the app runs at launch and on every return to Home or History.
+ *
+ * M_DEL1B (Section 12 Retention, REC-6, REC-2, GEM-8): the same hole had other ways in. "Delete Video from Phone"
+ * and the retention sweep deleted the clip and left the untrimmed recording, and the copy of a clip made for
+ * upload looked like a recording to the import. Each has a test below.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -119,6 +125,23 @@ class DeleteSetRobolectricTest {
             clock = FakeClock(NOW_MS),
             scope = controllerScope
         )
+    }
+
+    /** A live press set saved the way the app saves one; returns the set id and its untrimmed recording. */
+    private suspend fun saveLiveSet(controller: FormCoachController, recordedAtMs: Long): Pair<Long, File> {
+        val frames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, variant = LiftVariant.STRICT_PRESS, repCount = 3)
+        )
+        val liveSession = LiveCoachingSession(
+            liftType = LiftType.OVERHEAD_PRESS,
+            variant = LiftVariant.STRICT_PRESS,
+            profileHeightCm = 175.0
+        )
+        frames.forEach { liveSession.processFrame(it) }
+        val liveSummary = liveSession.triggerManualEndSet(frames.last().timestampMs)
+        val fullRecording = recording("live_set_${recordedAtMs}_overhead_press.mp4")
+        val bundle = controller.executeSetAnalysisFromLiveSummary(liveSummary = liveSummary, rawVideoFile = fullRecording)
+        return bundle.setId to fullRecording
     }
 
     private fun recording(name: String): File =
@@ -375,9 +398,10 @@ class DeleteSetRobolectricTest {
         }
 
         assertEquals(
-            listOf(clip.name to true, landmarks.name to true, fullRecording.name to true, snippet.name to true),
-            setWasThereWhenDeleted
+            setOf(clip.name to true, landmarks.name to true, fullRecording.name to true, snippet.name to true),
+            setWasThereWhenDeleted.toSet()
         )
+        assertEquals("each file is deleted once", 4, setWasThereWhenDeleted.size)
         assertNull(dao.getSetById(setId))
         assertTrue(listOf(clip, landmarks, snippet, fullRecording).none { it.exists() })
     }
@@ -401,5 +425,216 @@ class DeleteSetRobolectricTest {
             listOf(keptClip.absolutePath),
             StorageRetentionManager.storedFilesOf(dao.getSetById(keptSetId)!!).filter { it.exists() }.map { it.absolutePath }
         )
+    }
+
+    @Test
+    fun `M_DEL1B Delete Video from Phone removes the untrimmed recording and the set is not saved a second time`() = runBlocking {
+        val gemini = FakeGeminiClient()
+        val controller = newController(gemini)
+        val dao = database.dao()
+        val (setId, fullRecording) = saveLiveSet(controller, DELETED_SET_RECORDED_AT_MS)
+        val saved = dao.getSetById(setId)!!
+        val clip = File(saved.videoUri!!)
+        val landmarks = File(saved.landmarkFileUri!!)
+        assertTrue(clip.exists())
+        assertTrue("REC-6: the full recording is kept beside the clip", fullRecording.exists())
+        assertEquals(1, gemini.callCount)
+        val repsBefore = dao.getRepsForSet(setId).size
+        assertTrue(repsBefore > 0)
+
+        // The set review's "Delete Video from Phone". The review of a set that was just recorded is already open
+        // and fully loaded, so nothing else is writing the review state while the video is deleted.
+        assertEquals(setId, controller.reviewDetailState.value.setEntity?.id)
+        controller.deleteCurrentSetVideoKeepMetrics()
+        awaitTrue("the set no longer points at a video") { dao.getSetById(setId)?.videoUri == null }
+
+        assertFalse("the clip is deleted", clip.exists())
+        assertFalse("the full recording is deleted too: no copy of the video stays on the phone", fullRecording.exists())
+        assertTrue("the tracking file is kept", landmarks.exists())
+        assertEquals("the set's numbers are kept", repsBefore, dao.getRepsForSet(setId).size)
+        awaitTrue("the open review shows the video as deleted") { controller.reviewDetailState.value.setEntity?.videoUri == null }
+
+        // The import of unsaved recordings, with a recording that really was never saved planted beside it
+        recording("live_set_${UNSAVED_RECORDING_AT_MS}_deadlift.mp4")
+        runImportOfUnsavedRecordings(controller, UNSAVED_RECORDING_AT_MS)
+
+        assertEquals(
+            "the set whose video was deleted is not saved a second time",
+            setOf(setId to DELETED_SET_RECORDED_AT_MS),
+            dao.getAllSets().filter { it.createdAt != UNSAVED_RECORDING_AT_MS }.map { it.id to it.createdAt }.toSet()
+        )
+        assertEquals(2, dao.getAllSets().size)
+        assertEquals("one more AI review, for the recording that was never saved", 2, gemini.callCount)
+        assertNull("the video stays deleted", dao.getSetById(setId)?.videoUri)
+    }
+
+    @Test
+    fun `M_DEL1B the retention sweep removes the untrimmed recording with an expired clip and the set is not saved a second time`() = runBlocking {
+        val dao = database.dao()
+        val dayMs = 86_400_000L
+        val hourMs = 3_600_000L
+        // Past the 14 days: the app was not opened between a day and two weeks after the set, so the recording
+        // kept for 24 hours is still on disk when the clip expires.
+        val expiredAt = NOW_MS - 20L * dayMs
+        val expiredClip = smallFile("live_set_${expiredAt}_deadlift_trimmed.mp4")
+        val expiredRecording = recording("live_set_${expiredAt}_deadlift.mp4")
+        val expiredLandmarks = smallFile("live_set_${expiredAt}_deadlift_landmarks.json")
+        val expiredSnippet = smallFile("live_set_${expiredAt}_deadlift_trimmed_snippet_1.mp4")
+        val expiredId = insertSet(createdAtMs = expiredAt, clip = expiredClip, landmarks = expiredLandmarks)
+        insertReviewWithSnippets(expiredId, createdAtMs = expiredAt + 60_000L, snippetFiles = listOf(expiredSnippet))
+        // Two days old: inside the 14 days, past the 24 hours
+        val twoDaysAt = NOW_MS - 2L * dayMs
+        val twoDaysClip = smallFile("live_set_${twoDaysAt}_deadlift_trimmed.mp4")
+        val twoDaysRecording = recording("live_set_${twoDaysAt}_deadlift.mp4")
+        val twoDaysId = insertSet(createdAtMs = twoDaysAt, clip = twoDaysClip, landmarks = null)
+        // Two hours old: inside both
+        val freshAt = NOW_MS - 2L * hourMs
+        val freshClip = smallFile("live_set_${freshAt}_deadlift_trimmed.mp4")
+        val freshRecording = recording("live_set_${freshAt}_deadlift.mp4")
+        val freshId = insertSet(createdAtMs = freshAt, clip = freshClip, landmarks = null)
+
+        val status = StorageRetentionManager(context, database, FakeClock(NOW_MS)).enforceRetentionAndEvaluateStorage(
+            ModelAndAppSettings(rawVideoRetentionDays = 14)
+        )
+
+        assertEquals(1, status.deletedExpiredSetVideosCount)
+        assertFalse("the expired clip is deleted", expiredClip.exists())
+        assertFalse("its untrimmed recording is deleted with it", expiredRecording.exists())
+        assertNull(dao.getSetById(expiredId)?.videoUri)
+        assertTrue("the tracking file is kept", expiredLandmarks.exists())
+        assertTrue("snippet clips are kept (Section 12)", expiredSnippet.exists())
+        assertEquals("REC-6: past 24 hours the recording goes and the clip stays", 1, status.deletedUntrimmedRecordingsCount)
+        assertTrue(twoDaysClip.exists())
+        assertFalse(twoDaysRecording.exists())
+        assertEquals(twoDaysClip.absolutePath, dao.getSetById(twoDaysId)?.videoUri)
+        assertTrue(freshClip.exists())
+        assertTrue("REC-6: inside 24 hours the recording is kept", freshRecording.exists())
+        assertEquals(freshClip.absolutePath, dao.getSetById(freshId)?.videoUri)
+
+        val gemini = FakeGeminiClient()
+        val controller = newController(gemini)
+        recording("live_set_${UNSAVED_RECORDING_AT_MS}_deadlift.mp4")
+        runImportOfUnsavedRecordings(controller, UNSAVED_RECORDING_AT_MS)
+
+        assertEquals(
+            "no set is saved a second time from a recording the sweep left behind",
+            setOf(expiredAt, twoDaysAt, freshAt, UNSAVED_RECORDING_AT_MS),
+            dao.getAllSets().map { it.createdAt }.toSet()
+        )
+        assertEquals(4, dao.getAllSets().size)
+        assertEquals("the only AI review is for the recording that was never saved", 1, gemini.callCount)
+    }
+
+    @Test
+    fun `M_DEL1B the copy of a clip made for upload is never taken for an unsaved recording`() = runBlocking {
+        val gemini = FakeGeminiClient()
+        val controller = newController(gemini)
+        val dao = database.dao()
+        val recordedAtMs = NOW_MS - 3L * 3_600_000L
+        val clip = smallFile("live_set_${recordedAtMs}_bench_press_trimmed.mp4")
+        // As large as a real upload copy: the import ignores files of 32 KB or less
+        val uploadCopy = recording("live_set_${recordedAtMs}_bench_press_trimmed${VideoProcessor.UPLOAD_PROXY_SUFFIX}.mp4")
+        val setId = insertSet(createdAtMs = recordedAtMs, clip = clip, landmarks = null, uploadProxy = uploadCopy)
+        // An upload copy whose set is gone is not a recording either
+        val strayUploadCopy = recording("live_set_${recordedAtMs - 600_000L}_deadlift_trimmed${VideoProcessor.UPLOAD_PROXY_SUFFIX}.mp4")
+
+        recording("live_set_${UNSAVED_RECORDING_AT_MS}_deadlift.mp4")
+        runImportOfUnsavedRecordings(controller, UNSAVED_RECORDING_AT_MS)
+
+        assertEquals(setOf(recordedAtMs, UNSAVED_RECORDING_AT_MS), dao.getAllSets().map { it.createdAt }.toSet())
+        assertEquals("no set is made of an upload copy", 2, dao.getAllSets().size)
+        assertEquals("the only AI review is for the recording that was never saved", 1, gemini.callCount)
+        assertTrue(uploadCopy.exists())
+        assertTrue(strayUploadCopy.exists())
+        assertEquals(uploadCopy.absolutePath, dao.getSetById(setId)?.proxyVideoUri)
+
+        // The rule itself, file by file
+        val saved = setOf("live_set_100_squat")
+        fun file(name: String, bytes: Int = RECORDING_BYTES) = File(tempDir, name).apply { writeBytes(ByteArray(bytes) { 0x33 }) }
+        assertTrue("a recording no set was saved from", StorageRetentionManager.isRecordingWithNoSet(file("live_set_200_squat.mp4"), saved))
+        assertFalse("a recording a set was saved from", StorageRetentionManager.isRecordingWithNoSet(file("live_set_100_squat.mp4"), saved))
+        assertFalse("a trimmed clip", StorageRetentionManager.isRecordingWithNoSet(file("live_set_200_squat_trimmed.mp4"), saved))
+        assertFalse("a snippet clip", StorageRetentionManager.isRecordingWithNoSet(file("live_set_200_squat_snippet_1.mp4"), saved))
+        assertFalse("a snippet of a trimmed clip", StorageRetentionManager.isRecordingWithNoSet(file("live_set_200_squat_trimmed_snippet_2.mp4"), saved))
+        assertFalse("an upload copy", StorageRetentionManager.isRecordingWithNoSet(file("live_set_200_squat_trimmed_upload_proxy.mp4"), saved))
+        assertFalse("a placeholder", StorageRetentionManager.isRecordingWithNoSet(file("live_set_300_squat.mp4", bytes = 32_768), saved))
+        assertTrue("just over the placeholder size", StorageRetentionManager.isRecordingWithNoSet(file("live_set_301_squat.mp4", bytes = 32_769), saved))
+        assertFalse("a tracking file", StorageRetentionManager.isRecordingWithNoSet(file("live_set_200_squat_landmarks.json"), saved))
+        assertFalse("not a live recording", StorageRetentionManager.isRecordingWithNoSet(file("set_200_squat.mp4"), saved))
+        assertFalse("a folder", StorageRetentionManager.isRecordingWithNoSet(tempDir, saved))
+        assertEquals("live_set_100_squat", StorageRetentionManager.recordingNameOf("/x/live_set_100_squat_trimmed.mp4"))
+        assertEquals("live_set_100_squat", StorageRetentionManager.recordingNameOf("/x/live_set_100_squat.mp4"))
+        assertNull(StorageRetentionManager.recordingNameOf(null))
+        assertNull(StorageRetentionManager.recordingNameOf(""))
+    }
+
+    @Test
+    fun `M_DEL1B deleting only the video deletes the files before the row is changed and keeps a file another set uses`() = runBlocking {
+        val retention = StorageRetentionManager(context, database, FakeClock(NOW_MS))
+        val dao = database.dao()
+        val recordedAtMs = NOW_MS - 6L * 3_600_000L
+        // One recording saved as two sets
+        val clip = smallFile("live_set_${recordedAtMs}_bench_press_trimmed.mp4")
+        val fullRecording = recording("live_set_${recordedAtMs}_bench_press.mp4")
+        val landmarks = smallFile("live_set_${recordedAtMs}_bench_press_landmarks.json")
+        val firstId = insertSet(createdAtMs = recordedAtMs, clip = clip, landmarks = landmarks)
+        val secondId = insertSet(createdAtMs = recordedAtMs, clip = clip, landmarks = landmarks)
+
+        val deletedForSecond = mutableListOf<String>()
+        retention.deleteSetVideoKeepMetrics(secondId) { file -> deletedForSecond += file.name; file.delete() }
+
+        assertEquals("the first copy still uses every file", emptyList<String>(), deletedForSecond)
+        assertNull(dao.getSetById(secondId)?.videoUri)
+        assertEquals(clip.absolutePath, dao.getSetById(firstId)?.videoUri)
+        assertTrue(clip.exists())
+        assertTrue(fullRecording.exists())
+
+        val rowStillPointedAtVideo = mutableListOf<Pair<String, Boolean>>()
+        retention.deleteSetVideoKeepMetrics(firstId) { file ->
+            rowStillPointedAtVideo += file.name to (runBlocking { dao.getSetById(firstId) }?.videoUri != null)
+            file.delete()
+        }
+
+        // The import reads the sets first and the folder second: the recording must be gone before the set
+        // stops pointing at its clip.
+        assertEquals(setOf(clip.name to true, fullRecording.name to true), rowStillPointedAtVideo.toSet())
+        assertEquals(2, rowStillPointedAtVideo.size)
+        assertNull(dao.getSetById(firstId)?.videoUri)
+        assertFalse(clip.exists())
+        assertFalse(fullRecording.exists())
+        assertTrue("the tracking file is kept", landmarks.exists())
+
+        // A set that is not there, and a set whose video is already gone: nothing happens
+        retention.deleteSetVideoKeepMetrics(987_654L) { error("nothing to delete") }
+        retention.deleteSetVideoKeepMetrics(firstId) { error("nothing to delete") }
+    }
+
+    @Test
+    fun `M_DEL1B a set whose stored video is the recording itself loses the trimmed clip beside it too`() = runBlocking {
+        val retention = StorageRetentionManager(context, database, FakeClock(NOW_MS))
+        val dao = database.dao()
+        val recordedAtMs = NOW_MS - 5L * 3_600_000L
+        // Sets saved by older installs point at the recording and keep a trimmed clip beside it
+        val storedRecording = smallFile("live_set_${recordedAtMs}_back_squat.mp4")
+        val clipBeside = smallFile("live_set_${recordedAtMs}_back_squat_trimmed.mp4")
+        val uploadCopy = smallFile("live_set_${recordedAtMs}_back_squat_trimmed_upload_proxy.mp4")
+        val setId = insertSet(createdAtMs = recordedAtMs, clip = storedRecording, landmarks = null, uploadProxy = uploadCopy)
+
+        retention.deleteSetVideoKeepMetrics(setId)
+
+        assertFalse(storedRecording.exists())
+        assertFalse("the trimmed clip beside the recording is deleted", clipBeside.exists())
+        assertFalse("the upload copy is deleted", uploadCopy.exists())
+        val after = dao.getSetById(setId)!!
+        assertNull(after.videoUri)
+        assertNull(after.proxyVideoUri)
+        assertEquals(
+            listOf(storedRecording.name, uploadCopy.name, clipBeside.name),
+            StorageRetentionManager.videoFilesOf(
+                after.copy(videoUri = storedRecording.absolutePath, proxyVideoUri = uploadCopy.absolutePath)
+            ).map { it.name }
+        )
+        assertNull(StorageRetentionManager.trimmedClipBesideRecording(clipBeside.absolutePath))
+        assertNull(StorageRetentionManager.trimmedClipBesideRecording(null))
     }
 }

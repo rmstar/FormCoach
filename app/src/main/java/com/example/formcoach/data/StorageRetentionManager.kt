@@ -9,6 +9,7 @@ import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.SystemClock
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.pipeline.VideoProcessor
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,6 +23,8 @@ import kotlinx.coroutines.withContext
  *   `retainUntrimmedRecordingHours` (default 24 h).
  * - REC-6 (M_DEL1): deleting a set deletes every file stored for it, the untrimmed recording included,
  *   so the import of unsaved recordings cannot bring a deleted set back.
+ * - REC-6 / Section 12 (M_DEL1B): deleting only a set's video ("Delete Video from Phone", and the retention
+ *   sweep above) deletes the untrimmed recording with the clip, for the same reason.
  * - Evaluates available storage against `nfr5MinFreeStorageGb` (default 2.0 GB) to surface a
  *   low-storage warning banner before recording.
  */
@@ -53,15 +56,62 @@ class StorageRetentionManager(
         }
 
         /**
-         * REC-6 (M_DEL1): the files stored for one set besides its snippet clips: the stored clip, its upload
-         * proxy, the tracking file, and the untrimmed recording kept beside the clip.
+         * The trimmed clip beside a stored video that is itself the recording (sets saved by older installs, and
+         * sets whose trim produced no clip), or null when the stored video is already the trimmed clip.
          */
-        fun storedFilesOf(set: SetEntity): List<File> = listOfNotNull(
+        fun trimmedClipBesideRecording(storedVideoPath: String?): File? {
+            if (storedVideoPath.isNullOrBlank()) return null
+            val stored = File(storedVideoPath)
+            if (stored.nameWithoutExtension.endsWith(TRIMMED_SUFFIX)) return null
+            return File(stored.parentFile, stored.nameWithoutExtension + TRIMMED_SUFFIX + "." + stored.extension)
+        }
+
+        /**
+         * REC-6 / Section 12 (M_DEL1B): the video of one set, in every copy the app keeps: the stored clip, the
+         * copy made for upload, and the untrimmed recording kept beside the clip. The tracking file and the
+         * snippet clips are not among them; they stay when only the video is deleted.
+         */
+        fun videoFilesOf(set: SetEntity): List<File> = listOfNotNull(
             set.videoUri?.takeIf { it.isNotBlank() }?.let(::File),
             set.proxyVideoUri?.takeIf { it.isNotBlank() }?.let(::File),
-            set.landmarkFileUri?.takeIf { it.isNotBlank() }?.let(::File),
-            untrimmedRecordingFor(set.videoUri)
+            untrimmedRecordingFor(set.videoUri),
+            trimmedClipBesideRecording(set.videoUri)
         )
+
+        /**
+         * REC-6 (M_DEL1): the files stored for one set besides its snippet clips: its video in every copy
+         * ([videoFilesOf]) and the tracking file.
+         */
+        fun storedFilesOf(set: SetEntity): List<File> =
+            videoFilesOf(set) + listOfNotNull(set.landmarkFileUri?.takeIf { it.isNotBlank() }?.let(::File))
+
+        /** REC-2: the name of the recording a stored video was cut from (`<name>_trimmed.mp4` gives `<name>`). */
+        fun recordingNameOf(storedVideoPath: String?): String? =
+            storedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it).nameWithoutExtension.removeSuffix(TRIMMED_SUFFIX) }
+
+        /**
+         * REC-2 (M_DEL1B): whether [file] is a live recording that no set was saved from, given the recordings
+         * the saved sets were cut from ([recordingNameOf]). The files the app makes from a recording are never
+         * one: the trimmed clip, the snippet clips, and the copy made for upload. Taking such a file for a
+         * recording would save a set a second time and send it to the AI review again.
+         */
+        fun isRecordingWithNoSet(file: File, savedRecordingNames: Set<String>): Boolean {
+            val name = file.nameWithoutExtension
+            return file.isFile &&
+                file.name.startsWith(LIVE_RECORDING_PREFIX) &&
+                file.extension.equals("mp4", ignoreCase = true) &&
+                !name.endsWith(TRIMMED_SUFFIX) &&
+                !name.contains(SNIPPET_MARKER) &&
+                !name.contains(VideoProcessor.UPLOAD_PROXY_SUFFIX) &&
+                file.length() > MIN_RECORDING_BYTES &&
+                name !in savedRecordingNames
+        }
+
+        private const val LIVE_RECORDING_PREFIX = "live_set_"
+        private const val SNIPPET_MARKER = "_snippet_"
+
+        /** A file this small is a placeholder, not a recording. */
+        private const val MIN_RECORDING_BYTES = 32_768L
 
         private fun pathKey(file: File): String = file.absoluteFile.normalize().path
         private const val BYTES_PER_GB = 1024.0 * 1024.0 * 1024.0
@@ -89,16 +139,42 @@ class StorageRetentionManager(
         val dao = database.dao()
         val set = dao.getSetById(setId)
         if (set != null) {
-            val usedByOtherSets = buildSet {
-                dao.getAllSets().filter { it.id != setId }.forEach { other -> storedFilesOf(other).forEach { add(pathKey(it)) } }
-                dao.getSnippetFileUrisOfOtherSets(setId).forEach { add(pathKey(File(it))) }
-            }
             val ownFiles = storedFilesOf(set) + dao.getSnippetFileUrisForSet(setId).map(::File)
-            for (file in ownFiles.distinctBy(::pathKey)) {
-                if (pathKey(file) !in usedByOtherSets) runCatching { deleteFile(file) }
-            }
+            deleteUnlessUsedByAnotherSet(ownFiles, setId, deleteFile)
         }
         dao.deleteSetById(setId)
+    }
+
+    /**
+     * Section 12 / REC-6 / REC-2 / GEM-8 (M_DEL1B): deletes the video of one set and keeps its numbers, tracking
+     * file, snippet clips and reviews. Used by "Delete Video from Phone" and by the retention sweep.
+     *
+     * The video goes in every copy ([videoFilesOf]), the untrimmed recording included. Before, both deleted the
+     * clip and left the recording: the video the lifter had asked to delete was still on the phone, and once the
+     * set no longer pointed at its clip the recording was one with no set, which the import of unsaved recordings
+     * (REC-2) saved as a second set and sent to the AI review again. As in [deleteSetWithStoredFiles], the files
+     * go before the row is changed, and a file another set also uses is kept.
+     */
+    suspend fun deleteSetVideoKeepMetrics(
+        setId: Long,
+        deleteFile: (File) -> Boolean = { it.delete() }
+    ) = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val set = dao.getSetById(setId) ?: return@withContext
+        deleteUnlessUsedByAnotherSet(videoFilesOf(set), setId, deleteFile)
+        dao.clearSetVideoKeepMetrics(setId)
+    }
+
+    /** Deletes each of [files] once, except those a set other than [setId] also points at. */
+    private suspend fun deleteUnlessUsedByAnotherSet(files: List<File>, setId: Long, deleteFile: (File) -> Boolean) {
+        val dao = database.dao()
+        val usedByOtherSets = buildSet {
+            dao.getAllSets().filter { it.id != setId }.forEach { other -> storedFilesOf(other).forEach { add(pathKey(it)) } }
+            dao.getSnippetFileUrisOfOtherSets(setId).forEach { add(pathKey(File(it))) }
+        }
+        for (file in files.distinctBy(::pathKey)) {
+            if (pathKey(file) !in usedByOtherSets) runCatching { deleteFile(file) }
+        }
     }
 
     suspend fun enforceRetentionAndEvaluateStorage(
@@ -129,9 +205,8 @@ class StorageRetentionManager(
             for (set in allSets) {
                 val hasVideo = !set.videoUri.isNullOrBlank() || !set.proxyVideoUri.isNullOrBlank()
                 if (hasVideo && set.createdAt < cutoffMs && set.id !in pinnedSetIds && set.status != "queued") {
-                    set.videoUri?.let { runCatching { File(it).delete() } }
-                    set.proxyVideoUri?.let { runCatching { File(it).delete() } }
-                    dao.clearSetVideoKeepMetrics(set.id)
+                    // M_DEL1B: the untrimmed recording goes with the clip (see deleteSetVideoKeepMetrics)
+                    deleteSetVideoKeepMetrics(set.id)
                     deletedCount += 1
                 }
             }
