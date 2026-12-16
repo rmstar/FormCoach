@@ -73,13 +73,13 @@ All eight gates run together with `--rerun-tasks` on the source and tests that w
 
 ---
 
-## 5. Not run
+## 5. Pixel 9 install (2026-12-16, 3:57 PM) & Not run
 
-- **On the Pixel 9.** Not installed when this was written. Steps:
-  1. Copy the database and settings off the phone.
-  2. `adb install --no-streaming -r app/build/outputs/apk/debug/app-debug.apk`.
-  3. Launch the app; check that no set and no usage entry are added.
-  4. On the owner's next squat set from the side: read the set's stored voice cues. No `SQ-1` entry may be marked as spoken; a depth entry, if any, carries `held_for_camera_view`.
+- **Why it was installed without a second question:** the owner had said the phone was free at 3:31 PM, asked for the `M_RDL1` install, and in the same message agreed to stop the cue. The `M_RDL1` build went on at 3:35 PM (`M_RDL1.md`, section 5); this build 22 minutes later.
+- **Before the install.** The phone was locked and nobody was using the app (keyguard showing; the app idle on the screen it was launched to). The app was stopped and the database, settings and file list copied off (`scratch/m_depth1/phone_before/`: 123 sets, 265 reviews, integrity check ok).
+- **Install.** The gated debug APK of the source committed as `de537b9` (262,915,021 bytes, SHA-256 `9bf62b5e94013bda…`) with `adb install --no-streaming -r`: `Success`, `lastUpdateTime=2026-12-16 15:57:18`.
+- **After the install.** The app was launched. Ten seconds later the log held no crash line, and all 15 tables, the file list and the settings were identical to the copy from before (`scratch/m_depth1/phone_after_install/`).
+- **Not run on the phone:** a squat set with this build. On the owner's next squat set, read the set's stored voice cues: no `SQ-1` entry may be marked as spoken; a depth entry, if any, carries `held_for_camera_view`.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest

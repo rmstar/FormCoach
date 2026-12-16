@@ -136,14 +136,15 @@ All eight gates run together with `--rerun-tasks` on the source and tests that w
 
 ---
 
-## 5. Not run
+## 5. Pixel 9 install (2026-12-16, 3:35 PM) & Not run
 
-- **On the Pixel 9.** Not installed; the phone carries the `M_LIVE1` build (`1e4c871`). Steps once the owner agrees:
-  1. Copy the database and settings off the phone.
-  2. `adb install --no-streaming -r app/build/outputs/apk/debug/app-debug.apk`.
-  3. Launch the app; check that no set and no usage entry are added.
-  4. The owner records an RDL set, taking the bar from the rack after Start, and a deadlift from the floor. For each: read its stored voice cues (`cue_logs`: the `SEG-8` entry, any `TRK-` event, the form cues and their `spoken` marks), replay its saved tracking frames, and compare the count heard with the count saved.
-  5. The owner notes what was heard on the RDL set: a number at the top of every rep, and nothing else.
+- **Owner's go-ahead:** 2026-12-16, 3:31 PM ("phone is unlocked, install the build").
+- **Before the install.** The app was on Home with 123 sets: no set had been recorded since the `M_LIVE1` install of the night before. The app was stopped and the database, settings and file list copied off (`scratch/m_rdl1/phone_before/`: 123 sets, 265 reviews, integrity check ok).
+- **Install.** The gated debug APK of `1c93285` (262,915,021 bytes, SHA-256 `473487107d9f7f24…`) with `adb install --no-streaming -r`: `Success`, `lastUpdateTime=2026-12-16 15:35:52`.
+- **After the install.** The app was launched. Nine seconds later the log held no crash line, and all 15 tables, the file list and the settings were identical to the copy from before (`scratch/m_rdl1/phone_after_install/`). The same 21 minutes later, with the app left running (`scratch/m_depth1/phone_live_check/`).
+- **Not run on the phone:**
+  1. The owner records an RDL set, taking the bar from the rack after Start, and a deadlift from the floor. For each: read its stored voice cues (`cue_logs`: the `SEG-8` entry, any `TRK-` event, the form cues and their `spoken` marks), replay its saved tracking frames, and compare the count heard with the count saved.
+  2. The owner notes what was heard on the RDL set: a number at the top of every rep, and nothing else.
 - **The phone's audio.** The replay leaves it out.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
