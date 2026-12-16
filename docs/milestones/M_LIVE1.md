@@ -114,14 +114,20 @@ All eight gates run together with `--rerun-tasks` on the source and tests that w
 
 ---
 
-## 5. Not run
+## 5. Pixel 9 install (2026-12-15, 10:36 PM) & Not run
 
-- **On the Pixel 9.** Not installed; the phone carries the `M_DEL1` build (`36c1228`) and was locked. Steps once the owner unlocks it:
-  1. Copy the database and settings off the phone.
-  2. `adb install --no-streaming -r app/build/outputs/apk/debug/app-debug.apk` (this build also carries `M_DEL1B`).
-  3. Launch the app; check that no set and no usage entry are added.
-  4. The owner records one set of each lift with the phone where it usually stands. For each set, read its stored voice cues (`cue_logs`: events `TRK-6`, `TRK-7`, the form cues and their `spoken` marks) and replay its saved tracking frames, and compare the count heard with the count saved.
-  5. On one of those sets the owner notes whether a count was heard on every rep and whether a notice was heard, so the stored record can be checked against what was audible.
+- **Before the install** (10:31 PM, phone unlocked, the owner's answers of 10:20 PM):
+  - The database, settings and file list were copied off (`scratch/m_live1/phone_before_live/`: 124 sets, 266 reviews, integrity check ok).
+  - The depth standard was switched to Parallel in the squat camera's options, as the owner asked (the settings store shows `"squatDepthMode":"PARALLEL"`).
+  - The returned copy of the Dec 14 11:40 PM press was deleted (`M_DEL1.md`, section 4).
+  - The app was stopped and everything copied again (`scratch/m_live1/phone_before/`: 123 sets).
+- **Install.** The gated debug APK of `1e4c871` (262,882,253 bytes, SHA-256 `b888e2a14d720a53…`; it also carries `M_DEL1B`) with `adb install --no-streaming -r`: `Success`, `lastUpdateTime=2026-12-15 22:36:35`. The phone locked itself during the copy.
+- **After the install.** The app was launched behind the lock screen. Nine seconds later the log held no crash line. All 15 tables were compared with the copy from before the install, then and one minute later (`scratch/m_live1/phone_after_install/`, `phone_after_install_2/`):
+  - No set, no review, no usage entry and no file was added or removed.
+  - One set changed: the Dec 13 10:35 PM squat (set 120), the only recent set measured from body tracking. The app's own one-time re-check at start-up measured it again with the settings now in force. Same 3 reps, same numbers, same 9 flags. The depth limit stored with its depth flags went from 2 cm to 0 cm (Parallel), and the clip's stored length from 24,027 to 24,059 ms.
+- **Not run on the phone:**
+  1. The owner records one set of each lift with the phone where it usually stands. For each set, read its stored voice cues (`cue_logs`: events `TRK-6`, `TRK-7`, the form cues and their `spoken` marks) and replay its saved tracking frames, and compare the count heard with the count saved.
+  2. On one of those sets the owner notes whether a count was heard on every rep and whether a notice was heard, so the stored record can be checked against what was audible.
 - **The phone's audio.** The replay leaves it out. Not checked: that a notice (spoken by the phone's voice) and a count (played as a sound) do not mask each other, and how long a notice takes to say.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash

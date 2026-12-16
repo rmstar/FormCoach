@@ -52,13 +52,10 @@ No code in `:core` changed; the core numbers are those of `166ba8d`.
 
 ---
 
-## 4. Not run
+## 4. Pixel 9 install (2026-12-15, 10:36 PM) & Not run
 
-- **On the Pixel 9.** Not installed. The phone carries the `M_DEL1` build (`36c1228`). Steps once the owner says the phone is free:
-  1. Copy the database and settings off the phone.
-  2. `adb install --no-streaming -r app/build/outputs/apk/debug/app-debug.apk`.
-  3. Launch the app and check that no set and no usage entry are added.
-  4. On a set recorded in the last 24 hours that the owner is willing to lose the video of: "Delete Video from Phone", then check that `files/sets/` holds neither its clip nor its untrimmed recording, and that no second set appears after going to Home and back and after a relaunch. Skipped if the owner has no such set.
+- **Installed** with `M_LIVE1`, as the build of `1e4c871` (`M_LIVE1.md`, section 5: copies before and after, `Success`, no crash line, no table changed but the one set the app measured again at start-up).
+- **Not run on the phone:** "Delete Video from Phone" on a set recorded in the last 24 hours, then a check that `files/sets/` holds neither its clip nor its untrimmed recording, and that no second set appears after going to Home and back and after a relaunch. It needs a set whose video the owner is willing to lose; none was named.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest

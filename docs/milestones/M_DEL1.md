@@ -56,9 +56,8 @@ No code in `:core` changed; the core numbers are those of `166ba8d`.
 
 - The phone's database, settings and file list were copied off first (`scratch/m_del1/phone_before/`: 124 sets, 266 reviews, integrity check ok, no recording without a set).
 - Installed the gated debug APK of `36c1228` (262,816,717 bytes, SHA-256 `edcdfdc75ad2ad60…`) on the Pixel 9 (`4B080DLAQ001CS`) with `adb install --no-streaming -r` (`Success`, `lastUpdateTime=2026-12-15 18:09:23`).
-- **Not done: the returned copy of the Dec 14 11:40 PM press (set 129) is still in History.** The app had been stopped for the copy, the phone's screen went off after its 30 seconds and the phone locked before the install had finished. The app was left stopped. Steps once the phone is unlocked:
-  1. Open the app and delete the 11:40 PM press set with History's Delete.
-  2. Check that `files/sets/` holds no `live_set_1797320405965_*` file, go to Home and back to History, relaunch the app, and check that no new set and no new usage entry appear and that every other table is unchanged.
+- The returned copy of the Dec 14 11:40 PM press (set 129) was still in History after that install: the phone had locked before the install finished.
+- **Done on 2026-12-15 at 10:33 PM, phone unlocked.** The 11:40 PM press was deleted with History's Delete (copy before: `scratch/m_live1/phone_before_live/`, 124 sets; after: `scratch/m_live1/phone_after_delete/`, 123 sets). Its six files (`live_set_1797320405965_overhead_press*`) are gone from `files/sets/`, and no rep, cue or review row of set 129 is left. The app was then stopped and the build of `1e4c871` installed (10:36 PM). The set did not come back at the launch after that install, nor one minute later (the import of unsaved recordings runs at every launch). Not checked: going to Home and back to History with the old build still installed.
 - At its next start the app will also remove the untrimmed recordings of the eight Dec 13 sets, which are past their 24 hours (`REC-6`, unchanged behaviour; copies are on the Mac).
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
