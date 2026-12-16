@@ -69,9 +69,10 @@ No code in `:core` changed; the core numbers are those of `166ba8d`.
 ## 5. Known gaps & Section 19 items encountered
 
 - **Deleting a set whose AI review is still running** is not handled here; the review then finishes for a set that no longer exists. Not tested.
-- **Related, found by reading the code, not reproduced and not fixed** (both end in a set imported, and reviewed, a second time):
-  - The copy made for upload (`<clip>_upload_proxy.mp4`, written for clips over 90 s or with the low-bitrate upload setting) matches the import's rule for a recording with no set. None of the owner's 124 sets has such a copy.
-  - When retention removes a set's clip while its untrimmed recording is still on disk (the app not opened between 24 hours and the retention time after a set), the recording is left with no set pointing at it. The owner's phone keeps videos forever, so this does not arise there.
+- **The same hole has two more ways in. Both were reproduced on this commit in throwaway tests (not committed) and are not fixed.** Each ends with the recording imported as a second set and sent to the AI review again:
+  - **"Delete Video from Phone"** on the set review, used on a set whose untrimmed recording is still on disk (a set recorded in the last 24 hours). The button deletes the trimmed clip and leaves the untrimmed recording, so the video the lifter asked to delete stays on the phone and comes back as a new set.
+  - **The retention sweep**, when it removes a set's clip while its untrimmed recording is still on disk (the app not opened between 24 hours and the retention time after a set). The owner's phone keeps videos forever, so this does not arise there.
+- **Related, found by reading the code, not reproduced and not fixed:** the copy made for upload (`<clip>_upload_proxy.mp4`, written for clips over 90 s or with the low-bitrate upload setting) matches the import's rule for a recording with no set. None of the owner's 124 sets has such a copy.
 - **How the Nov 29 3:06 PM bench came to be saved twice** was not looked into.
 - The second review of the Dec 14 press (`$0.1555`) was really paid and stays in the usage total.
 - No Section 19 experimental items were modified in this milestone.
