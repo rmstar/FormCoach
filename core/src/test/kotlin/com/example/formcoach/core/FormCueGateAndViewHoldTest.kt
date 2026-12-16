@@ -271,10 +271,12 @@ class FormCueGateAndViewHoldTest {
     )
 
     @Test
-    fun `CUE-7 only squat depth from the front or back is held`() {
-        assertEquals(setOf("SQ-1"), LiveCueViewHolds.heldFaultIds(LiftType.BACK_SQUAT, CameraViewAngle.FRONT_REAR))
-        assertTrue(LiveCueViewHolds.heldFaultIds(LiftType.BACK_SQUAT, CameraViewAngle.SIDE).isEmpty())
-        assertTrue(LiveCueViewHolds.heldFaultIds(LiftType.BACK_SQUAT, CameraViewAngle.OBLIQUE).isEmpty())
+    fun `CUE-7 squat depth is held from every view, and nothing else is held`() {
+        // Owner decision 2026-12-16: the depth cue is not spoken from the side either, until the reading is fixed
+        for (angle in CameraViewAngle.entries) {
+            assertEquals("squat depth from $angle", setOf("SQ-1"), LiveCueViewHolds.heldFaultIds(LiftType.BACK_SQUAT, angle))
+        }
+        assertEquals(CameraViewAngle.entries.toSet(), LiveCueViewHolds.SQUAT_DEPTH_CUE_HELD_FROM)
         for (lift in LiftType.entries.filter { it != LiftType.BACK_SQUAT }) {
             for (angle in CameraViewAngle.entries) assertTrue(LiveCueViewHolds.heldFaultIds(lift, angle).isEmpty())
         }
@@ -307,7 +309,7 @@ class FormCueGateAndViewHoldTest {
         val clean = arbiter.afterRep(7)
         assertEquals(CueLibrary.CLEAN_REP_CUE, clean.textToSpeak)
 
-        // Without the hold the same fault is spoken (the side view)
+        // Without the hold the same fault is spoken (what the side view did until 2026-12-16)
         val fromSide = CueArbiter(cueTimingMode = CueTimingMode.MODE_A).afterRep(1, fault("SQ-1"), held = emptySet())
         assertTrue(fromSide.shouldSpeak)
         assertEquals(CueLibrary.entryFor("SQ-1")!!.betweenRepCue, fromSide.textToSpeak)

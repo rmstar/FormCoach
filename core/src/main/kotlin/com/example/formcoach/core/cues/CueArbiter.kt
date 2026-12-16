@@ -422,21 +422,28 @@ class CueArbiter(
  * CUE-7: form checks whose spoken cue is held from a camera view where the phone's measurement has not held up.
  * The fault is still flagged on the rep card and in the review; it is only never said aloud.
  *
- * Squat depth (SQ-1) from the front or back: seen from there the thigh is foreshortened and reads as too high.
- * On the owner's saved sets since 2026-11-28 the phone flagged depth on 10 squat sets filmed from the front or
- * back; the AI review disputed 8 of them, and the owner, asked about two (2026-12-12 8:48 PM and 2026-12-13
- * 10:35 PM), found both deep enough (2026-12-15).
+ * Squat depth (SQ-1) is held from every view until the depth reading is fixed (owner decision 2026-12-16).
+ * - From the front or back (held since 2026-12-15): seen from there the thigh is foreshortened and reads as too
+ *   high. On the owner's saved sets since 2026-11-28 the phone flagged depth on 10 squat sets filmed from the
+ *   front or back; the AI review disputed 8 of them, and the owner, asked about two (2026-12-12 8:48 PM and
+ *   2026-12-13 10:35 PM), found both deep enough.
+ * - From the side: the owner judged the two side-view sets of 2026-12-14 by eye. 11:46 PM ("just above parallel,
+ *   not deep enough") was flagged on all three reps, rightly. 11:45 PM ("barely at parallel, OK") was flagged on
+ *   two of three, with the hip read 14 to 16 cm above the knee: no different from the set that was too high (15
+ *   to 19 cm). Since 2026-11-30 the phone flagged depth on 39 of the owner's 43 straight-bar squat reps.
  */
 object LiveCueViewHolds {
     const val SUPPRESSED_REASON = "held_for_camera_view"
+
+    /** The camera views from which the squat depth cue (SQ-1) is held: all of them, until the reading is fixed. */
+    val SQUAT_DEPTH_CUE_HELD_FROM: Set<com.example.formcoach.core.pose.CameraViewAngle> =
+        com.example.formcoach.core.pose.CameraViewAngle.entries.toSet()
 
     fun heldFaultIds(
         liftType: com.example.formcoach.core.config.LiftType,
         viewAngle: com.example.formcoach.core.pose.CameraViewAngle
     ): Set<String> =
-        if (liftType == com.example.formcoach.core.config.LiftType.BACK_SQUAT &&
-            viewAngle == com.example.formcoach.core.pose.CameraViewAngle.FRONT_REAR
-        ) {
+        if (liftType == com.example.formcoach.core.config.LiftType.BACK_SQUAT && viewAngle in SQUAT_DEPTH_CUE_HELD_FROM) {
             setOf("SQ-1")
         } else {
             emptySet()

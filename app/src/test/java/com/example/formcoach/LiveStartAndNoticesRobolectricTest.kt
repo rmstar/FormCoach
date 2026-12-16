@@ -16,6 +16,7 @@ import com.example.formcoach.audio.FakeVoiceCommandSource
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.cues.CueLibrary
+import com.example.formcoach.core.cues.LiveCueViewHolds
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.live.LiveCoachingSession
@@ -212,15 +213,31 @@ class LiveStartAndNoticesRobolectricTest {
         assertEquals(CueLibrary.RECORDING_START_CUE, fakeCuePlayer.playedCues.first().text)
         assertEquals("SEG-6: every rep is counted aloud", listOf("1", "2", "3"), countsSaid())
         assertTrue(
-            "FRM-9: the distance item does not turn form cues off (rep 2 is high): ${saidDuringSet()}",
-            saidDuringSet().any { it.startsWith("Sit deeper") }
+            "FRM-9: the distance item does not turn form cues off (the clean first rep is praised): ${saidDuringSet()}",
+            saidDuringSet().contains(CueLibrary.CLEAN_REP_CUE)
+        )
+        assertTrue(
+            "CUE-7 (owner decision 2026-12-16): the depth cue is not spoken, from the side either (rep 2 is high): ${saidDuringSet()}",
+            saidDuringSet().none { it.startsWith("Sit deeper") }
         )
         assertEquals("nothing is wrong that the lifter must change, so no notice", emptyList<String>(), noticesSaid())
         assertTrue(composeRule.onAllNodesWithTag("tracking_check_result").fetchSemanticsNodes().isEmpty())
 
         val setId = endSetAndWaitForReview()
         assertEquals(3, controller.reviewDetailState.value.reps.count { it.counted })
-        assertTrue(runBlocking { database.dao().getCueLogsForSet(setId) }.none { it.faultIdOrEvent.startsWith("TRK-") })
+        val stored = runBlocking { database.dao().getCueLogsForSet(setId) }
+        assertTrue(stored.none { it.faultIdOrEvent.startsWith("TRK-") })
+        val depth = stored.filter { it.faultIdOrEvent == "SQ-1" }
+        assertEquals(
+            "the depth cue is stored as held, not as spoken",
+            listOf(LiveCueViewHolds.SUPPRESSED_REASON),
+            depth.map { it.suppressedReason }
+        )
+        assertTrue(depth.none { it.delivered || it.spoken })
+        assertTrue(
+            "the depth flag stays on the set: the review still shows it",
+            runBlocking { database.dao().getFaultsForSet(setId) }.any { it.faultId == "SQ-1" }
+        )
         assertNull("no notice to shorten on the next set", controller.countingOnlyNoticeOfPreviousSet())
     }
 

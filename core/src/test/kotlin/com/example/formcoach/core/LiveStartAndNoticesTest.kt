@@ -466,35 +466,49 @@ class LiveStartAndNoticesTest {
         assertTrue(run.timeWhenSpoken("TRK-7") in 3000L..3200L)
     }
 
-    // ---- CUE-7: the depth cue from the front or back ----
+    // ---- CUE-7: the depth cue is held from every view ----
 
-    private fun shallowSquat(view: CameraViewAngle) = SyntheticSetSpec(
+    private fun shallowSquat(view: CameraViewAngle, hipBelowKneeCm: Double = -5.5, also: List<FaultInjection> = emptyList()) = SyntheticSetSpec(
         liftType = LiftType.BACK_SQUAT,
         repCount = 3,
         setupHoldSec = 1.5,
         interRepPauseSec = 1.5,
         cameraViewAngle = view,
-        injectedFaults = listOf(FaultInjection("SQ-1", -5.5))
+        injectedFaults = listOf(FaultInjection("SQ-1", hipBelowKneeCm)) + also
     )
 
     @Test
-    fun `CUE-7 the depth cue is spoken from the side and held from the front or back`() {
-        val side = run(app(LiftType.BACK_SQUAT, countAloud = false), frames(shallowSquat(CameraViewAngle.SIDE)))
-        assertTrue("fixture: the phone flags depth", side.summary.repCards.all { "SQ-1" in it.faultIds })
-        assertTrue("from the side the cue is spoken: ${side.spoken.map { it.eventOrFaultId }}", side.spoken.any { it.eventOrFaultId == "SQ-1" })
+    fun `CUE-7 the depth cue is held from the side and from the front or back, and stays on the rep card`() {
+        // Owner decision 2026-12-16: "Sit deeper" is not spoken from the side either, until the depth reading is fixed
+        for (view in listOf(CameraViewAngle.SIDE, CameraViewAngle.FRONT_REAR)) {
+            val run = run(app(LiftType.BACK_SQUAT, countAloud = false), frames(shallowSquat(view)))
+            assertTrue("$view fixture: the phone flags depth on every rep", run.summary.repCards.all { "SQ-1" in it.faultIds })
+            assertFalse("$view: form cues are on", run.summary.sideViewChecksDisabled)
+            assertTrue("$view: the depth cue is not spoken: ${run.spoken.map { it.text }}", run.spoken.none { it.eventOrFaultId == "SQ-1" })
+            assertTrue(
+                "$view: and the rep is not called good either: ${run.spoken.map { it.text }}",
+                run.spoken.none { it.eventOrFaultId == "CLEAN_REP" || it.eventOrFaultId.startsWith("IMPROVED") }
+            )
+            val held = run.summary.cueLogs.filter { it.suppressedReason == LiveCueViewHolds.SUPPRESSED_REASON }
+            assertTrue("$view: logged as held, not spoken", held.isNotEmpty() && held.all { it.faultIdOrEvent == "SQ-1" && !it.delivered })
+            assertTrue("$view: no SQ-1 entry is marked as given", run.summary.cueLogs.none { it.faultIdOrEvent == "SQ-1" && it.delivered })
+            assertTrue("$view: it stays on the rep card", run.summary.repCards.all { !it.cueText.isNullOrBlank() })
+            assertTrue("$view: no notice: the other form cues are on", run.notices.isEmpty())
+        }
+    }
 
-        val behind = run(app(LiftType.BACK_SQUAT, countAloud = false), frames(shallowSquat(CameraViewAngle.FRONT_REAR)))
-        assertTrue("fixture: the phone flags depth from behind too", behind.summary.repCards.all { "SQ-1" in it.faultIds })
-        assertFalse("form cues are on from the front or back", behind.summary.sideViewChecksDisabled)
-        assertTrue("the depth cue is not spoken", behind.spoken.none { it.eventOrFaultId == "SQ-1" })
-        assertTrue(
-            "and the rep is not called good either: ${behind.spoken.map { it.text }}",
-            behind.spoken.none { it.eventOrFaultId == "CLEAN_REP" || it.eventOrFaultId.startsWith("IMPROVED") }
+    @Test
+    fun `CUE-7 with the depth cue held, the squat's other cues are still spoken from the side`() {
+        // Every rep is a little high and comes up hips first: the hips-first cue is spoken, the depth cue is not
+        val run = run(
+            app(LiftType.BACK_SQUAT, countAloud = false),
+            frames(shallowSquat(CameraViewAngle.SIDE, hipBelowKneeCm = 0.5, also = listOf(FaultInjection("SQ-2", 1.75))))
         )
-        val held = behind.summary.cueLogs.filter { it.suppressedReason == LiveCueViewHolds.SUPPRESSED_REASON }
-        assertTrue("logged as held, not spoken", held.isNotEmpty() && held.all { it.faultIdOrEvent == "SQ-1" && !it.delivered })
-        assertTrue("it stays on the rep card", behind.summary.repCards.all { !it.cueText.isNullOrBlank() })
-        assertTrue("no notice: the other form cues are on", behind.notices.isEmpty())
+        assertTrue("fixture: depth and hips-first are both flagged: ${run.summary.repCards.map { it.faultIds }}",
+            run.summary.repCards.all { "SQ-1" in it.faultIds && "SQ-2" in it.faultIds })
+        assertTrue("the hips-first cue is spoken: ${run.spoken.map { it.text }}", run.spoken.any { it.eventOrFaultId == "SQ-2" })
+        assertTrue("the depth cue is not", run.spoken.none { it.eventOrFaultId == "SQ-1" })
+        assertTrue(run.summary.cueLogs.none { it.faultIdOrEvent == "SQ-1" && it.delivered })
     }
 
     // ---- SEG-5 / CUE-4: the pause between reps ----
@@ -521,25 +535,26 @@ class LiveStartAndNoticesTest {
             repCount = 2,
             setupHoldSec = 1.5,
             interRepPauseSec = 2.4,
-            injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(1)))
+            // The first rep comes up hips first (the depth cue would not do here: it is held, CUE-7)
+            injectedFaults = listOf(FaultInjection("SQ-2", 1.75, setOf(1)))
         )
         val clean = frames(spec)
 
         val gentle = run(app(LiftType.BACK_SQUAT, countAloud = false), clean.wobblingBetweenReps(5.0, spec))
         assertEquals(2, gentle.summary.stateSnapshot.repCount)
         assertTrue("the cue is spoken in the rest: ${gentle.summary.cueLogs.map { it.faultIdOrEvent to it.suppressedReason }}",
-            gentle.spoken.any { it.eventOrFaultId == "SQ-1" })
-        assertEquals("spoken while the lifter rests", SetState.PAUSE, gentle.stateWhenSpoken("SQ-1"))
+            gentle.spoken.any { it.eventOrFaultId == "SQ-2" })
+        assertEquals("spoken while the lifter rests", SetState.PAUSE, gentle.stateWhenSpoken("SQ-2"))
 
         // The rule the app had until 2026-12-15 (2 cm/s): the same rest was not a pause, and the cue was not spoken
         val oldRule = ThresholdConfig.DEFAULTS.withOverride("pauseMaxVelocityCmPerS", 2.0)
         val before = run(app(LiftType.BACK_SQUAT, countAloud = false, thresholds = oldRule), clean.wobblingBetweenReps(5.0, spec))
-        assertTrue(before.spoken.none { it.eventOrFaultId == "SQ-1" })
+        assertTrue(before.spoken.none { it.eventOrFaultId == "SQ-2" })
         assertTrue(before.summary.cueLogs.any { it.suppressedReason == "next_rep_started_before_pause" })
 
         val moving = run(app(LiftType.BACK_SQUAT, countAloud = false), clean.wobblingBetweenReps(16.0, spec))
         assertEquals(2, moving.summary.stateSnapshot.repCount)
-        assertTrue("a lifter still moving is not paused", moving.spoken.none { it.eventOrFaultId == "SQ-1" })
+        assertTrue("a lifter still moving is not paused", moving.spoken.none { it.eventOrFaultId == "SQ-2" })
         assertTrue(moving.summary.cueLogs.any { it.suppressedReason == "next_rep_started_before_pause" })
         assertEquals(8.0, ThresholdConfig.DEFAULTS.pauseMaxVelocityCmPerS, 1e-9)
         assertEquals(0.6, ThresholdConfig.DEFAULTS.pauseMinDurationSec, 1e-9)
