@@ -11,7 +11,15 @@ enum class TrackedPart(val spokenName: String, internal val left: LandmarkIndex,
     HANDS("hands", LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST),
     HIPS("hips", LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP),
     KNEES("knees", LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE),
-    FEET("feet", LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE)
+    FEET("feet", LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE),
+
+    /** No lift is counted from the head; it is named when the form checks cannot see it (FRM-1, TRK-6). */
+    HEAD("head", LandmarkIndex.NOSE, LandmarkIndex.NOSE);
+
+    companion object {
+        /** The part a landmark belongs to; null for one no check names (eyes, ears, fingers, heels, toes). */
+        fun forLandmark(index: LandmarkIndex): TrackedPart? = entries.firstOrNull { it.left == index || it.right == index }
+    }
 }
 
 enum class TrackingCheckVerdict {
@@ -109,7 +117,7 @@ object TrackingCheck {
                 TrackingCheckVerdict.PARTS_HIDDEN,
                 hidden,
                 seen,
-                "I can't see your ${spokenList(hidden)}. $SOMETHING_IN_THE_WAY"
+                partsHiddenMessage(hidden)
             )
         }
         // Bench press straight-on head/foot view causes foreground knees to corrupt wrist tracking, while
@@ -191,6 +199,9 @@ object TrackingCheck {
         requiredParts(liftType).associateWith { part ->
             if (frames.isEmpty()) 0.0 else frames.count { isSeen(it, part, thresholds) }.toDouble() / frames.size
         }
+
+    /** "I can't see your knees. Something may be in the way." (TRK-2, TRK-6, TRK-7) */
+    fun partsHiddenMessage(parts: List<TrackedPart>): String = "I can't see your ${spokenList(parts)}. $SOMETHING_IN_THE_WAY"
 
     /** "knees", "knees and feet", "hands, hips and knees". */
     internal fun spokenList(parts: List<TrackedPart>): String {

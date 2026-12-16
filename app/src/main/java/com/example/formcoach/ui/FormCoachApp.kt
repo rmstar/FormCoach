@@ -136,6 +136,8 @@ import com.example.formcoach.core.gemini.RepCountReconciler
 import com.example.formcoach.core.live.LiveCoachingSession
 import com.example.formcoach.core.live.LiveCompletedSetSummary
 import com.example.formcoach.core.live.LiveFrameOutcome
+import com.example.formcoach.core.live.LiveNotices
+import com.example.formcoach.core.live.LiveSpokenUtterance
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
 import com.example.formcoach.core.gemini.FollowUpCard
@@ -606,6 +608,7 @@ fun FormCoachApp(
                         lastSetCameraAdvice = remember(allSets, setupState.liftType, thresholds) {
                             CameraFollowNotes.adviceToCarry(allSets, setupState.liftType, System.currentTimeMillis(), thresholds)
                         },
+                        previousCountingOnlyNotice = remember(thresholds) { controller.countingOnlyNoticeOfPreviousSet(thresholds) },
                         setupState = setupState,
                         appSettings = appSettings,
                         thresholds = thresholds,
@@ -628,6 +631,8 @@ fun FormCoachApp(
                             }
                         },
                         onFinishLiveSummary = { liveSummary, recordedVideoFile, finalizeRecording ->
+                            // TRK-6: the next set with the same notice gets its short form
+                            controller.rememberCountingOnlyNotice(liveSummary.countingOnlyNotice)
                             initialReviewTab = 0
                             reviewBackTargetName = AppScreen.HOME.name
                             if (controller.preferLiveCameraByDefault) {
@@ -1574,7 +1579,9 @@ fun FramingAndActiveSetScreen(
     onFinishAndAnalyzeSet: (List<PoseFrame>, File?) -> Unit,
     onCancel: () -> Unit,
     /** FRG-7: the last set of this lift, when the camera followed it poorly; null shows nothing. */
-    lastSetCameraAdvice: CameraFollowAdvice? = null
+    lastSetCameraAdvice: CameraFollowAdvice? = null,
+    /** TRK-6: the counting-only notice of the previous set, when it was a short while ago; said short if it recurs. */
+    previousCountingOnlyNotice: String? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1681,7 +1688,8 @@ fun FramingAndActiveSetScreen(
         lifterHeightCm,
         personalBaseline,
         thresholds,
-        useLiveCameraSource
+        useLiveCameraSource,
+        previousCountingOnlyNotice
     ) {
         LiveCoachingSession(
             liftType = setupState.liftType,
@@ -1692,7 +1700,12 @@ fun FramingAndActiveSetScreen(
             profileHeightCm = lifterHeightCm,
             baseline = personalBaseline,
             squatDepthMode = appSettings.squatDepthMode,
-            thresholds = thresholds
+            thresholds = thresholds,
+            // SEG-1 (owner decision 2026-12-14): frames reach the coach only after Start or "Coach, start", and a
+            // manual Start starts it by the rule the phone uses after the set. The camera checklist does not have
+            // to pass; when form cues are off the coach says so (TRK-6).
+            requireGreenFramingForAutoArm = false,
+            previousCountingOnlyNotice = previousCountingOnlyNotice
         )
     }
 
@@ -1746,6 +1759,8 @@ fun FramingAndActiveSetScreen(
         if (firstRepTrackingChecked || !latestAppSettings.firstRepTrackingCheckEnabled) return
         val firstRep = out.stateSnapshot.completedReps.firstOrNull() ?: return
         firstRepTrackingChecked = true
+        // TRK-6: a set that is told it is counting only is told once; two notices are never spoken over each other
+        if (liveSession.countingOnlyNoticeGivenOrDue) return
         val ts = firstRep.phaseTimestamps
         val repFrames = liveCollectedFrames.filter { it.timestampMs in ts.repStartMs..ts.repEndMs }
         val result = TrackingCheck.evaluateFirstRep(repFrames, latestSetupState.liftType, latestThresholds) ?: return
@@ -1755,6 +1770,17 @@ fun FramingAndActiveSetScreen(
         trackingCheckText = result.message
         trackingCheckNonce += 1
     }
+
+    // TRK-6 / TRK-7: a notice is shown where the camera check's answer is shown, for as long
+    fun showLiveNotice(out: LiveFrameOutcome) {
+        val notice = out.notice ?: return
+        trackingCheckText = notice.text
+        trackingCheckNonce += 1
+    }
+
+    /** A notice is shown in its own place ([showLiveNotice]), not in the cue banner. */
+    fun isLiveNotice(utt: LiveSpokenUtterance): Boolean =
+        utt.eventOrFaultId == LiveNotices.COUNTING_ONLY_EVENT || utt.eventOrFaultId == LiveNotices.START_NOT_FOUND_EVENT
 
     fun speakSystemCueIfAudible(phrase: String) {
         if (latestSetupState.cueTimingMode != CueTimingMode.MODE_C) {
@@ -1912,12 +1938,15 @@ fun FramingAndActiveSetScreen(
                     lastObservedSetupGhost = out.setupGhostSpec
                     setupGhostFrame = out.smoothedFrame
                 }
+                showLiveNotice(out)
                 for (utt in out.utterancesToSpeak) {
                     val played = cueAudioPlayer.playCue(utt.text, utt.frameTimestampMs, appSettings.cueVolume)
                     // CUE-10: only a cue whose audio actually started is logged as spoken
                     if (played?.audioStarted == true) liveSession.markUtteranceSpoken(utt)
-                    displayedCueText = utt.text
-                    displayedCueNonce += 1
+                    if (!isLiveNotice(utt)) {
+                        displayedCueText = utt.text
+                        displayedCueNonce += 1
+                    }
                 }
                 liveCollectedFrames.add(pf)
                 latestOutcome = out
@@ -1999,14 +2028,17 @@ fun FramingAndActiveSetScreen(
                             lastObservedSetupGhost = out.setupGhostSpec
                             setupGhostFrame = out.smoothedFrame
                         }
+                        showLiveNotice(out)
                         for (utt in out.utterancesToSpeak) {
                             // Do not repeat "Ready." once already recording
-                            if (utt.eventOrFaultId != "FRAMING_READY") {
+                            if (utt.eventOrFaultId != LiveCoachingSession.FRAMING_READY_EVENT) {
                                 val played = cueAudioPlayer.playCue(utt.text, utt.frameTimestampMs, appSettings.cueVolume)
                                 // CUE-10: only a cue whose audio actually started is logged as spoken
                                 if (played?.audioStarted == true) liveSession.markUtteranceSpoken(utt)
-                                displayedCueText = utt.text
-                                displayedCueNonce += 1
+                                if (!isLiveNotice(utt)) {
+                                    displayedCueText = utt.text
+                                    displayedCueNonce += 1
+                                }
                             }
                         }
                         if (out.shouldStopRecording && setupState.autoEndSetEnabled && !autoEndedAlready) {

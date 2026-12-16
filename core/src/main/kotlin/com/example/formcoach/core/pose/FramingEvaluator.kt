@@ -159,17 +159,9 @@ object FramingEvaluator {
         return if (isStandingFrontOrRear || isBenchStraightOn) CameraViewAngle.FRONT_REAR else CameraViewAngle.OBLIQUE
     }
 
-    fun evaluate(
-        frame: PoseFrame,
-        liftType: LiftType,
-        nearSide: BodySide = BodySide.LEFT,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
-    ): FramingStatus {
-        val margin = thresholds.frmFrameMarginRatio
-        val minVis = thresholds.frmMinVisibility
-
-        // FRM-1: All of nose, shoulders, hips, knees, ankles with visibility >= 0.5 and inside frame with >= 5% margin
-        val requiredIndices = if (liftType == LiftType.BENCH_PRESS) {
+    /** FRM-1: the landmarks that must be seen, inside the picture's margin, for the whole body to count as in the picture. */
+    fun requiredBodyLandmarks(liftType: LiftType, nearSide: BodySide): List<LandmarkIndex> =
+        if (liftType == LiftType.BENCH_PRESS) {
             listOf(
                 SideLandmarkIndices.shoulder(nearSide),
                 SideLandmarkIndices.elbow(nearSide),
@@ -186,6 +178,50 @@ object FramingEvaluator {
                 SideLandmarkIndices.ankle(nearSide)
             )
         }
+
+    /** FRM-1 (TRK-6): why the whole body does not count as in the picture. */
+    data class BodyVisibilityProblems(
+        /** Needed landmarks inside the margin at the picture's edge, or outside the picture. */
+        val atEdge: List<LandmarkIndex>,
+        /** Needed landmarks inside the picture that the tracker reports below the minimum visibility. */
+        val hidden: List<LandmarkIndex>
+    )
+
+    /**
+     * FRM-1 (TRK-6): which needed landmarks keep the body from counting as fully in the picture, and how. A
+     * landmark past the margin counts as at the edge whatever its visibility: the tracker usually reports a part
+     * that left the picture as hard to see too, and the fix is the edge.
+     */
+    fun bodyVisibilityProblems(
+        frame: PoseFrame,
+        liftType: LiftType,
+        nearSide: BodySide = BodySide.LEFT,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): BodyVisibilityProblems {
+        val margin = thresholds.frmFrameMarginRatio
+        val atEdge = mutableListOf<LandmarkIndex>()
+        val hidden = mutableListOf<LandmarkIndex>()
+        if (frame.numPosesDetected >= 1) {
+            for (idx in requiredBodyLandmarks(liftType, nearSide)) {
+                val lm = frame.imageLandmark(idx)
+                val insideMargin = lm.x in margin..(1.0 - margin) && lm.y in margin..(1.0 - margin)
+                if (!insideMargin) atEdge += idx else if (lm.visibility < thresholds.frmMinVisibility) hidden += idx
+            }
+        }
+        return BodyVisibilityProblems(atEdge, hidden)
+    }
+
+    fun evaluate(
+        frame: PoseFrame,
+        liftType: LiftType,
+        nearSide: BodySide = BodySide.LEFT,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): FramingStatus {
+        val margin = thresholds.frmFrameMarginRatio
+        val minVis = thresholds.frmMinVisibility
+
+        // FRM-1: All of nose, shoulders, hips, knees, ankles with visibility >= 0.5 and inside frame with >= 5% margin
+        val requiredIndices = requiredBodyLandmarks(liftType, nearSide)
 
         val fullBodyVisible = frame.numPosesDetected >= 1 && requiredIndices.all { idx ->
             val lm = frame.imageLandmark(idx)

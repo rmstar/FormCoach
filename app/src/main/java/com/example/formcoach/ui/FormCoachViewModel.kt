@@ -313,6 +313,25 @@ class FormCoachController(
         }
     }
 
+    // TRK-6: the counting-only notice the last live set was given, and when
+    private var lastCountingOnlyNotice: Pair<String, Long>? = null
+
+    /** TRK-6: called when a live set ends, with the notice it was given (null for none). */
+    fun rememberCountingOnlyNotice(notice: String?) {
+        lastCountingOnlyNotice = notice?.let { it to clock.nowMs() }
+    }
+
+    /**
+     * TRK-6: the notice of the previous live set, when that set ended at most frmShortNoticeWindowMin ago. A set
+     * that gets the same notice is told in its short form ("Counting only."); after a longer break, or after the
+     * app was restarted, the whole sentence is said again.
+     */
+    fun countingOnlyNoticeOfPreviousSet(thresholds: ThresholdConfig = thresholdsState.value): String? {
+        val (notice, endedAtMs) = lastCountingOnlyNotice ?: return null
+        val windowMs = (thresholds.frmShortNoticeWindowMin * 60_000.0).toLong()
+        return notice.takeIf { clock.nowMs() - endedAtMs in 0L..windowMs }
+    }
+
     fun updateSetupState(transform: (SetSetupUiState) -> SetSetupUiState) {
         _setupState.value = transform(_setupState.value)
     }

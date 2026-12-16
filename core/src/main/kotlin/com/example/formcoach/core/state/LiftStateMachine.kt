@@ -156,6 +156,10 @@ class LiftStateMachine(
     var isPausedBetweenReps: Boolean = false
         private set
 
+    // SEG-2/SEG-4: the dead stop between pulls, judged with its own speed (segDeadStopMaxVelocityCmPerS)
+    private var deadStopCandidateStartMs: Long? = null
+    private var cameToDeadStopBetweenReps: Boolean = false
+
     private var startBarHeightCm: Double? = null
     private var startHipHeightCm: Double? = null
     private var readyForNextRepFromTop: Boolean = true
@@ -203,7 +207,12 @@ class LiftStateMachine(
     private var trackedAgainSinceMs: Long = Long.MIN_VALUE / 2
     private var consecutiveWalkAwayFrames: Int = 0
 
-    /** True when the rep in progress began after a SEG-5 pause at the bottom (a dead stop), false for touch-and-go. */
+    /**
+     * True when the rep in progress began after a dead stop at the bottom, false for touch-and-go. A dead stop is
+     * the bar held below segDeadStopMaxVelocityCmPerS for pauseMinDurationSec. It is not the SEG-5 pause, whose
+     * speed (pauseMaxVelocityCmPerS) only times the cues between reps: that one was raised on 2026-12-15, and
+     * which trailing pull is counted (SEG-2/SEG-4) must not move with it.
+     */
     private var currentRepBeganAfterPause: Boolean = false
     var multiPersonDetected: Boolean = false
         private set
@@ -654,7 +663,7 @@ class LiftStateMachine(
             startHipHeightCm = baseHip
         }
 
-        // SEG-5: Pause detection: bar proxy speed < 2 cm/s for >= 0.6 s at the rep's end position
+        // SEG-5: Pause detection: bar proxy speed under pauseMaxVelocityCmPerS for pauseMinDurationSec at the rep's end position
         val pauseVelCheck = if (liftType == LiftType.BACK_SQUAT) abs(smoothedHipVelYCmPerS) else abs(barVelCmPerS)
         if (pauseVelCheck < thresholds.pauseMaxVelocityCmPerS) {
             val pStart = pauseCandidateStartMs ?: frame.timestampMs.also { pauseCandidateStartMs = it }
@@ -663,6 +672,15 @@ class LiftStateMachine(
             }
         } else {
             pauseCandidateStartMs = null
+        }
+        // SEG-2/SEG-4: the dead stop before the next pull, with its own speed (see currentRepBeganAfterPause)
+        if (pauseVelCheck < thresholds.segDeadStopMaxVelocityCmPerS) {
+            val dStart = deadStopCandidateStartMs ?: frame.timestampMs.also { deadStopCandidateStartMs = it }
+            if ((frame.timestampMs - dStart) / 1000.0 >= thresholds.pauseMinDurationSec) {
+                cameToDeadStopBetweenReps = true
+            }
+        } else {
+            deadStopCandidateStartMs = null
         }
 
         if (!readyForNextRepFromTop) {
@@ -723,7 +741,9 @@ class LiftStateMachine(
 
     private fun beginRep(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double) {
         currentState = SetState.REP
-        currentRepBeganAfterPause = isPausedBetweenReps
+        currentRepBeganAfterPause = cameToDeadStopBetweenReps
+        cameToDeadStopBetweenReps = false
+        deadStopCandidateStartMs = null
         isPausedBetweenReps = false
         pauseCandidateStartMs = null
         repStartMs = setupBuffer.firstOrNull()?.timestampMs ?: frame.timestampMs
@@ -1259,7 +1279,8 @@ class LiftStateMachine(
      * SEG-2 / SEG-4: a pull set done touch-and-go from the top (RDLs taken from a rack) ends standing: after the
      * last rep the lifter walks the bar back to the rack instead of lowering it. That last pull is a rep when
      *  - it locked out on the platform before any walking,
-     *  - it began without a pause at the bottom (SEG-5), i.e. it is the next rep of the same rhythm, and
+     *  - it began without a dead stop at the bottom (segDeadStopMaxVelocityCmPerS for pauseMinDurationSec), i.e. it
+     *    is the next rep of the same rhythm, and
      *  - it was no faster than [ThresholdConfig.segTrailingPullMaxSpeedFraction] times the set's typical rep
      *    (average and fastest speed). With the bar in the hands the last pull of a set is never far quicker than
      *    the others; hands rising because the lifter let go of the bar and stood up are.
@@ -1513,6 +1534,8 @@ class LiftStateMachine(
         currentSubPhase = RepPhase.SETUP
         pauseCandidateStartMs = frame.timestampMs
         isPausedBetweenReps = false
+        deadStopCandidateStartMs = frame.timestampMs
+        cameToDeadStopBetweenReps = false
         setupBuffer.clear()
         setupBuffer.add(frame)
     }

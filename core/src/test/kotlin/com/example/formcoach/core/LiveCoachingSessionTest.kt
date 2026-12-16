@@ -211,7 +211,15 @@ class LiveCoachingSessionTest {
         assertTrue("Expected manual countdown remaining seconds before arming", sawCountdown)
         assertTrue("FRM-9: 45-deg oblique framing must disable side-view checks", obliqueSummary.sideViewChecksDisabled)
         assertNotNull("FRM-9: Debrief note must record oblique framing", obliqueSummary.framingDegradedNote)
-        assertTrue("FRM-9: No DL setup/rep fault cues may speak when side-view checks disabled", obliqueSpoken.isEmpty())
+        assertTrue(
+            "FRM-9: No DL setup/rep fault cues may speak when side-view checks disabled",
+            obliqueSpoken.none { it.eventOrFaultId.startsWith("DL-") || it.eventOrFaultId == "SET_READY" }
+        )
+        // TRK-6 (M_LIVE1): the lifter is told once that the coach is counting only, and what to change
+        assertEquals(
+            listOf(com.example.formcoach.core.live.LiveNotices.DEADLIFT_NOT_FROM_SIDE),
+            obliqueSpoken.map { it.text }
+        )
         assertTrue("SEG-7: Failed rep logged at set end", obliqueSummary.cueLogs.any { it.faultIdOrEvent == "MISSED_REP_SUMMARY" })
 
         // CUE-7: Pose FPS < 15 suppresses cues and sets lowConfidenceActive = true

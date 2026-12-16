@@ -155,6 +155,56 @@ class RdlRepCountingTest {
         assertTrue(snap.completedReps.all { it.eccentricDurationSec > 0.0 })
     }
 
+    /**
+     * The bar never quite still on the floor between pulls: for 0.8 s after each rep the whole lifter sinks and
+     * rises again by 2 cm, at 5 cm/s. Slow enough to be a pause for the cues (SEG-5, below 8 cm/s), too lively to
+     * be a dead stop (below 2 cm/s).
+     */
+    private fun List<PoseFrame>.withBarNeverStillBetweenPulls(spec: SyntheticSetSpec): List<PoseFrame> {
+        val indexed = mapIndexed { i, f -> f.copy(frameIndex = i, timestampMs = i * 33L) }
+        val restStarts = segment(this).stateMachineSnapshot.completedReps.dropLast(1).map { it.phaseTimestamps.repEndMs }
+        return indexed.map { f ->
+            val sinceRest = restStarts.map { f.timestampMs - it }.firstOrNull { it in 0L..800L } ?: return@map f
+            val sunkCm = 5.0 * (if (sinceRest <= 400L) sinceRest else 800L - sinceRest) / 1000.0
+            val dy = sunkCm * spec.scalePxPerCm / f.frameHeightPx
+            f.copy(imageLandmarks = f.imageLandmarks.map { it.copy(y = it.y + dy) })
+        }
+    }
+
+    @Test
+    fun `M_LIVE1 a bar that is slow but not still between pulls is a pause for the cues and not a dead stop`() {
+        // Owner decision 2026-12-15: the SEG-5 pause speed went from 2 to 8 cm/s so that between-rep cues are heard.
+        // Which pull counts at the end of a set must not move with it: that is judged by the dead stop, at the
+        // speed the pause had before (segDeadStopMaxVelocityCmPerS).
+        val spec = touchAndGo.copy(interRepPauseSec = 0.9)
+        val moving = framesOf(spec).withBarNeverStillBetweenPulls(spec)
+        val lastRep = segment(moving).stateMachineSnapshot.completedReps.last { it.counted }
+        val lastStandingIndex = moving.indices.last { it * 33L <= lastRep.phaseTimestamps.lockoutMs + 200L }
+        val endsStanding = moving.take(lastStandingIndex + 1) + walkOff(moving[lastStandingIndex])
+
+        // Fixture: the live coach sees a SEG-5 pause between the pulls
+        val live = com.example.formcoach.core.live.LiveCoachingSession(
+            liftType = LiftType.DEADLIFT,
+            initialScalePxPerCm = spec.scalePxPerCm,
+            requireGreenFramingForAutoArm = false
+        )
+        val pausesSeen = endsStanding
+            .mapIndexed { i, f -> live.processFrame(f.copy(frameIndex = i, timestampMs = i * 33L)).stateSnapshot }
+            .zipWithNext()
+            .count { (a, b) -> !a.isPausedBetweenReps && b.isPausedBetweenReps }
+        assertTrue("fixture: the rests between pulls are pauses for the cues ($pausesSeen seen)", pausesSeen >= 3)
+
+        // The last pull, walked away standing, is still the next rep of a touch-and-go rhythm
+        assertEquals(5, segment(endsStanding).stateMachineSnapshot.repCount)
+        // The count is what it was under the pause rule of before 2026-12-15
+        val before = ThresholdConfig.DEFAULTS.withOverride("pauseMaxVelocityCmPerS", 2.0)
+        assertEquals(5, segment(endsStanding, before).stateMachineSnapshot.repCount)
+        // Were the dead stop judged at the new pause speed, the last pull would be dropped
+        val judgedAtPauseSpeed = ThresholdConfig.DEFAULTS.withOverride("segDeadStopMaxVelocityCmPerS", 8.0)
+        assertEquals(4, segment(endsStanding, judgedAtPauseSpeed).stateMachineSnapshot.repCount)
+        assertEquals(2.0, ThresholdConfig.DEFAULTS.segDeadStopMaxVelocityCmPerS, 1e-9)
+    }
+
     @Test
     fun `standing up empty-handed after the last rep is not a rep`() {
         // Five touch-and-go reps, all lowered. Then the hands rise twice as fast as any rep (the lifter let go and

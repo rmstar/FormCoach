@@ -18,6 +18,7 @@ import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.gemini.BarPathSampleCm
 import com.example.formcoach.core.live.LiveCoachingSession
+import com.example.formcoach.core.live.LiveNotices
 import com.example.formcoach.core.overlay.CorrectedPoseGhostSpec
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.time.FakeClock
@@ -265,7 +266,12 @@ class LivePipelineAndThermalTest {
         }
 
         assertTrue("FRM-9: Expected sideViewChecksDisabled=true", session.sideViewChecksDisabled)
-        assertTrue("FRM-9: Expected zero live fault cues spoken", fakeCuePlayer.playedCues.isEmpty())
+        // TRK-6 (M_LIVE1): the form cues are off and the lifter is told so, once, with what to change
+        assertEquals(
+            "FRM-9: no live fault cue is spoken; TRK-6: the lifter is told once that the coach is counting only",
+            listOf(LiveNotices.DEADLIFT_NOT_FROM_SIDE),
+            fakeCuePlayer.playedCues.map { it.text }
+        )
 
         val summary = session.triggerManualEndSet(rawObliqueFrames.last().timestampMs)
         val bundle = controller.executeSetAnalysisFromLiveSummary(summary, rawVideoFile = null)

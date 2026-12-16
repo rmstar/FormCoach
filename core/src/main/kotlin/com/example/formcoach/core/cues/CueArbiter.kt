@@ -192,7 +192,8 @@ class CueArbiter(
         inDetectedPause: Boolean,
         framingGreen: Boolean,
         poseFps: Double,
-        landmarksValid: Boolean
+        landmarksValid: Boolean,
+        heldFaultIds: Set<String> = emptySet()
     ): CueDecision {
         // CUE-11 & SEG-7: If a rep is failed, say nothing until set end
         if (repEval.isFailedRep || !repEval.counted) {
@@ -222,12 +223,34 @@ class CueArbiter(
             return CueDecision(false, null, null, lowConfidenceFlag = true, logEntry = entry)
         }
 
-        val actionableFaults = repEval.faults.filter { it.severity > 0 }
+        // CUE-7: a fault flagged from a camera view where the phone's measurement is not trusted ([heldFaultIds])
+        // is never spoken, counted or escalated. It stays on the rep card.
+        val flaggedFaults = repEval.faults.filter { it.severity > 0 }
+        val heldFaults = flaggedFaults.filter { it.faultId in heldFaultIds }
+        val actionableFaults = flaggedFaults.filter { it.faultId !in heldFaultIds }
         val currentFaultIds = actionableFaults.map { it.faultId }.toSet()
 
         // Track occurrences per set for CUE-5 escalation
         for (f in actionableFaults) {
             faultOccurrencesInSet[f.faultId] = (faultOccurrencesInSet[f.faultId] ?: 0) + 1
+        }
+
+        if (actionableFaults.isEmpty() && heldFaults.isNotEmpty()) {
+            // The rep is not known to be clean, so it gets no "Good." or "Better." either: nothing is said.
+            previousRepFaultIds = emptySet()
+            lastSpokenRepFaultId = null
+            val top = selectHighestPriorityFault(heldFaults) { true }!!
+            val cardText = CueLibrary.entryFor(top.faultId)?.betweenRepCue ?: CueLibrary.entryFor(top.faultId)?.liveCue
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = top.faultId,
+                text = cardText ?: "",
+                triggerValues = "measured=${top.measuredValue}, threshold=${top.thresholdUsed}",
+                delivered = false,
+                suppressedReason = LiveCueViewHolds.SUPPRESSED_REASON
+            )
+            cueLog += entry
+            return CueDecision(false, null, cardText, false, entry)
         }
 
         if (actionableFaults.isEmpty()) {
@@ -393,4 +416,29 @@ class CueArbiter(
                 .thenBy { CueLibrary.entryFor(it.faultId)?.priorityRank ?: Int.MAX_VALUE }
         )
     }
+}
+
+/**
+ * CUE-7: form checks whose spoken cue is held from a camera view where the phone's measurement has not held up.
+ * The fault is still flagged on the rep card and in the review; it is only never said aloud.
+ *
+ * Squat depth (SQ-1) from the front or back: seen from there the thigh is foreshortened and reads as too high.
+ * On the owner's saved sets since 2026-11-28 the phone flagged depth on 10 squat sets filmed from the front or
+ * back; the AI review disputed 8 of them, and the owner, asked about two (2026-12-12 8:48 PM and 2026-12-13
+ * 10:35 PM), found both deep enough (2026-12-15).
+ */
+object LiveCueViewHolds {
+    const val SUPPRESSED_REASON = "held_for_camera_view"
+
+    fun heldFaultIds(
+        liftType: com.example.formcoach.core.config.LiftType,
+        viewAngle: com.example.formcoach.core.pose.CameraViewAngle
+    ): Set<String> =
+        if (liftType == com.example.formcoach.core.config.LiftType.BACK_SQUAT &&
+            viewAngle == com.example.formcoach.core.pose.CameraViewAngle.FRONT_REAR
+        ) {
+            setOf("SQ-1")
+        } else {
+            emptySet()
+        }
 }

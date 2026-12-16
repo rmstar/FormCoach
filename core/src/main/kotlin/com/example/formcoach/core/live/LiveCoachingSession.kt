@@ -8,6 +8,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.cues.CueArbiter
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.cues.CueLogEntry
+import com.example.formcoach.core.cues.LiveCueViewHolds
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.dev.RecordedLandmarkFrame
 import com.example.formcoach.core.overlay.CorrectedPoseGhostCalculator
@@ -22,6 +23,7 @@ import com.example.formcoach.core.pose.NearSideSelector
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.PoseFrameSmoother
 import com.example.formcoach.core.pose.SideLandmarkIndices
+import com.example.formcoach.core.pose.TrackingCheck
 import com.example.formcoach.core.rules.DetectedFault
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RepRuleEvaluation
@@ -80,7 +82,9 @@ data class LiveFrameOutcome(
     val sideViewChecksDisabled: Boolean,
     val setupGhostSpec: CorrectedPoseGhostSpec?,
     val latestRepCards: List<LiveRepSummaryCard>,
-    val poseFps: Double
+    val poseFps: Double,
+    /** TRK-6 / TRK-7: set on the frame the coach tells the lifter it cannot coach as usual; shown on screen. */
+    val notice: LiveNotice? = null
 )
 
 @Serializable
@@ -96,7 +100,9 @@ data class LiveCompletedSetSummary(
     val stateSnapshot: StateMachineSnapshot,
     val ruleEvaluation: SetRuleEvaluation,
     val cueLogs: List<CueLogEntry>,
-    val repCards: List<LiveRepSummaryCard>
+    val repCards: List<LiveRepSummaryCard>,
+    /** TRK-6: the whole sentence of the counting-only notice this set was given; null when it got none. */
+    val countingOnlyNotice: String? = null
 ) {
     fun toLandmarkStreamFile(recordingFps: Int = 30): LandmarkStreamFile = LandmarkStreamFile(
         liftType = liftType,
@@ -120,7 +126,17 @@ class LiveCoachingSession(
     val baseline: PersonalBaseline? = null,
     val squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
     val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
-    requireGreenFramingForAutoArm: Boolean = true
+    /**
+     * SEG-1: true makes the coach wait for the whole camera checklist before it looks for the start position
+     * (auto-arm). The app passes false: its frames reach the coach only after Start or "Coach, start", and a
+     * manual Start starts the coach by the rule the phone uses after the set (owner decision 2026-12-14).
+     */
+    requireGreenFramingForAutoArm: Boolean = true,
+    /**
+     * TRK-6: the counting-only notice of the lifter's previous set, when that set was a short while ago (the app
+     * decides, frmShortNoticeWindowMin). The same notice on this set is said in its short form.
+     */
+    val previousCountingOnlyNotice: String? = null
 ) {
     private val smoother = PoseFrameSmoother(thresholds)
     private val cueArbiter = CueArbiter(
@@ -162,6 +178,33 @@ class LiveCoachingSession(
         private set
     var activeCameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE
         private set
+
+    // FRM-9: the form-cue gate, decided over the first moments of the setup (see updateFormCueGate)
+    private var formCueGate: FormCueGateResult? = null
+    private val setupGateWindow = ArrayDeque<Pair<Long, FormCueGateResult>>()
+    private var setupEnteredMs: Long? = null
+    private var formCueGateDecided: Boolean = false
+    private var formCueGateFrozen: Boolean = false
+    private var pictureRightSinceMs: Long? = null
+
+    /** True once the coach has found the start position (or the first rep) at least once. */
+    private var setEverStarted: Boolean = false
+
+    // TRK-6 / TRK-7: the spoken notices
+    private var firstFrameMs: Long? = null
+    private var lastSpeechStartMs: Long = 0L
+    private var countingOnlyNoticeDone: Boolean = false
+    private var countingOnlyNoticeGiven: String? = null
+    private var startNotFoundNoticeDone: Boolean = false
+
+    /**
+     * TRK-6: true when this set has been told it is counting only, or will be at the next still moment. The
+     * first-rep check (TRK-4) then stays silent, so the lifter is told once and two notices never overlap.
+     */
+    val countingOnlyNoticeGivenOrDue: Boolean
+        get() = countingOnlyNoticeGiven != null ||
+            (!countingOnlyNoticeDone && setEverStarted &&
+                formCueGate?.let { LiveNotices.countingOnly(liftType, it) != null } == true)
 
     private var processedCompletedRepCount: Int = 0
     private var pendingRepForBetweenRepCue: Pair<SegmentedRep, RepRuleEvaluation>? = null
@@ -207,6 +250,11 @@ class LiveCoachingSession(
 
     fun processFrame(rawFrame: PoseFrame, currentPoseFps: Double = 30.0): LiveFrameOutcome {
         val smoothed = smoother.smooth(rawFrame)
+        if (firstFrameMs == null) {
+            firstFrameMs = smoothed.timestampMs
+            // The app says "Recording." as the first frame arrives; a notice waits for it (TRK-6/TRK-7)
+            lastSpeechStartMs = smoothed.timestampMs
+        }
         recentSmoothedWindow.addLast(smoothed)
         val windowCutoffMs = smoothed.timestampMs - (thresholds.nearSideWindowSec * 1000.0).roundToLong()
         while (recentSmoothedWindow.size > 2 && recentSmoothedWindow.first().timestampMs < windowCutoffMs) {
@@ -273,7 +321,7 @@ class LiveCoachingSession(
                     val speak = cueTimingMode != CueTimingMode.MODE_C
                     extraCueLogs += CueLogEntry(
                         timestampMs = smoothed.timestampMs,
-                        faultIdOrEvent = "FRAMING_READY",
+                        faultIdOrEvent = FRAMING_READY_EVENT,
                         text = CueLibrary.FRAMING_READY_CUE,
                         triggerValues = "green_hold_ms=${smoothed.timestampMs - greenStart}",
                         delivered = speak,
@@ -282,7 +330,7 @@ class LiveCoachingSession(
                     if (speak) {
                         utterances += LiveSpokenUtterance(
                             text = CueLibrary.FRAMING_READY_CUE,
-                            eventOrFaultId = "FRAMING_READY",
+                            eventOrFaultId = FRAMING_READY_EVENT,
                             frameTimestampMs = smoothed.timestampMs
                         )
                     }
@@ -295,12 +343,8 @@ class LiveCoachingSession(
 
         val snap = stateMachine.processFrame(smoothed)
 
-        // FRM-9: Capture framing state on transition into ARMED / SETUP
-        if ((prevState == SetState.IDLE || prevState == SetState.FRAMING) &&
-            (snap.state == SetState.ARMED || snap.state == SetState.SETUP)
-        ) {
-            applyFramingGateAtSetStart(framing)
-        }
+        // FRM-9: which form checks run for the set is decided over the setup, until the first rep begins
+        updateFormCueGate(prevState, snap.state, smoothed, framing)
 
         // CAM-4: Start recording when entering ARMED or SETUP
         var shouldStartRec = false
@@ -351,7 +395,8 @@ class LiveCoachingSession(
                     inDetectedPause = true,
                     framingGreen = framing.fullBodyVisible && viewAllowsCues,
                     poseFps = currentPoseFps,
-                    landmarksValid = landmarksValid
+                    landmarksValid = landmarksValid,
+                    heldFaultIds = LiveCueViewHolds.heldFaultIds(liftType, activeCameraViewAngle)
                 )
                 if (decision.lowConfidenceFlag) {
                     lowConfidence = true
@@ -473,6 +518,12 @@ class LiveCoachingSession(
             lowConfidence = true
         }
 
+        // TRK-6 / TRK-7: say so when the coach cannot coach, after everything else this frame has to say
+        // ("Ready." is not said once recording has begun: the app drops it)
+        if (utterances.any { it.eventOrFaultId != FRAMING_READY_EVENT }) lastSpeechStartMs = smoothed.timestampMs
+        val notice = countingOnlyNoticeIfDue(snap.state, smoothed.timestampMs, utterances)
+            ?: startNotFoundNoticeIfDue(smoothed.timestampMs, utterances)
+
         var shouldStopRec = false
         if (!recordingStoppedEmitted && recordingStartedEmitted && snap.state == SetState.SET_END) {
             recordingStoppedEmitted = true
@@ -497,7 +548,8 @@ class LiveCoachingSession(
             sideViewChecksDisabled = sideViewChecksDisabled,
             setupGhostSpec = activeGhost,
             latestRepCards = repCards.toList(),
-            poseFps = currentPoseFps
+            poseFps = currentPoseFps,
+            notice = notice
         )
     }
 
@@ -533,41 +585,178 @@ class LiveCoachingSession(
             stateSnapshot = snap,
             ruleEvaluation = fullSetEval,
             cueLogs = mergedLogs,
-            repCards = repCards.toList()
+            repCards = repCards.toList(),
+            countingOnlyNotice = countingOnlyNoticeGiven
         )
     }
 
     private fun armFromManualTrigger(timestampMs: Long, framing: FramingStatus? = null) {
-        val effectiveFraming = framing ?: recordedFrames.lastOrNull()?.framingStatus
-        if (effectiveFraming != null) {
-            applyFramingGateAtSetStart(effectiveFraming)
+        val lastRecorded = recordedFrames.lastOrNull()
+        val effectiveFraming = framing ?: lastRecorded?.framingStatus
+        if (effectiveFraming != null && lastRecorded != null) {
+            applyFormCueGate(FormCueGate.evaluate(lastRecorded.smoothedFrame, effectiveFraming, liftType, nearSide, thresholds))
         }
         stateMachine.manualArm(timestampMs)
     }
 
-    private fun applyFramingGateAtSetStart(framing: FramingStatus) {
-        activeCameraViewAngle = framing.viewAngle
-        if (!framing.fullBodyVisible) {
-            sideViewChecksDisabled = true
-            framingDegradedNote = LiveCheckNotes.NOT_IN_PICTURE
-        } else if (framing.sideViewDetected) {
-            sideViewChecksDisabled = false
-        } else if (liftType == LiftType.BACK_SQUAT && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
-            sideViewChecksDisabled = false
-            framingDegradedNote = LiveCheckNotes.SQUAT_FRONT_REAR
-        } else if (liftType == LiftType.OVERHEAD_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
-            sideViewChecksDisabled = false
-            framingDegradedNote = LiveCheckNotes.PRESS_FRONT_REAR
-        } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.FRONT_REAR) {
-            sideViewChecksDisabled = false
-            framingDegradedNote = LiveCheckNotes.BENCH_HEAD_FOOT
-        } else if (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.SIDE) {
-            sideViewChecksDisabled = false
-            framingDegradedNote = null
-        } else {
-            sideViewChecksDisabled = true
-            framingDegradedNote = LiveCheckNotes.SIDE_VIEW_CUES_OFF
+    private fun applyFormCueGate(gate: FormCueGateResult) {
+        formCueGate = gate
+        activeCameraViewAngle = gate.viewAngle
+        sideViewChecksDisabled = !gate.cuesOn
+        framingDegradedNote = gate.debriefNote
+    }
+
+    /**
+     * FRM-9: which form checks run for a set.
+     *
+     * - It is decided over the first frmFormCueGateSettleSec of the setup ([FormCueGate.combine]), not on the one
+     *   frame in which the coach finds the start position: one bad frame does not decide the set. A set that goes
+     *   straight into its first rep is decided on the frames there were.
+     * - Decided open, it stays open. A lifter who then bends to the bar, turns the head or is half hidden by the
+     *   plates has not moved the camera, and the checks that cannot see what they need are held one by one (CUE-7).
+     * - Decided closed, it opens again when the picture has been right for frmFormCueGateSettleSec without a break:
+     *   a lifter who fixes the picture before the first rep gets the form cues back. Once the lifter has been told
+     *   the coach is counting only (TRK-6), that takes frmFormCueGateReopenSec: moving the phone and getting back
+     *   into position leaves the picture right for seconds, and a moment in which the lifter happens to look right
+     *   does not make the coach go back on what it said.
+     * - From the first rep on it stays as it is ("when the set starts anyway").
+     */
+    private fun updateFormCueGate(prevState: SetState, state: SetState, frame: PoseFrame, framing: FramingStatus) {
+        val wasBeforeSet = prevState == SetState.IDLE || prevState == SetState.FRAMING || prevState == SetState.ARMED
+        val setBegins = wasBeforeSet && (state == SetState.SETUP || state == SetState.REP)
+        if (setBegins) {
+            setEverStarted = true
+            formCueGateDecided = false
+            formCueGateFrozen = false
+            pictureRightSinceMs = null
+            setupGateWindow.clear()
+            setupEnteredMs = frame.timestampMs
         }
+        if (!setEverStarted || formCueGateFrozen) return
+        val settleMs = (thresholds.frmFormCueGateSettleSec * 1000.0).roundToLong()
+        val reopenMs = if (countingOnlyNoticeGiven != null) {
+            (thresholds.frmFormCueGateReopenSec * 1000.0).roundToLong()
+        } else {
+            settleMs
+        }
+        when (state) {
+            SetState.SETUP -> {
+                setupGateWindow.addLast(frame.timestampMs to FormCueGate.evaluate(frame, framing, liftType, nearSide, thresholds))
+                while (setupGateWindow.size > 1 && setupGateWindow.first().first < frame.timestampMs - settleMs) {
+                    setupGateWindow.removeFirst()
+                }
+                val overWindow = FormCueGate.combine(setupGateWindow.map { it.second })
+                if (!formCueGateDecided) {
+                    applyFormCueGate(overWindow)
+                    formCueGateDecided = frame.timestampMs - (setupEnteredMs ?: frame.timestampMs) >= settleMs
+                } else if (formCueGate?.cuesOn == false) {
+                    if (overWindow.cuesOn) {
+                        val rightSince = pictureRightSinceMs ?: frame.timestampMs.also { pictureRightSinceMs = it }
+                        if (frame.timestampMs - rightSince >= reopenMs) applyFormCueGate(overWindow)
+                    } else {
+                        pictureRightSinceMs = null
+                        // Still closed: keep the reason current, so the notice names what is wrong now
+                        applyFormCueGate(overWindow)
+                    }
+                }
+            }
+            SetState.REP, SetState.PAUSE, SetState.SET_END -> {
+                // Straight into the first rep with no setup seen: this frame decides
+                if (setBegins) applyFormCueGate(FormCueGate.evaluate(frame, framing, liftType, nearSide, thresholds))
+                formCueGateFrozen = true
+            }
+            // Back before the set (the start position was given up): the next start decides afresh
+            else -> Unit
+        }
+    }
+
+    private fun noticeGapPassed(nowMs: Long): Boolean =
+        nowMs - lastSpeechStartMs >= (thresholds.frmNoticeGapAfterSpeechSec * 1000.0).roundToLong()
+
+    /**
+     * TRK-6: tells the lifter, once a set, that the coach is counting only and what to change. It waits for the
+     * last thing said to be over (frmNoticeGapAfterSpeechSec) and for a moment the lifter is still: the start
+     * position, once the gate has been decided and while the picture is still wrong, or the rest after a rep. It
+     * never starts during a rep.
+     */
+    private fun countingOnlyNoticeIfDue(
+        state: SetState,
+        nowMs: Long,
+        utterances: MutableList<LiveSpokenUtterance>
+    ): LiveNotice? {
+        val gate = formCueGate
+        if (countingOnlyNoticeDone || !setEverStarted || gate == null || gate.cuesOn) return null
+        val lifterIsStill = when (state) {
+            // In the start position, once the gate has been decided; not while the picture has come right and the
+            // gate is about to open again
+            SetState.SETUP -> formCueGateDecided && pictureRightSinceMs == null
+            SetState.PAUSE -> true
+            else -> false
+        }
+        if (!lifterIsStill || !noticeGapPassed(nowMs)) return null
+        countingOnlyNoticeDone = true
+        val sentence = LiveNotices.countingOnly(liftType, gate) ?: return null
+        countingOnlyNoticeGiven = sentence
+        val spoken = if (sentence == previousCountingOnlyNotice) LiveNotices.COUNTING_ONLY_SHORT else sentence
+        return giveNotice(
+            eventId = LiveNotices.COUNTING_ONLY_EVENT,
+            sentence = sentence,
+            spokenText = spoken,
+            nowMs = nowMs,
+            trigger = "cause=${gate.offCause}, view=${gate.viewAngle}",
+            utterances = utterances
+        )
+    }
+
+    /**
+     * TRK-7: tells the lifter, once, that the start position has not been found frmStartNotFoundNoticeSec after
+     * Start, with what the camera check (TRK-2) says about the last seconds. It cannot wait for a still moment:
+     * the coach does not know what the lifter is doing.
+     */
+    private fun startNotFoundNoticeIfDue(nowMs: Long, utterances: MutableList<LiveSpokenUtterance>): LiveNotice? {
+        val startedAtMs = firstFrameMs ?: return null
+        if (startNotFoundNoticeDone || setEverStarted) return null
+        val delayMs = (thresholds.frmStartNotFoundNoticeSec * 1000.0).roundToLong()
+        if (nowMs - startedAtMs < delayMs || !noticeGapPassed(nowMs)) return null
+        val windowMs = (thresholds.frmTrackingCheckWindowSec * 1000.0).roundToLong()
+        val recent = recordedFrames.takeLastWhile { it.rawFrame.timestampMs >= nowMs - windowMs }.map { it.rawFrame }
+        val check = TrackingCheck.evaluateBeforeSet(recent, liftType, thresholds)
+        // Too few frames to say yet: look again on the next one
+        val sentence = LiveNotices.startNotFound(check) ?: return null
+        startNotFoundNoticeDone = true
+        return giveNotice(
+            eventId = LiveNotices.START_NOT_FOUND_EVENT,
+            sentence = sentence,
+            spokenText = sentence,
+            nowMs = nowMs,
+            trigger = "verdict=${check.verdict}",
+            utterances = utterances
+        )
+    }
+
+    /** CUE-10: a notice is logged with the set's voice cues; in silent mode it is shown and not spoken. */
+    private fun giveNotice(
+        eventId: String,
+        sentence: String,
+        spokenText: String,
+        nowMs: Long,
+        trigger: String,
+        utterances: MutableList<LiveSpokenUtterance>
+    ): LiveNotice {
+        val speak = cueTimingMode != CueTimingMode.MODE_C
+        extraCueLogs += CueLogEntry(
+            timestampMs = nowMs,
+            faultIdOrEvent = eventId,
+            text = if (speak) spokenText else sentence,
+            triggerValues = trigger,
+            delivered = speak,
+            suppressedReason = if (speak) null else "mode_c_silent"
+        )
+        if (speak) {
+            utterances += LiveSpokenUtterance(text = spokenText, eventOrFaultId = eventId, frameTimestampMs = nowMs)
+            lastSpeechStartMs = nowMs
+        }
+        return LiveNotice(eventId = eventId, text = sentence, spokenText = if (speak) spokenText else null)
     }
 
     private fun handleNewlyCompletedRep(
@@ -631,7 +820,7 @@ class LiveCoachingSession(
             )
         }
 
-        // Hold for CUE-4 between-rep pause detection (SEG-5: bar speed < 2 cm/s for >= 0.6 s)
+        // Hold for CUE-4 between-rep pause detection (SEG-5: under pauseMaxVelocityCmPerS for pauseMinDurationSec)
         pendingRepForBetweenRepCue = rep to repEval
     }
 
@@ -639,7 +828,8 @@ class LiveCoachingSession(
         val pending = pendingRepForBetweenRepCue ?: return
         pendingRepForBetweenRepCue = null
         val (rep, repEval) = pending
-        val topFault = repEval.faults.maxByOrNull { it.severity }
+        val held = LiveCueViewHolds.heldFaultIds(liftType, activeCameraViewAngle)
+        val topFault = repEval.faults.filter { it.faultId !in held }.maxByOrNull { it.severity }
         val cueText = topFault?.let { CueLibrary.entryFor(it.faultId)?.betweenRepCue } ?: ""
         extraCueLogs += CueLogEntry(
             timestampMs = timestampMs,
@@ -796,6 +986,9 @@ class LiveCoachingSession(
     }
 
     companion object {
+        /** FRM-8: the event id of the "Ready." announcement. */
+        const val FRAMING_READY_EVENT = "FRAMING_READY"
+
         fun defaultVariant(liftType: LiftType): LiftVariant = when (liftType) {
             LiftType.DEADLIFT -> LiftVariant.CONVENTIONAL
             LiftType.BACK_SQUAT -> LiftVariant.HIGH_BAR

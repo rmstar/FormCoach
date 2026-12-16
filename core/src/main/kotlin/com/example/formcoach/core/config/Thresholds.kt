@@ -264,6 +264,20 @@ data class ReviewOverlayThresholds(
     val frmTrackingCheckMinFrames: Double = 10.0,
     /** TRK-4: after the first rep, a warning is spoken when a needed part was lost in at least this share of the rep. */
     val frmFirstRepMaxLostFraction: Double = 0.25,
+    /** TRK-7: this long after Start with no start position found, the coach says so. */
+    val frmStartNotFoundNoticeSec: Double = 6.0,
+    /** TRK-6/TRK-7: a notice waits this long after the last thing the coach said ("Recording." included). */
+    val frmNoticeGapAfterSpeechSec: Double = 1.5,
+    /** FRM-9/TRK-6: the form-cue gate is judged over this much of the setup before the first rep. */
+    val frmFormCueGateSettleSec: Double = 0.5,
+    /**
+     * FRM-9/TRK-6: once the coach has said it is counting only, form cues come back for the set when the picture
+     * has been right for this long without a break before the first rep (the lifter moved the phone, not a
+     * moment in which the lifter happened to look right).
+     */
+    val frmFormCueGateReopenSec: Double = 2.0,
+    /** TRK-6: the notice is said in its short form when the previous set got the same one within this many minutes. */
+    val frmShortNoticeWindowMin: Double = 30.0,
     /**
      * FRM-2 / TRK-2: shoulder-to-shoulder horizontal spread divided by torso length above which a camera angle
      * is clearly straight-on (front/rear or head/foot end of a bench), even when feet/ankles are staggered.
@@ -471,6 +485,12 @@ data class SegmentationRefinementThresholds(
     /** SEG-2/SEG-4: how much of the hold at the top is kept as part of such a last pull (the walk-off is not). */
     val segTrailingPullHoldSec: Double = 0.5,
     /**
+     * SEG-2/SEG-4: a pull began from a dead stop when the bar was below this speed for pauseMinDurationSec before
+     * it. Kept at the speed the SEG-5 pause had until 2026-12-15, so that raising the pause speed for cue timing
+     * did not change which trailing pull is counted.
+     */
+    val segDeadStopMaxVelocityCmPerS: Double = 2.0,
+    /**
      * POSE-13 / SEG-2 (CUE-7): maximum plausible vertical bench-press bar travel (cm). Higher median rep ROM
      * indicates straight-on/foreshortened knee-flip wrist corruption and converts the set to count-only.
      */
@@ -631,7 +651,12 @@ data class ThresholdConfig(
     val minRomFraction: Double = 0.60,
     val autoEndIdleSec: Double = 8.0,
     val hardCapSetDurationSec: Double = 600.0,
-    val pauseMaxVelocityCmPerS: Double = 2.0,
+    /**
+     * SEG-5: the bar counts as paused between reps below this speed. Owner decision 2026-12-15: 8 cm/s (was 2).
+     * The tracking's own wobble on a lifter standing still is above 2 cm/s: replayed on the owner's 53 live sets
+     * since 2026-11-28, of 173 rests of 0.6 s or more between reps the rule saw 32 at 2 cm/s and 128 at 8 cm/s.
+     */
+    val pauseMaxVelocityCmPerS: Double = 8.0,
     val pauseMinDurationSec: Double = 0.6,
 
     // Section 7.1 Deadlift (DL-1..13)
@@ -904,6 +929,11 @@ data class ThresholdConfig(
         "frmTrackingCheckMinSeenFraction" to frmTrackingCheckMinSeenFraction,
         "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
         "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
+        "frmStartNotFoundNoticeSec" to frmStartNotFoundNoticeSec,
+        "frmNoticeGapAfterSpeechSec" to frmNoticeGapAfterSpeechSec,
+        "frmFormCueGateSettleSec" to frmFormCueGateSettleSec,
+        "frmFormCueGateReopenSec" to frmFormCueGateReopenSec,
+        "frmShortNoticeWindowMin" to frmShortNoticeWindowMin,
         "frmBenchStraightOnMinShoulderTorsoRatio" to frmBenchStraightOnMinShoulderTorsoRatio,
         "frmBenchStraightOnMaxTorsoXRatio" to frmBenchStraightOnMaxTorsoXRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
@@ -968,6 +998,7 @@ data class ThresholdConfig(
         "segLockoutUprightBackAngleDeg" to segLockoutUprightBackAngleDeg,
         "segTrailingPullMaxSpeedFraction" to segTrailingPullMaxSpeedFraction,
         "segTrailingPullHoldSec" to segTrailingPullHoldSec,
+        "segDeadStopMaxVelocityCmPerS" to segDeadStopMaxVelocityCmPerS,
         "segBenchMaxPlausibleRomCm" to segBenchMaxPlausibleRomCm,
         "segGlitchMinReferenceHeightRatio" to segGlitchMinReferenceHeightRatio,
         "segBarProxyMaxWristYDiffRatio" to segBarProxyMaxWristYDiffRatio,
@@ -1025,6 +1056,11 @@ data class ThresholdConfig(
     val frmTrackingCheckMinSeenFraction: Double get() = reviewOverlay.frmTrackingCheckMinSeenFraction
     val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
     val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
+    val frmStartNotFoundNoticeSec: Double get() = reviewOverlay.frmStartNotFoundNoticeSec
+    val frmNoticeGapAfterSpeechSec: Double get() = reviewOverlay.frmNoticeGapAfterSpeechSec
+    val frmFormCueGateSettleSec: Double get() = reviewOverlay.frmFormCueGateSettleSec
+    val frmFormCueGateReopenSec: Double get() = reviewOverlay.frmFormCueGateReopenSec
+    val frmShortNoticeWindowMin: Double get() = reviewOverlay.frmShortNoticeWindowMin
     val frmBenchStraightOnMinShoulderTorsoRatio: Double get() = reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio
     val frmBenchStraightOnMaxTorsoXRatio: Double get() = reviewOverlay.frmBenchStraightOnMaxTorsoXRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
@@ -1090,6 +1126,7 @@ data class ThresholdConfig(
     val segLockoutUprightBackAngleDeg: Double get() = segRefinement.segLockoutUprightBackAngleDeg
     val segTrailingPullMaxSpeedFraction: Double get() = segRefinement.segTrailingPullMaxSpeedFraction
     val segTrailingPullHoldSec: Double get() = segRefinement.segTrailingPullHoldSec
+    val segDeadStopMaxVelocityCmPerS: Double get() = segRefinement.segDeadStopMaxVelocityCmPerS
     val segBenchMaxPlausibleRomCm: Double get() = segRefinement.segBenchMaxPlausibleRomCm
     val segGlitchMinReferenceHeightRatio: Double get() = segRefinement.segGlitchMinReferenceHeightRatio
     val segBarProxyMaxWristYDiffRatio: Double get() = segRefinement.segBarProxyMaxWristYDiffRatio
@@ -1285,6 +1322,11 @@ data class ThresholdConfig(
                     frmTrackingCheckMinSeenFraction = map["frmTrackingCheckMinSeenFraction"] ?: d.reviewOverlay.frmTrackingCheckMinSeenFraction,
                     frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
                     frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
+                    frmStartNotFoundNoticeSec = map["frmStartNotFoundNoticeSec"] ?: d.reviewOverlay.frmStartNotFoundNoticeSec,
+                    frmNoticeGapAfterSpeechSec = map["frmNoticeGapAfterSpeechSec"] ?: d.reviewOverlay.frmNoticeGapAfterSpeechSec,
+                    frmFormCueGateSettleSec = map["frmFormCueGateSettleSec"] ?: d.reviewOverlay.frmFormCueGateSettleSec,
+                    frmFormCueGateReopenSec = map["frmFormCueGateReopenSec"] ?: d.reviewOverlay.frmFormCueGateReopenSec,
+                    frmShortNoticeWindowMin = map["frmShortNoticeWindowMin"] ?: d.reviewOverlay.frmShortNoticeWindowMin,
                     frmBenchStraightOnMinShoulderTorsoRatio = map["frmBenchStraightOnMinShoulderTorsoRatio"] ?: d.reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio,
                     frmBenchStraightOnMaxTorsoXRatio = map["frmBenchStraightOnMaxTorsoXRatio"] ?: d.reviewOverlay.frmBenchStraightOnMaxTorsoXRatio,
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
@@ -1359,6 +1401,7 @@ data class ThresholdConfig(
                     segLockoutUprightBackAngleDeg = map["segLockoutUprightBackAngleDeg"] ?: d.segRefinement.segLockoutUprightBackAngleDeg,
                     segTrailingPullMaxSpeedFraction = map["segTrailingPullMaxSpeedFraction"] ?: d.segRefinement.segTrailingPullMaxSpeedFraction,
                     segTrailingPullHoldSec = map["segTrailingPullHoldSec"] ?: d.segRefinement.segTrailingPullHoldSec,
+                    segDeadStopMaxVelocityCmPerS = map["segDeadStopMaxVelocityCmPerS"] ?: d.segRefinement.segDeadStopMaxVelocityCmPerS,
                     segBenchMaxPlausibleRomCm = map["segBenchMaxPlausibleRomCm"] ?: d.segRefinement.segBenchMaxPlausibleRomCm,
                     segGlitchMinReferenceHeightRatio = map["segGlitchMinReferenceHeightRatio"] ?: d.segRefinement.segGlitchMinReferenceHeightRatio,
                     segBarProxyMaxWristYDiffRatio = map["segBarProxyMaxWristYDiffRatio"] ?: d.segRefinement.segBarProxyMaxWristYDiffRatio,
