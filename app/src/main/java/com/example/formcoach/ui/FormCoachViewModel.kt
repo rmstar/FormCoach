@@ -1531,20 +1531,15 @@ class FormCoachController(
         }
     }
 
+    /**
+     * History's Delete. REC-6 / REC-2 / GEM-8 (M_DEL1): every file stored for the set goes with it, the untrimmed
+     * recording included, so [recoverOrphanedLiveSetVideosLocked] cannot import the deleted set again and have
+     * it reviewed a second time. See [StorageRetentionManager.deleteSetWithStoredFiles].
+     */
     fun deleteSet(setId: Long) {
         landmarkFramesCache.remove(setId)
         scope.launch(Dispatchers.IO) {
-            val existing = database.dao().getSetById(setId)
-            existing?.videoUri?.let { File(it).delete() }
-            existing?.proxyVideoUri?.let { File(it).delete() }
-            existing?.landmarkFileUri?.let { File(it).delete() }
-            val latestReport = database.dao().getLatestReportForSet(setId)
-            if (latestReport != null) {
-                database.dao().getSnippetsForReport(latestReport.id).forEach { snip ->
-                    snip.fileUri?.let { File(it).delete() }
-                }
-            }
-            database.dao().deleteSetById(setId)
+            StorageRetentionManager(context, database, clock).deleteSetWithStoredFiles(setId)
             if (_reviewDetailState.value.setEntity?.id == setId) {
                 _reviewDetailState.value = SetReviewDetailState()
             }

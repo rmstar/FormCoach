@@ -8,6 +8,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.SystemClock
 import com.example.formcoach.data.db.FormCoachDatabase
+import com.example.formcoach.data.db.SetEntity
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,6 +20,8 @@ import kotlinx.coroutines.withContext
  * - Snippets, per-rep kinematic metrics, faults, and CoachReports are ALWAYS retained.
  * - REC-6: deletes the untrimmed recording kept beside a stored clip once it is older than
  *   `retainUntrimmedRecordingHours` (default 24 h).
+ * - REC-6 (M_DEL1): deleting a set deletes every file stored for it, the untrimmed recording included,
+ *   so the import of unsaved recordings cannot bring a deleted set back.
  * - Evaluates available storage against `nfr5MinFreeStorageGb` (default 2.0 GB) to surface a
  *   low-storage warning banner before recording.
  */
@@ -48,7 +51,54 @@ class StorageRetentionManager(
             val rawName = stored.nameWithoutExtension.removeSuffix(TRIMMED_SUFFIX) + "." + stored.extension
             return File(stored.parentFile, rawName)
         }
+
+        /**
+         * REC-6 (M_DEL1): the files stored for one set besides its snippet clips: the stored clip, its upload
+         * proxy, the tracking file, and the untrimmed recording kept beside the clip.
+         */
+        fun storedFilesOf(set: SetEntity): List<File> = listOfNotNull(
+            set.videoUri?.takeIf { it.isNotBlank() }?.let(::File),
+            set.proxyVideoUri?.takeIf { it.isNotBlank() }?.let(::File),
+            set.landmarkFileUri?.takeIf { it.isNotBlank() }?.let(::File),
+            untrimmedRecordingFor(set.videoUri)
+        )
+
+        private fun pathKey(file: File): String = file.absoluteFile.normalize().path
         private const val BYTES_PER_GB = 1024.0 * 1024.0 * 1024.0
+    }
+
+    /**
+     * REC-6 / REC-2 / GEM-8 (M_DEL1): deletes one set, its files first and its rows last.
+     *
+     * The untrimmed recording kept beside the clip goes with the set. Left on disk it is a recording with no set,
+     * which the import of unsaved recordings (REC-2) takes for a set that was never saved: it brings the deleted
+     * set back and has it reviewed, and paid for, again (owner report 2026-12-14). The files go before the row
+     * because that import reads the sets first and the folder second: while the row exists the recording still
+     * belongs to it, and by the time the row is gone the recording is gone too.
+     *
+     * The snippet clips of every review of the set are deleted, not only those of the latest review. A file that
+     * another set also points at (two sets saved from one recording) is kept, so deleting one of them does not
+     * take the other's video.
+     *
+     * [deleteFile] is how a file is removed; tests replace it to see what is deleted and when.
+     */
+    suspend fun deleteSetWithStoredFiles(
+        setId: Long,
+        deleteFile: (File) -> Boolean = { it.delete() }
+    ) = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val set = dao.getSetById(setId)
+        if (set != null) {
+            val usedByOtherSets = buildSet {
+                dao.getAllSets().filter { it.id != setId }.forEach { other -> storedFilesOf(other).forEach { add(pathKey(it)) } }
+                dao.getSnippetFileUrisOfOtherSets(setId).forEach { add(pathKey(File(it))) }
+            }
+            val ownFiles = storedFilesOf(set) + dao.getSnippetFileUrisForSet(setId).map(::File)
+            for (file in ownFiles.distinctBy(::pathKey)) {
+                if (pathKey(file) !in usedByOtherSets) runCatching { deleteFile(file) }
+            }
+        }
+        dao.deleteSetById(setId)
     }
 
     suspend fun enforceRetentionAndEvaluateStorage(

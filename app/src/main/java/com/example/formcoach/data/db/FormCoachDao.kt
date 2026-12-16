@@ -221,6 +221,26 @@ interface FormCoachDao {
     @Query("SELECT * FROM snippets WHERE report_issue_id = :reportId ORDER BY start_ts ASC")
     fun observeSnippetsForReport(reportId: Long): Flow<List<SnippetEntity>>
 
+    /** REC-6 (M_DEL1): the snippet clips cut for every review of this set, not only for the latest one. */
+    @Query(
+        """
+        SELECT s.file_uri FROM snippets s
+        JOIN coach_reports r ON s.report_issue_id = r.id
+        WHERE r.set_id = :setId AND s.file_uri IS NOT NULL AND s.file_uri != ''
+        """
+    )
+    suspend fun getSnippetFileUrisForSet(setId: Long): List<String>
+
+    /** REC-6 (M_DEL1): the snippet clips of every other set, so a clip two sets share is kept when one set is deleted. */
+    @Query(
+        """
+        SELECT s.file_uri FROM snippets s
+        JOIN coach_reports r ON s.report_issue_id = r.id
+        WHERE r.set_id != :setId AND s.file_uri IS NOT NULL AND s.file_uri != ''
+        """
+    )
+    suspend fun getSnippetFileUrisOfOtherSets(setId: Long): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFeedback(feedback: FeedbackEntity): Long
 
