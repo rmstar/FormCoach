@@ -14,9 +14,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.formcoach.audio.FakeCueAudioPlayer
 import com.example.formcoach.audio.FakeVoiceCommandSource
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.live.LiveCoachingSession
 import com.example.formcoach.core.live.LiveNotices
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.FramingEvaluator
@@ -300,6 +302,55 @@ class LiveStartAndNoticesRobolectricTest {
         // A set that is not told anything clears it
         controller.rememberCountingOnlyNotice(null)
         assertNull(controller.countingOnlyNoticeOfPreviousSet())
+    }
+
+    @Test
+    fun `SEG-8 an RDL is counted from the top on screen and aloud, and nothing else is said or shown`() {
+        // With this limit at zero the first-rep check (TRK-4) speaks on every set (the test below)
+        setThreshold("frmFirstRepMaxLostFraction", 0.0)
+        openHome()
+        composeRule.onNodeWithTag("btn_start_deadlift").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+        // With no live camera the screen plays a made-up set; for a Straight-Leg / RDL it is one done from the top
+        composeRule.onNodeWithTag("btn_camera_quick_options").performClick()
+        composeRule.onNodeWithTag("chip_setup_variant_straight_leg").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_close_set_options").performClick()
+        composeRule.waitForIdle()
+        assertEquals(LiftVariant.STRAIGHT_LEG, controller.setupState.value.liftVariant)
+        fakeCuePlayer.playedCues.clear()
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        waitForRepsOnScreen(3)
+
+        assertEquals("SEG-6: every rep is counted aloud", listOf("1", "2", "3"), countsSaid())
+        // The made-up set's standing lifter passes the camera checklist, and this screen without a camera plays
+        // its "Ready." (FRM-8); with the live camera that is dropped once recording has begun.
+        assertEquals(
+            "owner's choice C: nothing is said during the set but the count",
+            listOf("1", "2", "3"),
+            saidDuringSet().filter { it != CueLibrary.FRAMING_READY_CUE }
+        )
+        assertTrue(
+            "TRK-4: the first-rep check stays silent",
+            fakeCuePlayer.playedCues.none { it.text.contains("lost sight") }
+        )
+        assertTrue(
+            "nothing is shown where the notices are shown",
+            composeRule.onAllNodesWithTag("tracking_check_result").fetchSemanticsNodes().isEmpty()
+        )
+
+        val setId = endSetAndWaitForReview()
+        val record = runBlocking { database.dao().getCueLogsForSet(setId) }
+        assertEquals(
+            "the set's cue record says, once and silently, that it was counted from the top",
+            listOf(LiveCoachingSession.COUNTED_FROM_TOP_REASON),
+            record.filter { it.faultIdOrEvent == LiveCoachingSession.COUNTED_FROM_TOP_EVENT }.map { it.suppressedReason }
+        )
+        assertTrue(
+            "no cue in the record was spoken or shown",
+            record.filter { it.faultIdOrEvent != LiveCoachingSession.FRAMING_READY_EVENT }.none { it.delivered || it.spoken }
+        )
+        assertTrue(record.none { it.faultIdOrEvent.startsWith("TRK-") })
+        assertNull("no notice to shorten on the next set", controller.countingOnlyNoticeOfPreviousSet())
     }
 
     @Test

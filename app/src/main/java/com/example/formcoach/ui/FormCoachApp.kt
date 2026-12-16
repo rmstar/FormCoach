@@ -1666,16 +1666,21 @@ fun FramingAndActiveSetScreen(
     }
 
     val previewFrames = remember(previewSpec) {
-        val uprightLead = SyntheticLiftGenerator.generateRawFrames(
-            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 1, setupHoldSec = 1.4)
-        ).take(40)
-        val setFrames = SyntheticLiftGenerator.generateRawFrames(previewSpec).mapIndexed { idx, f ->
-            f.copy(
-                frameIndex = uprightLead.size + idx,
-                timestampMs = 1366L + f.timestampMs
-            )
+        if (previewSpec.liftType == LiftType.DEADLIFT && previewSpec.variant == LiftVariant.STRAIGHT_LEG) {
+            // SEG-8: a Straight-Leg / RDL is done from the top: standing with the bar, down to the knees and back
+            SyntheticLiftGenerator.generateRdlFromTop(previewSpec)
+        } else {
+            val uprightLead = SyntheticLiftGenerator.generateRawFrames(
+                SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 1, setupHoldSec = 1.4)
+            ).take(40)
+            val setFrames = SyntheticLiftGenerator.generateRawFrames(previewSpec).mapIndexed { idx, f ->
+                f.copy(
+                    frameIndex = uprightLead.size + idx,
+                    timestampMs = 1366L + f.timestampMs
+                )
+            }
+            uprightLead + setFrames
         }
-        uprightLead + setFrames
     }
 
     val liveSession = remember(
@@ -1759,8 +1764,9 @@ fun FramingAndActiveSetScreen(
         if (firstRepTrackingChecked || !latestAppSettings.firstRepTrackingCheckEnabled) return
         val firstRep = out.stateSnapshot.completedReps.firstOrNull() ?: return
         firstRepTrackingChecked = true
-        // TRK-6: a set that is told it is counting only is told once; two notices are never spoken over each other
-        if (liveSession.countingOnlyNoticeGivenOrDue) return
+        // TRK-6: a set that is told it is counting only is told once; two notices are never spoken over each other.
+        // SEG-8: on a set counted from the top (an RDL) nothing is said but the count.
+        if (liveSession.firstRepCheckSilent) return
         val ts = firstRep.phaseTimestamps
         val repFrames = liveCollectedFrames.filter { it.timestampMs in ts.repStartMs..ts.repEndMs }
         val result = TrackingCheck.evaluateFirstRep(repFrames, latestSetupState.liftType, latestThresholds) ?: return

@@ -136,7 +136,13 @@ class LiveCoachingSession(
      * TRK-6: the counting-only notice of the lifter's previous set, when that set was a short while ago (the app
      * decides, frmShortNoticeWindowMin). The same notice on this set is said in its short form.
      */
-    val previousCountingOnlyNotice: String? = null
+    val previousCountingOnlyNotice: String? = null,
+    /**
+     * SEG-8: under Deadlift, standing with the bar is a start position too, and a set done from there (an RDL) is
+     * counted when the lifter is back at the top. Such a set is counted only: no form cue, and nothing is said
+     * about it (owner decisions 2026-12-14 and 2026-12-15).
+     */
+    countDeadliftFromTop: Boolean = true
 ) {
     private val smoother = PoseFrameSmoother(thresholds)
     private val cueArbiter = CueArbiter(
@@ -156,7 +162,8 @@ class LiveCoachingSession(
         profileHeightCm = profileHeightCm,
         calibratedRomCm = baseline?.romCm,
         thresholds = thresholds,
-        requireGreenFramingToArm = requireGreenFramingForAutoArm
+        requireGreenFramingToArm = requireGreenFramingForAutoArm,
+        deadliftFromTopEnabled = countDeadliftFromTop
     )
 
     private val recordedFrames = mutableListOf<RecordedLandmarkFrame>()
@@ -189,6 +196,32 @@ class LiveCoachingSession(
 
     /** True once the coach has found the start position (or the first rep) at least once. */
     private var setEverStarted: Boolean = false
+
+    // SEG-8: the set is being counted from the top (an RDL)
+    private var wasCountingFromTop: Boolean = false
+    private var countedFromTopLogged: Boolean = false
+
+    /**
+     * SEG-8 / FRM-9: during a descent from the top, what the form-cue gate makes of the pictures of the first
+     * frmFormCueGateSettleSec after the lifter reached the bar and held still there. Used if the bar turns out to
+     * rest on the floor: the picture is then judged as it would have been had the lifter been found at the bar.
+     */
+    private val gateSeenAtTheBar = ArrayDeque<FormCueGateResult>()
+
+    /**
+     * TRK-4: true when the first-rep check stays silent on this set: the set has been, or is about to be, told it
+     * is counting only (TRK-6), or it is counted from the top (SEG-8), where nothing is said but the count.
+     */
+    val firstRepCheckSilent: Boolean
+        get() = countingOnlyNoticeGivenOrDue || stateMachine.countsFromTop
+
+    /** SEG-8: true while the set is being counted from the top (an RDL): counting only, no form cues. */
+    val countingFromTop: Boolean
+        get() = stateMachine.countsFromTop
+
+    /** SEG-8: true while the lifter stands at the top of a deadlift with no rep under way. */
+    val atDeadliftTop: Boolean
+        get() = stateMachine.isAtDeadliftTop
 
     // TRK-6 / TRK-7: the spoken notices
     private var firstFrameMs: Long? = null
@@ -622,8 +655,47 @@ class LiveCoachingSession(
      * - From the first rep on it stays as it is ("when the set starts anyway").
      */
     private fun updateFormCueGate(prevState: SetState, state: SetState, frame: PoseFrame, framing: FramingStatus) {
+        // SEG-8: a set counted from the top (an RDL) is counted only. The deadlift's form checks were written for a
+        // pull from the floor, and the owner chose that nothing is said about it: no cue, no notice, no review note.
+        if (stateMachine.countsFromTop) {
+            wasCountingFromTop = true
+            setEverStarted = true
+            formCueGateDecided = true
+            formCueGateFrozen = true
+            pictureRightSinceMs = null
+            applyFormCueGate(FormCueGateResult(cuesOn = false, viewAngle = framing.viewAngle, debriefNote = null))
+            // Should this descent end with the bar resting on the floor: what the gate makes of the lifter at the bar
+            val atTheBarSinceMs = stateMachine.deadliftFloorSetupSinceMs
+            val settleMs = (thresholds.frmFormCueGateSettleSec * 1000.0).roundToLong()
+            if (atTheBarSinceMs == null) {
+                gateSeenAtTheBar.clear()
+            } else if (frame.timestampMs - atTheBarSinceMs <= settleMs) {
+                gateSeenAtTheBar.addLast(FormCueGate.evaluate(frame, framing, liftType, nearSide, thresholds))
+            }
+            return
+        }
+        // The bar came to rest on the floor: a deadlift from the floor from here on, with its form checks. The
+        // picture is judged as it was when the lifter reached the bar (FRM-9: the first moments of the setup), not
+        // as it is now, seconds into the setup, with the lifter bent over the bar and the plates in front of the feet.
+        val handedToTheFloor = wasCountingFromTop
+        wasCountingFromTop = false
+        val seenAtTheBar = gateSeenAtTheBar.toList()
+        gateSeenAtTheBar.clear()
+        if (handedToTheFloor && (state == SetState.PAUSE || state == SetState.REP)) {
+            // With reps already counted the gate stays as it is decided here (from the first rep on it does not move)
+            applyFormCueGate(
+                if (seenAtTheBar.isNotEmpty()) {
+                    FormCueGate.combine(seenAtTheBar)
+                } else {
+                    FormCueGate.evaluate(frame, framing, liftType, nearSide, thresholds)
+                }
+            )
+            return
+        }
         val wasBeforeSet = prevState == SetState.IDLE || prevState == SetState.FRAMING || prevState == SetState.ARMED
-        val setBegins = wasBeforeSet && (state == SetState.SETUP || state == SetState.REP)
+        // With no rep counted yet the lifter is setting up at the bar: the setup begins here, as from before the set
+        val setupAfterTheTop = handedToTheFloor && state == SetState.SETUP
+        val setBegins = (wasBeforeSet && (state == SetState.SETUP || state == SetState.REP)) || setupAfterTheTop
         if (setBegins) {
             setEverStarted = true
             formCueGateDecided = false
@@ -631,6 +703,10 @@ class LiveCoachingSession(
             pictureRightSinceMs = null
             setupGateWindow.clear()
             setupEnteredMs = frame.timestampMs
+        }
+        if (setupAfterTheTop && seenAtTheBar.isNotEmpty()) {
+            applyFormCueGate(FormCueGate.combine(seenAtTheBar))
+            formCueGateDecided = true
         }
         if (!setEverStarted || formCueGateFrozen) return
         val settleMs = (thresholds.frmFormCueGateSettleSec * 1000.0).roundToLong()
@@ -694,8 +770,9 @@ class LiveCoachingSession(
             else -> false
         }
         if (!lifterIsStill || !noticeGapPassed(nowMs)) return null
-        countingOnlyNoticeDone = true
+        // Nothing to say for this reason (a set counted from the top, SEG-8): not said, and looked at again later
         val sentence = LiveNotices.countingOnly(liftType, gate) ?: return null
+        countingOnlyNoticeDone = true
         countingOnlyNoticeGiven = sentence
         val spoken = if (sentence == previousCountingOnlyNotice) LiveNotices.COUNTING_ONLY_SHORT else sentence
         return giveNotice(
@@ -715,7 +792,8 @@ class LiveCoachingSession(
      */
     private fun startNotFoundNoticeIfDue(nowMs: Long, utterances: MutableList<LiveSpokenUtterance>): LiveNotice? {
         val startedAtMs = firstFrameMs ?: return null
-        if (startNotFoundNoticeDone || setEverStarted) return null
+        // SEG-8: a lifter the coach has seen standing at the top of a deadlift has been found
+        if (startNotFoundNoticeDone || setEverStarted || stateMachine.deadliftTopSeen) return null
         val delayMs = (thresholds.frmStartNotFoundNoticeSec * 1000.0).roundToLong()
         if (nowMs - startedAtMs < delayMs || !noticeGapPassed(nowMs)) return null
         val windowMs = (thresholds.frmTrackingCheckWindowSec * 1000.0).roundToLong()
@@ -818,6 +896,23 @@ class LiveCoachingSession(
                 eventOrFaultId = "REP_COUNT",
                 frameTimestampMs = rep.phaseTimestamps.repEndMs
             )
+        }
+
+        if (rep.startedFromTop) {
+            // SEG-8: counted only. No form cue and no praise: the rep was not checked. One silent entry in the set's
+            // cue record says so, for whoever reads the record.
+            if (!countedFromTopLogged) {
+                countedFromTopLogged = true
+                extraCueLogs += CueLogEntry(
+                    timestampMs = rep.phaseTimestamps.repEndMs,
+                    faultIdOrEvent = COUNTED_FROM_TOP_EVENT,
+                    text = "",
+                    triggerValues = "rep=${rep.repNumber}",
+                    delivered = false,
+                    suppressedReason = COUNTED_FROM_TOP_REASON
+                )
+            }
+            return
         }
 
         // Hold for CUE-4 between-rep pause detection (SEG-5: under pauseMaxVelocityCmPerS for pauseMinDurationSec)
@@ -988,6 +1083,10 @@ class LiveCoachingSession(
     companion object {
         /** FRM-8: the event id of the "Ready." announcement. */
         const val FRAMING_READY_EVENT = "FRAMING_READY"
+
+        /** SEG-8: the silent entry in a set's cue record that says the set was counted from the top. */
+        const val COUNTED_FROM_TOP_EVENT = "SEG-8"
+        const val COUNTED_FROM_TOP_REASON = "counted_from_top_no_form_checks"
 
         fun defaultVariant(liftType: LiftType): LiftVariant = when (liftType) {
             LiftType.DEADLIFT -> LiftVariant.CONVENTIONAL

@@ -490,6 +490,40 @@ data class SegmentationRefinementThresholds(
      * did not change which trailing pull is counted.
      */
     val segDeadStopMaxVelocityCmPerS: Double = 2.0,
+    /** SEG-8: the start at the top of a deadlift (an RDL): the trunk is at least this upright (degrees from horizontal).
+     * Lower than the lockout's limit, so that a lifter leaning over a bar in the rack is found too. */
+    val segTopStartMinBackAngleDeg: Double = 55.0,
+    /** SEG-8: at the top start the hips and knees are at least this open, where they can be measured. */
+    val segTopStartMinJointAngleDeg: Double = 120.0,
+    /** SEG-8: back at the top, where a rep from the top is counted, the hips and knees are at least this open, where
+     * they can be measured (the trunk must be as upright as segLockoutUprightBackAngleDeg). */
+    val segTopLockoutMinJointAngleDeg: Double = 136.0,
+    /** SEG-8: at the top the hands hang at hip height: at most this far below the hip joint. */
+    val segTopHandBelowHipMaxCm: Double = 25.0,
+    /** SEG-8: at the top the hands hang at hip height: at most this far above the hip joint. */
+    val segTopHandAboveHipMaxCm: Double = 14.0,
+    /** SEG-8: the lifter is at the top after this many pictures in a row in the top posture. */
+    val segTopStartFrames: Double = 3.0,
+    /** SEG-8: a descent from the top has begun when the hands are this much further under the hip joint than they hung
+     * at the top. Against the hip, so that a lifter who walks back from the rack with the bar has not begun one. */
+    val segTopDepartDropCm: Double = 9.0,
+    /** SEG-8: how the hands hung at the top is taken from the last this-many seconds there. */
+    val segTopDepartWindowSec: Double = 1.5,
+    /** SEG-8: a descent from the top smaller than this is a dip, not a rep. */
+    val segTopMinDescentCm: Double = 25.0,
+    /** SEG-8: down from the top and back in less than this is a jump of the body tracking, not a rep. The quickest of
+     * the owner's 66 saved reps from the top took 1.4 s. */
+    val segTopMinRepSec: Double = 0.6,
+    /** SEG-8: the hands are near the bottom of a descent while within this of its lowest point. Of 4, 6, 8 and 10 cm,
+     * 8 cm leaves the widest gap between the owner's RDL turns and his rests on the floor (segTopFloorRestSec). */
+    val segTopNearBottomBandCm: Double = 8.0,
+    /** SEG-8: this long near the bottom is the bar resting: in the floor start position, a deadlift from the floor; above
+     * the floor on the first descent of a set, the bar being taken from a rack. Not a turn at the bottom of a rep. On the
+     * owner's saved sets the longest turn of an RDL took 1.3 s (66 reps, the first rep of a set the longest) and the
+     * shortest rest on the floor before a pull 1.87 s (93 rests). */
+    val segTopFloorRestSec: Double = 1.7,
+    /** SEG-8: a descent this much deeper than the set's reps from the top is the bar being put down, not a rep. */
+    val segTopPutDownDeeperCm: Double = 12.0,
     /**
      * POSE-13 / SEG-2 (CUE-7): maximum plausible vertical bench-press bar travel (cm). Higher median rep ROM
      * indicates straight-on/foreshortened knee-flip wrist corruption and converts the set to count-only.
@@ -999,6 +1033,19 @@ data class ThresholdConfig(
         "segTrailingPullMaxSpeedFraction" to segTrailingPullMaxSpeedFraction,
         "segTrailingPullHoldSec" to segTrailingPullHoldSec,
         "segDeadStopMaxVelocityCmPerS" to segDeadStopMaxVelocityCmPerS,
+        "segTopStartMinBackAngleDeg" to segTopStartMinBackAngleDeg,
+        "segTopStartMinJointAngleDeg" to segTopStartMinJointAngleDeg,
+        "segTopLockoutMinJointAngleDeg" to segTopLockoutMinJointAngleDeg,
+        "segTopHandBelowHipMaxCm" to segTopHandBelowHipMaxCm,
+        "segTopHandAboveHipMaxCm" to segTopHandAboveHipMaxCm,
+        "segTopStartFrames" to segTopStartFrames,
+        "segTopDepartDropCm" to segTopDepartDropCm,
+        "segTopDepartWindowSec" to segTopDepartWindowSec,
+        "segTopMinDescentCm" to segTopMinDescentCm,
+        "segTopMinRepSec" to segTopMinRepSec,
+        "segTopNearBottomBandCm" to segTopNearBottomBandCm,
+        "segTopFloorRestSec" to segTopFloorRestSec,
+        "segTopPutDownDeeperCm" to segTopPutDownDeeperCm,
         "segBenchMaxPlausibleRomCm" to segBenchMaxPlausibleRomCm,
         "segGlitchMinReferenceHeightRatio" to segGlitchMinReferenceHeightRatio,
         "segBarProxyMaxWristYDiffRatio" to segBarProxyMaxWristYDiffRatio,
@@ -1127,6 +1174,19 @@ data class ThresholdConfig(
     val segTrailingPullMaxSpeedFraction: Double get() = segRefinement.segTrailingPullMaxSpeedFraction
     val segTrailingPullHoldSec: Double get() = segRefinement.segTrailingPullHoldSec
     val segDeadStopMaxVelocityCmPerS: Double get() = segRefinement.segDeadStopMaxVelocityCmPerS
+    val segTopStartMinBackAngleDeg: Double get() = segRefinement.segTopStartMinBackAngleDeg
+    val segTopStartMinJointAngleDeg: Double get() = segRefinement.segTopStartMinJointAngleDeg
+    val segTopLockoutMinJointAngleDeg: Double get() = segRefinement.segTopLockoutMinJointAngleDeg
+    val segTopHandBelowHipMaxCm: Double get() = segRefinement.segTopHandBelowHipMaxCm
+    val segTopHandAboveHipMaxCm: Double get() = segRefinement.segTopHandAboveHipMaxCm
+    val segTopStartFrames: Double get() = segRefinement.segTopStartFrames
+    val segTopDepartDropCm: Double get() = segRefinement.segTopDepartDropCm
+    val segTopDepartWindowSec: Double get() = segRefinement.segTopDepartWindowSec
+    val segTopMinDescentCm: Double get() = segRefinement.segTopMinDescentCm
+    val segTopMinRepSec: Double get() = segRefinement.segTopMinRepSec
+    val segTopNearBottomBandCm: Double get() = segRefinement.segTopNearBottomBandCm
+    val segTopFloorRestSec: Double get() = segRefinement.segTopFloorRestSec
+    val segTopPutDownDeeperCm: Double get() = segRefinement.segTopPutDownDeeperCm
     val segBenchMaxPlausibleRomCm: Double get() = segRefinement.segBenchMaxPlausibleRomCm
     val segGlitchMinReferenceHeightRatio: Double get() = segRefinement.segGlitchMinReferenceHeightRatio
     val segBarProxyMaxWristYDiffRatio: Double get() = segRefinement.segBarProxyMaxWristYDiffRatio
@@ -1402,6 +1462,19 @@ data class ThresholdConfig(
                     segTrailingPullMaxSpeedFraction = map["segTrailingPullMaxSpeedFraction"] ?: d.segRefinement.segTrailingPullMaxSpeedFraction,
                     segTrailingPullHoldSec = map["segTrailingPullHoldSec"] ?: d.segRefinement.segTrailingPullHoldSec,
                     segDeadStopMaxVelocityCmPerS = map["segDeadStopMaxVelocityCmPerS"] ?: d.segRefinement.segDeadStopMaxVelocityCmPerS,
+                    segTopStartMinBackAngleDeg = map["segTopStartMinBackAngleDeg"] ?: d.segRefinement.segTopStartMinBackAngleDeg,
+                    segTopStartMinJointAngleDeg = map["segTopStartMinJointAngleDeg"] ?: d.segRefinement.segTopStartMinJointAngleDeg,
+                    segTopLockoutMinJointAngleDeg = map["segTopLockoutMinJointAngleDeg"] ?: d.segRefinement.segTopLockoutMinJointAngleDeg,
+                    segTopHandBelowHipMaxCm = map["segTopHandBelowHipMaxCm"] ?: d.segRefinement.segTopHandBelowHipMaxCm,
+                    segTopHandAboveHipMaxCm = map["segTopHandAboveHipMaxCm"] ?: d.segRefinement.segTopHandAboveHipMaxCm,
+                    segTopStartFrames = map["segTopStartFrames"] ?: d.segRefinement.segTopStartFrames,
+                    segTopDepartDropCm = map["segTopDepartDropCm"] ?: d.segRefinement.segTopDepartDropCm,
+                    segTopDepartWindowSec = map["segTopDepartWindowSec"] ?: d.segRefinement.segTopDepartWindowSec,
+                    segTopMinDescentCm = map["segTopMinDescentCm"] ?: d.segRefinement.segTopMinDescentCm,
+                    segTopMinRepSec = map["segTopMinRepSec"] ?: d.segRefinement.segTopMinRepSec,
+                    segTopNearBottomBandCm = map["segTopNearBottomBandCm"] ?: d.segRefinement.segTopNearBottomBandCm,
+                    segTopFloorRestSec = map["segTopFloorRestSec"] ?: d.segRefinement.segTopFloorRestSec,
+                    segTopPutDownDeeperCm = map["segTopPutDownDeeperCm"] ?: d.segRefinement.segTopPutDownDeeperCm,
                     segBenchMaxPlausibleRomCm = map["segBenchMaxPlausibleRomCm"] ?: d.segRefinement.segBenchMaxPlausibleRomCm,
                     segGlitchMinReferenceHeightRatio = map["segGlitchMinReferenceHeightRatio"] ?: d.segRefinement.segGlitchMinReferenceHeightRatio,
                     segBarProxyMaxWristYDiffRatio = map["segBarProxyMaxWristYDiffRatio"] ?: d.segRefinement.segBarProxyMaxWristYDiffRatio,

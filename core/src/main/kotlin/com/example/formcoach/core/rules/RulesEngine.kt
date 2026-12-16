@@ -75,6 +75,10 @@ object RulesEngine {
 
     val VISUAL_ONLY_FAULT_IDS: Set<String> = setOf("DL-12", "SQ-8", "SQ-9", "SQ-11", "SQ-12", "BP-8", "BP-9", "OP-8")
 
+    /** SEG-8: what a rep counted from the top (an RDL) carries in place of the deadlift's form checks. */
+    const val COUNTED_FROM_TOP_NOT_EVALUATED_ID = "DL"
+    const val COUNTED_FROM_TOP_REASON = "counted_from_top"
+
     fun evaluateSetupWindow(
         setupFrames: List<PoseFrame>,
         liftType: LiftType,
@@ -116,6 +120,18 @@ object RulesEngine {
                 isFailedRep = rep.isFailedRep,
                 faults = emptyList(),
                 notEvaluated = emptyList()
+            )
+        }
+
+        if (rep.startedFromTop) {
+            // SEG-8 (CUE-7): a rep counted from the top (an RDL) is counted only. The deadlift's checks were written
+            // for a pull from the floor; run on a rep that starts and ends at the top they would flag nonsense.
+            return RepRuleEvaluation(
+                repNumber = rep.repNumber,
+                counted = rep.counted,
+                isFailedRep = rep.isFailedRep,
+                faults = emptyList(),
+                notEvaluated = listOf(NotEvaluatedReason(COUNTED_FROM_TOP_NOT_EVALUATED_ID, COUNTED_FROM_TOP_REASON))
             )
         }
 
@@ -218,7 +234,8 @@ object RulesEngine {
             )
         }
         val setFaults = mutableListOf<DetectedFault>()
-        if (countedReps.size >= 2) {
+        // SEG-8: a set counted from the top is counted only; the slowdown note belongs to the form checks
+        if (countedReps.size >= 2 && countedReps.none { it.startedFromTop }) {
             val firstVel = countedReps.first().meanConcentricVelocityMpS
             val lastVel = countedReps.last().meanConcentricVelocityMpS
             if (firstVel > 0.05) {

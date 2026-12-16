@@ -87,7 +87,13 @@ data class SegmentedRep(
     val peakConcentricVelocityMpS: Double,
     val meanConcentricVelocityMpS: Double,
     val frames: List<PoseFrame>,
-    val setupFrames: List<PoseFrame>
+    val setupFrames: List<PoseFrame>,
+    /**
+     * SEG-8: a deadlift rep counted from the top (an RDL): down from standing and back up, counted when the lifter
+     * stands again. Its phases run the other way round from a pull off the floor: the lowering comes first, and
+     * the rep starts and ends at the top. The deadlift's form checks are not run on it.
+     */
+    val startedFromTop: Boolean = false
 )
 
 @Serializable
@@ -114,7 +120,12 @@ class LiftStateMachine(
     val profileHeightCm: Double = 175.0,
     private val calibratedRomCm: Double? = null,
     val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
-    val requireGreenFramingToArm: Boolean = false
+    val requireGreenFramingToArm: Boolean = false,
+    /**
+     * SEG-8: a deadlift may also start at the top, standing with the bar (an RDL), and is then counted when the
+     * lifter is back at the top. Only the live coach turns this on; the pass after the set segments as before.
+     */
+    val deadliftFromTopEnabled: Boolean = false
 ) {
     var nearSide: BodySide = nearSide
         private set
@@ -207,6 +218,75 @@ class LiftStateMachine(
     private var trackedAgainSinceMs: Long = Long.MIN_VALUE / 2
     private var consecutiveWalkAwayFrames: Int = 0
 
+    // ---- SEG-8: the deadlift from the top (an RDL) ----
+
+    /** A descent from the top that is under way. It becomes a rep when the lifter is back at the top. */
+    private class DeadliftTopCycle(val startMs: Long, val departBarCm: Double, val stateBefore: SetState) {
+        /**
+         * (time, height of the hands in cm) of every picture of the descent. The height is the median of the last
+         * five pictures, so that one stray picture cannot set the lowest point.
+         */
+        val samples = ArrayList<Pair<Long, Double>>()
+        val lastFive = ArrayDeque<Double>()
+
+        /** For each sample: whether the lifter was in the floor start position. */
+        val inFloorPosture = ArrayList<Boolean>()
+        var minBarCm = Double.POSITIVE_INFINITY
+        var minBarMs = 0L
+        var nearBottomSec = 0.0
+
+        /** Since when the lifter has been in the floor start position without leaving it (the start rule's candidate). */
+        var floorStillSinceMs: Long? = null
+    }
+
+    private var dlTopCycle: DeadliftTopCycle? = null
+    private var dlTopRunFrames: Int = 0
+
+    /**
+     * One picture of the lifter at the top: where the hands were, and how far under the hip joint. In pixels,
+     * because the scale still moves before the set.
+     */
+    private class TopSample(val ms: Long, val barPx: Double, val handsBelowHipPx: Double)
+
+    /** The pictures of the last segTopDepartWindowSec at the top. */
+    private val dlTopRecent = ArrayDeque<TopSample>()
+
+    /** The bar came to rest on the floor: the set is a deadlift from the floor, and the top is not looked for again. */
+    private var dlTopOff: Boolean = false
+
+    /** A descent from the top has ended, one way or another: the next one is not the first of the set. */
+    private var dlTopDescentEnded: Boolean = false
+
+    /** Reps were counted at the top, and then the bar came to rest on the floor. */
+    private var dlRestedOnFloorAfterRepsFromTop: Boolean = false
+
+    /** SEG-8: the lifter is standing at the top with no rep under way; a descent from here can be a rep. */
+    var isAtDeadliftTop: Boolean = false
+        private set
+
+    /** SEG-8: the lifter has been found at the top at least once since the set was opened. */
+    var deadliftTopSeen: Boolean = false
+        private set
+
+    /**
+     * SEG-8: during the last descent from the top, the moment the deadlift's own start rule (SEG-1: the floor start
+     * position, held still) would have entered the setup, had the coach not been following a descent; null when it
+     * would not have. Should the bar turn out to rest on the floor, the picture is judged for the form checks from
+     * this moment (FRM-9), so that a lifter seen standing first is judged like one found at the bar.
+     */
+    var deadliftFloorSetupSinceMs: Long? = null
+        private set
+
+    /**
+     * SEG-8: the set is being counted from the top: a descent from the top is under way, or a rep has been counted
+     * at the top, and the bar has not come to rest on the floor since.
+     */
+    val countsFromTop: Boolean
+        get() = deadliftTopActive() && (dlTopCycle != null || completedReps.any { it.counted && it.startedFromTop })
+
+    private fun deadliftTopActive(): Boolean =
+        deadliftFromTopEnabled && liftType == LiftType.DEADLIFT && !dlTopOff
+
     /**
      * True when the rep in progress began after a dead stop at the bottom, false for touch-and-go. A dead stop is
      * the bar held below segDeadStopMaxVelocityCmPerS for pauseMinDurationSec. It is not the SEG-5 pause, whose
@@ -237,6 +317,20 @@ class LiftStateMachine(
     fun finalizeAtStreamEnd() {
         // The recording can end on frames with no pose (the lifter walked out of the picture): there is then no
         // rep in progress to close, but the reps already recorded still get their end-of-set checks below.
+        // SEG-8: a descent from the top that is still under way when the set ends is not a rep
+        dlTopCycle?.let { cycle ->
+            dlTopCycle = null
+            currentRepFrames.clear()
+            currentState = cycle.stateBefore
+        }
+        // SEG-8: on a set that was counted at the top until the bar was put down on the floor, standing up from that
+        // rest is not a pull. A rep still open when the set ends that began from a dead stop is not counted (the
+        // rule the trailing pull already follows when the lifter walks away).
+        if (dlRestedOnFloorAfterRepsFromTop && currentState == SetState.REP && currentRepBeganAfterPause) {
+            currentRepFrames.clear()
+            currentState = SetState.PAUSE
+            currentSubPhase = RepPhase.SETUP
+        }
         val endFrame = prevFrame ?: currentRepFrames.lastOrNull()
         if (endFrame != null && currentState == SetState.REP) {
             val repRom = if (liftType == LiftType.BACK_SQUAT) {
@@ -484,7 +578,11 @@ class LiftStateMachine(
             }
             SetState.REP -> {
                 currentRepFrames.add(frame)
-                handleRepState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
+                if (dlTopCycle != null) {
+                    handleDeadliftTopCycle(frame, barHeightCm, hipHeightCm, barSpeed2DCmPerS)
+                } else {
+                    handleRepState(frame, barHeightCm, hipHeightCm, barVelYCmPerS, hipVelCmPerS)
+                }
             }
             else -> Unit
         }
@@ -500,20 +598,18 @@ class LiftStateMachine(
         barVelYCmPerS: Double,
         hipVelCmPerS: Double
     ) {
-        val framing = FramingEvaluator.evaluate(frame, liftType, nearSide, thresholds)
-        val framingAllowed = if (requireGreenFramingToArm && currentState != SetState.ARMED) {
-            framing.overallState == FramingOverallState.GREEN ||
-                ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
-                    framing.fullBodyVisible &&
-                    framing.distanceOk &&
-                    framing.lightingOk &&
-                    framing.barRegionVisible &&
-                    (framing.viewAngle == CameraViewAngle.FRONT_REAR ||
-                        (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.SIDE)))
-        } else {
-            // Allow tight gym framing (e.g. 95% of frame height or ankle behind 45 lb plate) while still
-            // rejecting cropped torso-only walk-ups / passers-by during lead-in (REC-2 / REC-7).
-            framing.fullBodyVisible || isCoreLiftingBodyInFrame(frame)
+        val framingAllowed = framingAllowsStart(frame, armed = currentState == SetState.ARMED)
+
+        // SEG-8: a deadlift may also start at the top. A descent from there is followed as a rep from the top;
+        // until one begins, the floor start position is looked for as always. The top is judged from the
+        // shoulders, hips and hands alone (at the top of an RDL the plates hide the knees), so it does not wait
+        // for the legs to be in view; a coach that waits for the whole camera checklist waits here too.
+        if (deadliftTopActive()) {
+            if (requireGreenFramingToArm && currentState != SetState.ARMED && !framingAllowed) {
+                leaveDeadliftTop()
+            } else if (updateDeadliftTop(frame, barHeightCm, hipHeightCm)) {
+                return
+            }
         }
 
         if (!framingAllowed) {
@@ -533,11 +629,7 @@ class LiftStateMachine(
             consecutiveSetupPostureFrames = 0
             candidateLockoutBarHeightCm = null
         }
-        val staticSpeedLimit = if (requireGreenFramingToArm) {
-            thresholds.autoArmStaticVelocityCmPerS * 1.6
-        } else {
-            max(10.0, thresholds.autoArmStaticVelocityCmPerS * 3.0)
-        }
+        val staticSpeedLimit = startStillSpeedLimitCmPerS()
         val isStatic = when {
             liftType == LiftType.BACK_SQUAT && !requireGreenFramingToArm -> abs(smoothedHipVelYCmPerS) <= staticSpeedLimit
             liftType == LiftType.BENCH_PRESS && !requireGreenFramingToArm -> abs(smoothedBarVelYCmPerS) <= staticSpeedLimit
@@ -547,12 +639,7 @@ class LiftStateMachine(
         if (inStartPosture && isStatic) {
             val candidateStart = staticStartCandidateMs ?: frame.timestampMs.also { staticStartCandidateMs = it }
             val heldSec = (frame.timestampMs - candidateStart) / 1000.0
-            val requiredHoldSec = if (!requireGreenFramingToArm) {
-                minOf(thresholds.autoArmHoldSec, 0.25)
-            } else {
-                thresholds.autoArmHoldSec
-            }
-            if (heldSec >= requiredHoldSec) {
+            if (heldSec >= startHoldSec()) {
                 currentState = SetState.SETUP
                 currentSubPhase = RepPhase.SETUP
                 if (firstStaticSetupTimestampMs == null) {
@@ -604,6 +691,39 @@ class LiftStateMachine(
         }
     }
 
+    /** SEG-1: whether the picture lets the start position be looked for. */
+    private fun framingAllowsStart(frame: PoseFrame, armed: Boolean): Boolean {
+        val framing = FramingEvaluator.evaluate(frame, liftType, nearSide, thresholds)
+        return if (requireGreenFramingToArm && !armed) {
+            framing.overallState == FramingOverallState.GREEN ||
+                ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
+                    framing.fullBodyVisible &&
+                    framing.distanceOk &&
+                    framing.lightingOk &&
+                    framing.barRegionVisible &&
+                    (framing.viewAngle == CameraViewAngle.FRONT_REAR ||
+                        (liftType == LiftType.BENCH_PRESS && framing.viewAngle == CameraViewAngle.SIDE)))
+        } else {
+            // Allow tight gym framing (e.g. 95% of frame height or ankle behind 45 lb plate) while still
+            // rejecting cropped torso-only walk-ups / passers-by during lead-in (REC-2 / REC-7).
+            framing.fullBodyVisible || isCoreLiftingBodyInFrame(frame)
+        }
+    }
+
+    /** SEG-1: under this speed the bar counts as still for the start position. */
+    private fun startStillSpeedLimitCmPerS(): Double = if (requireGreenFramingToArm) {
+        thresholds.autoArmStaticVelocityCmPerS * 1.6
+    } else {
+        max(10.0, thresholds.autoArmStaticVelocityCmPerS * 3.0)
+    }
+
+    /** SEG-1: how long the start position is held still before the setup begins. */
+    private fun startHoldSec(): Double = if (!requireGreenFramingToArm) {
+        minOf(thresholds.autoArmHoldSec, 0.25)
+    } else {
+        thresholds.autoArmHoldSec
+    }
+
     private fun handleSetupState(
         frame: PoseFrame,
         barHeightCm: Double,
@@ -646,6 +766,10 @@ class LiftStateMachine(
         barVelCmPerS: Double,
         hipVelCmPerS: Double
     ) {
+        if (countsFromTop) {
+            handleDeadliftTopPause(frame, barHeightCm, hipHeightCm, barVelCmPerS)
+            return
+        }
         var baseBar = startBarHeightCm ?: barHeightCm
         var baseHip = startHipHeightCm ?: hipHeightCm
 
@@ -1604,6 +1728,303 @@ class LiftStateMachine(
             currentState = SetState.SET_END
             currentSubPhase = RepPhase.NONE
         }
+    }
+
+    // ---- SEG-8: the deadlift from the top (an RDL) ----
+
+    private fun leaveDeadliftTop() {
+        isAtDeadliftTop = false
+        dlTopRunFrames = 0
+        dlTopRecent.clear()
+    }
+
+    /**
+     * SEG-8: standing with the hands hanging at hip height. For the start at the top the trunk may lean (a lifter
+     * taking the bar out of a rack); for the lockout, where a rep is counted, the numbers are those of the
+     * deadlift's lockout. Hip and knee angles are judged where they can be measured: at the top of an RDL the
+     * plates often hide the knee.
+     */
+    private fun isDeadliftTopPosture(frame: PoseFrame, forLockout: Boolean): Boolean {
+        if (frame.numPosesDetected < 1) return false
+        val hip = Geometry.effectiveJoint2D(
+            frame,
+            SideLandmarkIndices.hip(nearSide),
+            SideLandmarkIndices.hip(nearSide.opposite()),
+            thresholds
+        ) ?: return false
+        val shoulder = Geometry.effectiveJoint2D(
+            frame,
+            SideLandmarkIndices.shoulder(nearSide),
+            SideLandmarkIndices.shoulder(nearSide.opposite()),
+            thresholds
+        ) ?: return false
+        val bar = Geometry.barProxy(frame, nearSide, thresholds) ?: return false
+        // Shoulders, hips and hands inside the picture (the limits of isCoreLiftingBodyInFrame)
+        val insidePicture = listOf(shoulder.normalizedPoint, hip.normalizedPoint, bar.normalizedPoint).all { pt ->
+            pt.x in 0.005..0.995 && pt.y in 0.002..0.992
+        }
+        if (!insidePicture) return false
+        val backDeg = Geometry.backAngle(frame, nearSide, thresholds)?.degrees ?: return false
+        val minBackDeg = if (forLockout) thresholds.segLockoutUprightBackAngleDeg else thresholds.segTopStartMinBackAngleDeg
+        if (backDeg < minBackDeg) return false
+        val minJointDeg = if (forLockout) thresholds.segTopLockoutMinJointAngleDeg else thresholds.segTopStartMinJointAngleDeg
+        Geometry.hipAngle(frame, nearSide, thresholds)?.degrees?.let { if (it < minJointDeg) return false }
+        Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees?.let { if (it < minJointDeg) return false }
+        val handsBelowHipCm = (bar.pointPx.y - hip.pointPx.y) / scalePxPerCm
+        return handsBelowHipCm <= thresholds.segTopHandBelowHipMaxCm &&
+            handsBelowHipCm >= -thresholds.segTopHandAboveHipMaxCm
+    }
+
+    /**
+     * SEG-8: follows the lifter at the top, before the set and between reps counted from the top. Returns true
+     * when a descent from the top has begun (the state is then REP).
+     *
+     * A descent is the hands going down against the hip: segTopDepartDropCm further under the hip joint than they
+     * hung in the last segTopDepartWindowSec at the top. Measured against the hip, a lifter who walks back from the
+     * rack with the bar, and so moves in the picture, has not begun a descent.
+     */
+    private fun updateDeadliftTop(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double): Boolean {
+        val nowMs = frame.timestampMs
+        val barPx = barHeightCm * scalePxPerCm
+        val handsBelowHipPx = (hipHeightCm - barHeightCm) * scalePxPerCm
+        val windowMs = (thresholds.segTopDepartWindowSec * 1000.0).roundToLong()
+        while (dlTopRecent.isNotEmpty() && dlTopRecent.first().ms < nowMs - windowMs) {
+            dlTopRecent.removeFirst()
+        }
+        val standing = isDeadliftTopPosture(frame, forLockout = false)
+        if (!isAtDeadliftTop) {
+            dlTopRunFrames = if (standing) dlTopRunFrames + 1 else 0
+            if (dlTopRunFrames >= thresholds.segTopStartFrames.roundToInt().coerceAtLeast(1)) {
+                isAtDeadliftTop = true
+                deadliftTopSeen = true
+                dlTopRecent.clear()
+            }
+        }
+        if (!isAtDeadliftTop) return false
+        val dropPx = thresholds.segTopDepartDropCm * scalePxPerCm
+        val hungAtPx = dlTopRecent.minOfOrNull { it.handsBelowHipPx }
+        if (hungAtPx != null && handsBelowHipPx > hungAtPx + dropPx) {
+            // The descent is measured from where the hands were when they last hung at the top: the last picture
+            // in which they had gone less than half-way to a descent
+            val last = dlTopRecent.last { it.handsBelowHipPx <= hungAtPx + dropPx / 2.0 }
+            beginDeadliftTopCycle(
+                frame = frame,
+                startMs = last.ms,
+                departBarCm = last.barPx / scalePxPerCm,
+                barHeightCm = barHeightCm,
+                hipHeightCm = hipHeightCm
+            )
+            return true
+        }
+        if (standing) {
+            dlTopRecent.addLast(TopSample(nowMs, barPx, handsBelowHipPx))
+        } else if (dlTopRecent.isEmpty()) {
+            // Not standing for a while and not on the way down (walked off, hands raised): the top is looked for again
+            isAtDeadliftTop = false
+            dlTopRunFrames = 0
+        }
+        return false
+    }
+
+    private fun beginDeadliftTopCycle(frame: PoseFrame, startMs: Long, departBarCm: Double, barHeightCm: Double, hipHeightCm: Double) {
+        dlTopCycle = DeadliftTopCycle(startMs = startMs, departBarCm = departBarCm, stateBefore = currentState)
+        leaveDeadliftTop()
+        deadliftFloorSetupSinceMs = null
+        currentState = SetState.REP
+        currentSubPhase = RepPhase.ECCENTRIC
+        isPausedBetweenReps = false
+        pauseCandidateStartMs = null
+        staticStartCandidateMs = null
+        consecutiveSetupPostureFrames = 0
+        currentRepFrames.clear()
+        currentRepFrames.add(frame)
+        // The first picture of a descent is the lifter leaving the top: not judged for stillness at the bar
+        handleDeadliftTopCycle(frame, barHeightCm, hipHeightCm, barSpeedCmPerS = Double.POSITIVE_INFINITY)
+    }
+
+    /**
+     * SEG-8: one picture of a descent from the top. The descent ends in one of three ways:
+     *  - the lifter is back at the top: a rep, unless it was only a dip or the bar was put down;
+     *  - the hands stay near the bottom for segTopFloorRestSec in the floor start position: the bar rests on the
+     *    floor, and the set is a deadlift from the floor;
+     *  - the hands stay near the bottom that long above the floor on the first descent of the set: the bar is
+     *    being taken from a rack ("in my hand to start or picked up off J-cups", owner 2026-12-15), not a rep.
+     * Later in the set a lifter who stays down above the floor is waited for: a rep with a pause in it.
+     */
+    private fun handleDeadliftTopCycle(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double, barSpeedCmPerS: Double) {
+        val cycle = dlTopCycle ?: return
+        val nowMs = frame.timestampMs
+        cycle.lastFive.addLast(barHeightCm)
+        if (cycle.lastFive.size > 5) cycle.lastFive.removeFirst()
+        val barCm = median(cycle.lastFive.toList())
+        cycle.samples += nowMs to barCm
+        val inFloorPosture = isLiftStartPosture(frame)
+        cycle.inFloorPosture += inFloorPosture
+        // What the deadlift's own start rule (SEG-1, handlePreSetup) makes of this picture: it would have entered
+        // the setup once the floor start position had been held still. Remembered, not acted on (see
+        // deadliftFloorSetupSinceMs): the descent may still be a rep that turns in that position.
+        if (deadliftFloorSetupSinceMs == null) {
+            if (!inFloorPosture || !framingAllowsStart(frame, armed = cycle.stateBefore == SetState.ARMED)) {
+                cycle.floorStillSinceMs = null
+            } else if (abs(barSpeedCmPerS) <= startStillSpeedLimitCmPerS()) {
+                val since = cycle.floorStillSinceMs ?: nowMs.also { cycle.floorStillSinceMs = it }
+                if ((nowMs - since) / 1000.0 >= startHoldSec()) deadliftFloorSetupSinceMs = nowMs
+            }
+        }
+        if (barCm < cycle.minBarCm) {
+            cycle.minBarCm = barCm
+            cycle.minBarMs = nowMs
+        }
+        val nearBottomBelowCm = cycle.minBarCm + thresholds.segTopNearBottomBandCm
+        val nearBottom = cycle.samples.indices.filter { cycle.samples[it].second <= nearBottomBelowCm }
+        cycle.nearBottomSec = (cycle.samples[nearBottom.last()].first - cycle.samples[nearBottom.first()].first) / 1000.0
+        val onTheWayUp = nowMs > cycle.minBarMs && barCm > nearBottomBelowCm
+        currentSubPhase = if (onTheWayUp) RepPhase.CONCENTRIC else RepPhase.ECCENTRIC
+
+        // "On an RDL the weight is not put down on the floor at the end of the rep" (owner, 2026-12-15). The coach
+        // cannot see the floor; it sees the hands stay down, in the position a pull from the floor starts from.
+        // Down means as far down as a rep goes: a lifter who lets the arms hang after carrying the bar out, and
+        // stands a moment before the first rep, has not stayed down.
+        val stayedDown = cycle.nearBottomSec >= thresholds.segTopFloorRestSec &&
+            cycle.departBarCm - cycle.minBarCm >= thresholds.segTopMinDescentCm
+        val atTheFloor = nearBottom.count { cycle.inFloorPosture[it] } * 2 >= nearBottom.size
+        if (stayedDown && atTheFloor) {
+            endDeadliftTopCycleOnTheFloor(
+                frame = frame,
+                barHeightCm = barHeightCm,
+                setupSinceMs = cycle.floorStillSinceMs ?: cycle.samples[nearBottom.first()].first
+            )
+        } else if (stayedDown && !dlTopDescentEnded) {
+            endDeadliftTopCycleAtTheRack()
+        } else if (onTheWayUp && isDeadliftTopPosture(frame, forLockout = true)) {
+            endDeadliftTopCycleAtTheTop(frame, barHeightCm, hipHeightCm)
+        }
+    }
+
+    /** SEG-8: the first descent of the set stayed down above the floor: the bar is being taken from a rack. */
+    private fun endDeadliftTopCycleAtTheRack() {
+        val cycle = dlTopCycle ?: return
+        dlTopCycle = null
+        dlTopDescentEnded = true
+        leaveDeadliftTop()
+        currentRepFrames.clear()
+        currentState = cycle.stateBefore
+        currentSubPhase = RepPhase.NONE
+    }
+
+    /**
+     * SEG-8: the bar came to rest on the floor, so this is a deadlift from the floor. From here on the set is
+     * handled by the code that has always handled it; reps already counted at the top are kept.
+     */
+    private fun endDeadliftTopCycleOnTheFloor(frame: PoseFrame, barHeightCm: Double, setupSinceMs: Long) {
+        if (dlTopCycle == null) return
+        dlTopCycle = null
+        dlTopDescentEnded = true
+        dlTopOff = true
+        leaveDeadliftTop()
+        currentRepFrames.clear()
+        staticStartCandidateMs = null
+        consecutiveSetupPostureFrames = 0
+        startBarHeightCm = barHeightCm
+        startHipHeightCm = prevHipHeightCm
+        if (completedReps.none { it.counted }) {
+            // No rep yet: the lifter is setting up at the bar, and has been since the hands came to rest there. The
+            // setup of a deadlift from the floor is entered here, the way the floor start position enters it, so
+            // that a pull that begins on the next picture is not missed while the start position is looked for.
+            currentState = SetState.SETUP
+            currentSubPhase = RepPhase.SETUP
+            if (firstStaticSetupTimestampMs == null) firstStaticSetupTimestampMs = setupSinceMs
+            setupBuffer.clear()
+            setupBuffer.add(frame)
+        } else {
+            readyForNextRepFromTop = true
+            transitionToPauseOrSetup(frame)
+            // The bar has rested on the floor: whatever comes next begins from a dead stop
+            cameToDeadStopBetweenReps = true
+            dlRestedOnFloorAfterRepsFromTop = true
+        }
+    }
+
+    private fun endDeadliftTopCycleAtTheTop(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double) {
+        val cycle = dlTopCycle ?: return
+        dlTopCycle = null
+        val endMs = frame.timestampMs
+        val depthCm = cycle.departBarCm - cycle.minBarCm
+        // Deep enough, and not over in a moment: one or two pictures in which the tracking puts the hands far too
+        // low look like a descent and a return, and are not one.
+        val wentDownAndUp = depthCm >= thresholds.segTopMinDescentCm &&
+            (endMs - cycle.startMs) / 1000.0 >= thresholds.segTopMinRepSec
+        // A dip, or a jump of the tracking, does not use up "the first descent of the set"
+        if (wentDownAndUp) dlTopDescentEnded = true
+        isAtDeadliftTop = true
+        dlTopRunFrames = 0
+        dlTopRecent.clear()
+        dlTopRecent.addLast(TopSample(endMs, barHeightCm * scalePxPerCm, (hipHeightCm - barHeightCm) * scalePxPerCm))
+
+        val depthsOfRepsFromTop = completedReps.filter { it.counted && it.startedFromTop }.map { it.romCm }
+        val barWasPutDown = depthsOfRepsFromTop.size >= 2 &&
+            depthCm > median(depthsOfRepsFromTop) + thresholds.segTopPutDownDeeperCm
+        if (!wentDownAndUp || barWasPutDown) {
+            // A dip, a jump of the tracking, or the bar put down and the lifter standing up without it: not a rep,
+            // and not a missed one
+            currentRepFrames.clear()
+            currentState = cycle.stateBefore
+            currentSubPhase = if (cycle.stateBefore == SetState.PAUSE) RepPhase.SETUP else RepPhase.NONE
+            return
+        }
+
+        val bottomMs = cycle.minBarMs
+        val wayUp = currentRepFrames.filter { it.timestampMs in bottomMs..endMs }.ifEmpty { currentRepFrames.toList() }
+        val speedsMpS = Geometry.centralDifferenceVelocitiesMpS(
+            frames = wayUp,
+            nearSide = nearSide,
+            scalePxPerCm = scalePxPerCm,
+            thresholds = thresholds,
+            preferHigherWristOnDisagreement = false
+        ).filter { it > 0.0 }
+        completedReps += SegmentedRep(
+            repNumber = completedReps.count { it.counted } + 1,
+            counted = true,
+            isFailedRep = false,
+            phaseTimestamps = PhaseTimestamps(
+                repStartMs = cycle.startMs,
+                concentricStartMs = bottomMs,
+                midPointMs = bottomMs,
+                lockoutMs = endMs,
+                eccentricStartMs = cycle.startMs,
+                bottomMs = bottomMs,
+                repEndMs = endMs
+            ),
+            eccentricDurationSec = max(0.0, (bottomMs - cycle.startMs) / 1000.0),
+            concentricDurationSec = max(0.0, (endMs - bottomMs) / 1000.0),
+            bottomDwellSec = cycle.nearBottomSec,
+            romCm = depthCm,
+            peakConcentricVelocityMpS = speedsMpS.maxOrNull() ?: 0.0,
+            meanConcentricVelocityMpS = if (speedsMpS.isNotEmpty()) speedsMpS.average() else 0.0,
+            frames = currentRepFrames.toList(),
+            setupFrames = emptyList(),
+            startedFromTop = true
+        )
+        lastRepEndTimestampMs = endMs
+        transitionToPauseOrSetup(frame)
+    }
+
+    /** SEG-8: between reps counted from the top the lifter rests standing; the next descent is the next rep. */
+    private fun handleDeadliftTopPause(frame: PoseFrame, barHeightCm: Double, hipHeightCm: Double, barVelCmPerS: Double) {
+        // SEG-5: the pause between reps, as for every lift
+        if (abs(barVelCmPerS) < thresholds.pauseMaxVelocityCmPerS) {
+            val pStart = pauseCandidateStartMs ?: frame.timestampMs.also { pauseCandidateStartMs = it }
+            if ((frame.timestampMs - pStart) / 1000.0 >= thresholds.pauseMinDurationSec) {
+                isPausedBetweenReps = true
+            }
+        } else {
+            pauseCandidateStartMs = null
+        }
+        if (updateDeadliftTop(frame, barHeightCm, hipHeightCm)) {
+            finalizeTrailingPause(frame.timestampMs)
+            return
+        }
+        checkAutoSetEndFromIdle(frame, barVelCmPerS)
     }
 
     /**

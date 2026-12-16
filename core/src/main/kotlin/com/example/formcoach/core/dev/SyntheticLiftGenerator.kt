@@ -85,6 +85,13 @@ data class SyntheticSetSpec(
 }
 
 /**
+ * DEV-9 (SEG-8): one stretch of [SyntheticLiftGenerator.generateDeadliftMoves]: the lifter moves to [toDepth] over
+ * [seconds]. Depth 0.0 is standing with the bar; 1.0 is the start position of a pull from the floor; about 0.6
+ * puts the hands at the knees.
+ */
+data class DeadliftMove(val toDepth: Double, val seconds: Double)
+
+/**
  * DEV-9: Pure-Kotlin parametric 2-D/3-D synthetic lift generator producing landmark streams
  * in the DEV-1 format across anthropometries, lead-in/lead-out scenarios, dropout bursts,
  * and fault injections.
@@ -294,6 +301,47 @@ object SyntheticLiftGenerator {
 
         return frames
     }
+
+    /**
+     * DEV-9 (SEG-8): a deadlift-family sequence the fixed rep loop of [generateRawFrames] cannot express: an RDL
+     * done from the top, the bar taken from a rack, the bar put down. The lifter starts at [startDepth] and goes
+     * through [moves] in order, each at a steady speed (a hold when the depth does not change). The poses are
+     * those of the deadlift's lowering: a hip hinge down to about the knees, then the knees bend to the floor.
+     */
+    fun generateDeadliftMoves(
+        spec: SyntheticSetSpec,
+        moves: List<DeadliftMove>,
+        startDepth: Double = 0.0
+    ): List<PoseFrame> {
+        val deadlift = spec.copy(liftType = LiftType.DEADLIFT)
+        val rng = Random(spec.randomSeed)
+        val frames = mutableListOf<PoseFrame>()
+        var depth = startDepth.coerceIn(0.0, 1.0)
+        for (move in moves) {
+            val target = move.toDepth.coerceIn(0.0, 1.0)
+            val count = (move.seconds * spec.fps).roundToInt().coerceAtLeast(1)
+            for (i in 1..count) {
+                val d = depth + (target - depth) * i / count
+                val idx = frames.size
+                val ts = ((idx * 1000.0) / spec.fps).roundToInt().toLong()
+                frames += buildLiftFrame(idx, ts, deadlift, 1, SynthPhase.ECCENTRIC, d, rng)
+            }
+            depth = target
+        }
+        return frames
+    }
+
+    /**
+     * DEV-9 (SEG-8): an RDL done from the top: standing with the bar, then [SyntheticSetSpec.repCount] reps down to
+     * the knees and back up with a short rest standing after each. The set the camera screen plays for a
+     * Straight-Leg / RDL when there is no live camera (TEST-1).
+     */
+    fun generateRdlFromTop(spec: SyntheticSetSpec): List<PoseFrame> = generateDeadliftMoves(
+        spec,
+        listOf(DeadliftMove(0.0, 1.5)) +
+            List(spec.repCount) { listOf(DeadliftMove(0.6, 1.2), DeadliftMove(0.0, 1.0), DeadliftMove(0.0, 0.8)) }.flatten() +
+            DeadliftMove(0.0, 1.0)
+    )
 
     private enum class SynthPhase {
         SETUP,
