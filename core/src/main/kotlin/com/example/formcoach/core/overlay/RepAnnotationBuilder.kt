@@ -10,6 +10,7 @@ import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.RulesEngine
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.state.PhaseTimestamps
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -66,6 +67,9 @@ object RepAnnotationBuilder {
     const val FRONT_VIEW_REASON =
         "Filmed from the front or back, so this can't be drawn. Film from the side to see it."
 
+    /** DPT-4: shown in place of the depth drawing while the phone does not measure squat depth. */
+    const val DEPTH_NOT_MEASURED_REASON = "The phone does not measure squat depth, so nothing is drawn for this."
+
     const val LEGEND_HIPS_RISE = "Red = what you did • green dashed = where you started (at lift-off)."
     const val LEGEND_VERTICAL = "Red = your torso • light dashed line = straight up (vertical)."
     const val LEGEND_DEPTH = "Light dashed line = knee level • red arrow = how far your hip is from it."
@@ -110,6 +114,11 @@ object RepAnnotationBuilder {
             isVisualOnly = id in RulesEngine.VISUAL_ONLY_FAULT_IDS
         )
         if (id !in DRAWN_FAULT_IDS || repFrames.isEmpty()) return base
+        // DPT-4: while the phone does not measure squat depth, nothing is drawn from its hip reading. A depth issue
+        // (one the AI review saw, or a flag an older build stored) keeps its title and cue.
+        if (id == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth) {
+            return base.copy(hiddenReason = DEPTH_NOT_MEASURED_REASON)
+        }
         // Same camera-angle routing as the rules: side-on comparisons are never drawn from angled / front views
         if (cameraViewAngle == CameraViewAngle.FRONT_REAR) return base.copy(hiddenReason = FRONT_VIEW_REASON)
         if (cameraViewAngle == CameraViewAngle.OBLIQUE && id in SIDE_VIEW_ONLY_FAULT_IDS) {

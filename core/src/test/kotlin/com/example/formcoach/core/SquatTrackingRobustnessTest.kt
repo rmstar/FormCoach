@@ -320,9 +320,10 @@ class SquatTrackingRobustnessTest {
             assertEquals(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.SIDE))
             assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.FRONT_REAR))
         }
-        // Other drawings are not affected by this rule.
+        // Other drawings are not affected by this rule. (The depth picture has its own, DPT-4: it is drawn only with
+        // the phone's depth reading switched on, as here.)
         for (id in listOf("SQ-2", "DL-7", "SQ-1", "OP-1")) {
-            assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.OBLIQUE))
+            assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.OBLIQUE, PHONE_DEPTH_ON))
         }
         assertTrue(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON.contains("The AI spotted it in the video"))
     }

@@ -2,6 +2,8 @@ package com.example.formcoach
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -25,6 +27,8 @@ import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.overlay.NormPoint
+import com.example.formcoach.core.overlay.RepAnnotationBuilder
+import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.time.FakeClock
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.settings.InMemoryApiKeyStore
@@ -32,6 +36,8 @@ import com.example.formcoach.data.settings.SettingsRepository
 import com.example.formcoach.gemini.FakeGeminiClient
 import com.example.formcoach.ui.FormCoachApp
 import com.example.formcoach.ui.FormCoachController
+import com.example.formcoach.ui.SQUAT_DEPTH_LINE_LEGEND
+import com.example.formcoach.ui.RepCardDepthTexts
 import com.example.formcoach.ui.overlay.IssueBeforeAndFaultComparisonCard
 import com.example.formcoach.ui.overlay.computeAlignedCropWindow
 import java.io.File
@@ -39,6 +45,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -486,6 +494,8 @@ class FormCoachUiFlowRobolectricTest {
         org.robolectric.Shadows.shadowOf(context as android.app.Application)
             .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         controller.acknowledgeDisclaimer(176.0, "")
+        // DPT-1: this flow shows the phone's depth flag (its drawing, the best-rep choice), so the reading is switched on
+        setPhoneDepthReading(true)
         composeRule.setContent {
             FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
         }
@@ -530,8 +540,10 @@ class FormCoachUiFlowRobolectricTest {
                 composeRule.onAllNodesWithTag("issue_card_1").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Verify SQ-1 telestrator card on Summary tab
+        // Verify SQ-1 telestrator card on Summary tab. With the reading on it is the depth picture with its legend.
         composeRule.onNodeWithTag("issue_visual_comparison_sq-1").performScrollTo().assertIsDisplayed()
+        assertTrue("the depth picture's legend is shown", !noTextOnScreen("dashed green parallel line"))
+        assertTrue(composeRule.onAllNodesWithText(RepAnnotationBuilder.DEPTH_NOT_MEASURED_REASON).fetchSemanticsNodes().isEmpty())
 
         // 3. Reps tab -> verify auto-selected reference rep is NOT faulted rep 2, then pin Rep 3 (`BASE-3`)
         composeRule.onNodeWithTag("tab_reps").performClick()
@@ -557,6 +569,10 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
+        // With the reading on the depth line is drawn, and the legend lists it (DPT-4)
+        composeRule.onNodeWithTag("btn_toggle_overlay_legend").performScrollTo().performClick()
+        composeRule.onNodeWithTag("video_overlay_explainers").performScrollTo().assertIsDisplayed()
+        assertEquals(1, composeRule.onAllNodesWithText(SQUAT_DEPTH_LINE_LEGEND).fetchSemanticsNodes().size)
 
         // 6. Navigate Back -> Lifter Profile -> verify saved Personal Baseline card & Clear button
         composeRule.onNodeWithTag("btn_review_back").performClick()
@@ -569,6 +585,176 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             controller.allBaselinesState.value.isEmpty()
         }
+    }
+
+    /** DPT-1: sets the switch of the phone's own squat depth reading the way the Threshold Editor does, and waits for it. */
+    private fun setPhoneDepthReading(on: Boolean) {
+        dsScope.launch { controller.settingsRepository.updateThreshold(PHONE_DEPTH_SWITCH, if (on) 1.0 else 0.0) }
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (controller.thresholdsState.value.phoneMeasuresSquatDepth != on && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        assertEquals("the depth switch", on, controller.thresholdsState.value.phoneMeasuresSquatDepth)
+    }
+
+    /** Records the simulated 3-rep squat (rep 2 a little high) from the home screen and waits for its review. */
+    private fun recordSimulatedSquat(previousSetId: Long?): Long {
+        composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn_record_shutter").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn_end_set_analyze").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            val review = controller.reviewDetailState.value
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                review.setEntity != null && review.setEntity?.id != previousSetId && review.reps.count { it.counted } == 3
+        }
+        return controller.reviewDetailState.value.setEntity!!.id
+    }
+
+    /** Opens a set from the Set Log of History and waits for its review. */
+    private fun openFromHistory(setId: Long) {
+        composeRule.onNodeWithTag("nav_history").performClick()
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        composeRule.onNodeWithTag("history_set_item_$setId").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                controller.reviewDetailState.value.setEntity?.id == setId
+        }
+    }
+
+    private fun noTextOnScreen(text: String) =
+        composeRule.onAllNodesWithText(text, substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty()
+
+    @Test
+    fun `DPT-2 DPT-4 a new squat set says Depth not measured on every rep and shows no depth flag, praise or chart, and a saved set keeps its flag`() {
+        org.robolectric.Shadows.shadowOf(context as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        controller.acknowledgeDisclaimer(176.0, "")
+        composeRule.setContent {
+            FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true)
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertFalse("this build's default: the phone does not measure squat depth", controller.thresholdsState.value.phoneMeasuresSquatDepth)
+
+        // 1. A new set of the simulated squat (rep 2 is a little high): nothing about depth is flagged
+        val newSetId = recordSimulatedSquat(previousSetId = null)
+        assertTrue("no depth flag is stored", runBlocking { database.dao().getFaultsForSet(newSetId) }.none { it.faultId == "SQ-1" })
+        assertTrue("no depth issue card", composeRule.onAllNodesWithTag("issue_visual_comparison_sq-1").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        for (repNumber in 1..3) {
+            composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_depth_not_measured_$repNumber"))
+            composeRule.onNodeWithTag("rep_depth_not_measured_$repNumber", useUnmergedTree = true)
+                .assertTextEquals(RepCardDepthTexts.DEPTH_NOT_MEASURED)
+            composeRule.onNodeWithTag("rep_flags_$repNumber", useUnmergedTree = true).assertTextEquals(RepCardDepthTexts.NO_FLAGS)
+        }
+        assertEquals("Depth: not measured", RepCardDepthTexts.DEPTH_NOT_MEASURED)
+        assertEquals("No flags", RepCardDepthTexts.NO_FLAGS)
+        assertTrue("no rep is called clean", composeRule.onAllNodesWithText("✓ Clean rep").fetchSemanticsNodes().isEmpty())
+        // The Video tab's legend lists the lines that are drawn: the depth line is not among them
+        composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlay_legend").performScrollTo().performClick()
+        composeRule.onNodeWithTag("video_overlay_explainers").performScrollTo().assertIsDisplayed()
+        assertTrue("the legend is open", !noTextOnScreen("Yellow trail: bar path through the rep"))
+        assertTrue("no depth line in the legend", composeRule.onAllNodesWithText(SQUAT_DEPTH_LINE_LEGEND).fetchSemanticsNodes().isEmpty())
+        assertTrue(noTextOnScreen("depth line"))
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+
+        // 2. With a review that names no strengths, the screen writes the phone's own: none of them is about depth
+        val review = runBlocking { database.dao().getLatestReportForSet(newSetId) }!!
+        runBlocking { database.dao().insertCoachReport(review.copy(id = 0L, positivesJson = "[]", createdAt = review.createdAt + 1_000L)) }
+        openFromHistory(newSetId)
+        composeRule.onNodeWithTag("card_what_went_well").performScrollTo().assertIsDisplayed()
+        assertTrue("the phone's own strengths are shown", !noTextOnScreen("heels planted"))
+        assertTrue("depth is not praised on the set", noTextOnScreen("squat depth"))
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+
+        // 3. Trends of the squat, this one set: depth is not written as a strength
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
+        composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
+        assertTrue("the squat's other strengths are written", !noTextOnScreen("heels planted"))
+        assertTrue("depth is not praised in Trends", noTextOnScreen("squat depth"))
+
+        // 4. A set as a build before M_DEPTH2 stored it: recorded with the phone's depth reading on, rep 2 flagged
+        setPhoneDepthReading(true)
+        composeRule.onNodeWithTag("nav_home").performClick()
+        val savedSetId = recordSimulatedSquat(previousSetId = newSetId)
+        assertTrue("fixture: the saved set has its depth flag", runBlocking { database.dao().getFaultsForSet(savedSetId) }.any { it.faultId == "SQ-1" })
+        // With the reading on, its depth issue is shown with the depth picture and its legend
+        composeRule.onNodeWithTag("issue_visual_comparison_sq-1").performScrollTo().assertIsDisplayed()
+        assertTrue("fixture: the depth picture's legend", !noTextOnScreen("dashed green parallel line"))
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+        setPhoneDepthReading(false)
+
+        // 5. Opened from History with the reading off: it keeps its depth flag and is not said to be "not measured"
+        openFromHistory(savedSetId)
+        // Its depth issue card stays, without the depth picture: the frame, and a line saying why nothing is drawn
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("issue_visual_comparison_sq-1").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("issue_visual_comparison_sq-1").performScrollTo().assertIsDisplayed()
+        assertEquals(
+            "the saved set's depth issue says why nothing is drawn",
+            1,
+            composeRule.onAllNodesWithText(RepAnnotationBuilder.DEPTH_NOT_MEASURED_REASON).fetchSemanticsNodes().size
+        )
+        assertTrue("no legend of a line at knee height", noTextOnScreen("dashed green parallel line"))
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_flags_2"))
+        composeRule.onNodeWithTag("rep_flags_2", useUnmergedTree = true)
+            .assertTextEquals("⚠ ${FaultDisplayNames.shortLabelForFaultId("SQ-1")}")
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_flags_1"))
+        composeRule.onNodeWithTag("rep_flags_1", useUnmergedTree = true).assertTextEquals("✓ Clean rep")
+        assertTrue(composeRule.onAllNodesWithText(RepCardDepthTexts.DEPTH_NOT_MEASURED).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("btn_review_back").performClick()
+        composeRule.waitForIdle()
+
+        // 6. Trends with both sets: no depth tile, no depth chart, no depth badge in the table
+        composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
+        composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("kpi_squat_depth").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("trends_squat_depth_chart").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Sway / Depth").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Sway").fetchSemanticsNodes().isNotEmpty())
+        assertTrue("no depth badge in the table", noTextOnScreen("cm deep") && noTextOnScreen("cm high") && composeRule.onAllNodesWithText("Parallel").fetchSemanticsNodes().isEmpty())
+
+        // 7. The switch is in Settings (the Threshold Editor), off; one press of "+0.5" turns the reading on
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("switch_developer_mode").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("btn_open_threshold_editor").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("btn_open_threshold_editor").performScrollTo().performClick()
+        composeRule.onNodeWithTag("screen_threshold_editor").assertIsDisplayed()
+        composeRule.onNodeWithTag("threshold_lazy_list").performScrollToNode(hasTestTag("btn_inc_$PHONE_DEPTH_SWITCH"))
+        composeRule.onNodeWithTag("threshold_val_$PHONE_DEPTH_SWITCH", useUnmergedTree = true)
+            .assertTextContains("Current: 0.0", substring = true)
+        composeRule.onNodeWithTag("btn_inc_$PHONE_DEPTH_SWITCH")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (!controller.thresholdsState.value.phoneMeasuresSquatDepth && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        assertTrue("one press of +0.5 switches the reading on", controller.thresholdsState.value.phoneMeasuresSquatDepth)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("threshold_val_$PHONE_DEPTH_SWITCH", useUnmergedTree = true)
+            .assertTextContains("Current: 0.5", substring = true)
     }
 
     @Test
@@ -708,6 +894,8 @@ class FormCoachUiFlowRobolectricTest {
         org.robolectric.Shadows.shadowOf(context as android.app.Application)
             .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         controller.acknowledgeDisclaimer(176.0, "")
+        // DPT-1 / DPT-4: this flow shows the squat depth chart of Trends, so the phone's reading is switched on
+        setPhoneDepthReading(true)
         val fakeVoice = controller.voiceCommandSource as com.example.formcoach.audio.FakeVoiceCommandSource
         val fakeSpeaker = controller.summarySpeaker as com.example.formcoach.audio.FakeSummarySpeaker
 

@@ -4,6 +4,7 @@ import com.example.formcoach.core.config.CueTimingMode
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.rules.DetectedFault
 import com.example.formcoach.core.rules.RepRuleEvaluation
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToLong
 
@@ -259,6 +260,21 @@ class CueArbiter(
             previousRepFaultIds = emptySet()
             lastSpokenRepFaultId = null
 
+            // DPT-5: while the phone does not measure squat depth, a squat rep with no flag is not known to be
+            // clean, so it is not called "Good.". "Better." stays: it is about the fault that was just put right.
+            val cleanRepUnknown = SquatDepthNotMeasured.appliesTo(repEval.notEvaluated)
+            if (fixedFaultId == null && cleanRepUnknown && positiveReinforcementEnabled) {
+                val entry = CueLogEntry(
+                    timestampMs = timestampMs,
+                    faultIdOrEvent = "CLEAN_REP",
+                    text = CueLibrary.CLEAN_REP_CUE,
+                    triggerValues = "rep=${repEval.repNumber}",
+                    delivered = false,
+                    suppressedReason = SquatDepthNotMeasured.REASON
+                )
+                cueLog += entry
+                return CueDecision(false, null, null, false, entry)
+            }
             val reinforcementText = when {
                 fixedFaultId != null -> {
                     betterAnnouncedForFault += fixedFaultId

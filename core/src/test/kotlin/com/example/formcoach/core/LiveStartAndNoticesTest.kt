@@ -3,6 +3,7 @@ package com.example.formcoach.core
 import com.example.formcoach.core.config.CueTimingMode
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.cues.LiveCueViewHolds
 import com.example.formcoach.core.dev.FaultInjection
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
@@ -17,6 +18,7 @@ import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.TrackingCheck
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.state.SetState
 import kotlin.math.PI
 import kotlin.math.sin
@@ -479,9 +481,11 @@ class LiveStartAndNoticesTest {
 
     @Test
     fun `CUE-7 the depth cue is held from the side and from the front or back, and stays on the rep card`() {
-        // Owner decision 2026-12-16: "Sit deeper" is not spoken from the side either, until the depth reading is fixed
+        // Owner decision 2026-12-16: "Sit deeper" is not spoken from the side either, until the depth reading is fixed.
+        // Since M_DEPTH2 the phone does not measure depth at all by default (DPT-1); this hold is the second lock,
+        // in force when the reading is switched back on.
         for (view in listOf(CameraViewAngle.SIDE, CameraViewAngle.FRONT_REAR)) {
-            val run = run(app(LiftType.BACK_SQUAT, countAloud = false), frames(shallowSquat(view)))
+            val run = run(app(LiftType.BACK_SQUAT, countAloud = false, thresholds = PHONE_DEPTH_ON), frames(shallowSquat(view)))
             assertTrue("$view fixture: the phone flags depth on every rep", run.summary.repCards.all { "SQ-1" in it.faultIds })
             assertFalse("$view: form cues are on", run.summary.sideViewChecksDisabled)
             assertTrue("$view: the depth cue is not spoken: ${run.spoken.map { it.text }}", run.spoken.none { it.eventOrFaultId == "SQ-1" })
@@ -494,6 +498,12 @@ class LiveStartAndNoticesTest {
             assertTrue("$view: no SQ-1 entry is marked as given", run.summary.cueLogs.none { it.faultIdOrEvent == "SQ-1" && it.delivered })
             assertTrue("$view: it stays on the rep card", run.summary.repCards.all { !it.cueText.isNullOrBlank() })
             assertTrue("$view: no notice: the other form cues are on", run.notices.isEmpty())
+            // With the reading on, the note for the review names depth among the checks, as before
+            assertEquals(
+                "$view",
+                if (view == CameraViewAngle.FRONT_REAR) LiveCheckNotes.SQUAT_FRONT_REAR else null,
+                run.summary.framingDegradedNote
+            )
         }
     }
 
@@ -501,7 +511,7 @@ class LiveStartAndNoticesTest {
     fun `CUE-7 with the depth cue held, the squat's other cues are still spoken from the side`() {
         // Every rep is a little high and comes up hips first: the hips-first cue is spoken, the depth cue is not
         val run = run(
-            app(LiftType.BACK_SQUAT, countAloud = false),
+            app(LiftType.BACK_SQUAT, countAloud = false, thresholds = PHONE_DEPTH_ON),
             frames(shallowSquat(CameraViewAngle.SIDE, hipBelowKneeCm = 0.5, also = listOf(FaultInjection("SQ-2", 1.75))))
         )
         assertTrue("fixture: depth and hips-first are both flagged: ${run.summary.repCards.map { it.faultIds }}",
@@ -509,6 +519,67 @@ class LiveStartAndNoticesTest {
         assertTrue("the hips-first cue is spoken: ${run.spoken.map { it.text }}", run.spoken.any { it.eventOrFaultId == "SQ-2" })
         assertTrue("the depth cue is not", run.spoken.none { it.eventOrFaultId == "SQ-1" })
         assertTrue(run.summary.cueLogs.none { it.faultIdOrEvent == "SQ-1" && it.delivered })
+    }
+
+    // ---- DPT-1 / DPT-5: by default the phone does not measure squat depth ----
+
+    @Test
+    fun `DPT-1 DPT-5 by default a high squat is not flagged for depth, nothing is said about it, and no rep is called good`() {
+        for (view in listOf(CameraViewAngle.SIDE, CameraViewAngle.FRONT_REAR)) {
+            val run = run(app(LiftType.BACK_SQUAT), frames(shallowSquat(view)))
+            assertEquals("$view: the reps are counted aloud", 3, run.counts.size)
+            assertTrue("$view: no rep card carries a depth flag: ${run.summary.repCards.map { it.faultIds }}", run.summary.repCards.none { "SQ-1" in it.faultIds })
+            assertTrue(
+                "$view: nothing is spoken but \"Set.\" and the counts: ${run.formCuesSpoken.map { it.text }}",
+                run.formCuesSpoken.all { it.eventOrFaultId == "SET_READY" }
+            )
+            val withheld = run.summary.cueLogs.filter { it.faultIdOrEvent == "CLEAN_REP" }
+            assertTrue("$view: \"Good.\" was due and was withheld", withheld.isNotEmpty())
+            assertTrue("$view: and the stored cues say why", withheld.all { !it.delivered && it.suppressedReason == SquatDepthNotMeasured.REASON })
+            assertTrue("$view: nothing is held for the camera view: there is no depth flag to hold", run.summary.cueLogs.none { it.suppressedReason == LiveCueViewHolds.SUPPRESSED_REASON })
+            assertFalse("$view: form cues are on", run.summary.sideViewChecksDisabled)
+            assertTrue("$view: no notice", run.notices.isEmpty())
+            // DPT-4: the note for the review does not say depth was checked
+            assertEquals(
+                "$view",
+                if (view == CameraViewAngle.FRONT_REAR) LiveCheckNotes.SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED else null,
+                run.summary.framingDegradedNote
+            )
+        }
+    }
+
+    @Test
+    fun `DPT-5 Better is still said on a squat, and a clean rep of another lift is still called good`() {
+        // Rep 1 comes up hips first, reps 2 and 3 do not
+        val hipsFirstOnce = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 3,
+            setupHoldSec = 1.5,
+            interRepPauseSec = 1.5,
+            injectedFaults = listOf(FaultInjection("SQ-2", 1.75, setOf(1)))
+        )
+        val squatRun = run(app(LiftType.BACK_SQUAT, countAloud = false), frames(hipsFirstOnce))
+        assertEquals(
+            "\"Set.\", the cue, then \"Better.\", then nothing",
+            listOf("SET_READY", "SQ-2", "IMPROVED:SQ-2"),
+            squatRun.spoken.map { it.eventOrFaultId }
+        )
+        assertEquals(CueLibrary.IMPROVED_REP_CUE, squatRun.spoken.last().text)
+
+        val deadliftRun = run(app(LiftType.DEADLIFT, countAloud = false), frames(deadlift))
+        assertTrue(
+            "a clean deadlift rep is still called good: ${deadliftRun.spoken.map { it.text }}",
+            deadliftRun.spoken.any { it.eventOrFaultId == "CLEAN_REP" && it.text == CueLibrary.CLEAN_REP_CUE }
+        )
+        // With the depth reading switched on, a squat that reaches depth is called good as before
+        val deepSquat = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, setupHoldSec = 1.5, interRepPauseSec = 1.5)
+        val withReading = run(app(LiftType.BACK_SQUAT, countAloud = false, thresholds = PHONE_DEPTH_ON), frames(deepSquat))
+        assertTrue(
+            "reading on, deep squat: ${withReading.summary.repCards.map { it.faultIds }} ${withReading.spoken.map { it.text }}",
+            withReading.spoken.any { it.eventOrFaultId == "CLEAN_REP" }
+        )
+        val byDefault = run(app(LiftType.BACK_SQUAT, countAloud = false), frames(deepSquat))
+        assertEquals("by default the same squat is not: ${byDefault.spoken.map { it.text }}", listOf("SET_READY"), byDefault.spoken.map { it.eventOrFaultId })
     }
 
     // ---- SEG-5 / CUE-4: the pause between reps ----

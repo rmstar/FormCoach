@@ -56,20 +56,38 @@ data class PhaseTimestamps(
      * GEM-3 & REC-5: The 4 key phase-still instants per rep in raw recording time t_rec:
      * (1) setup/rep start, (2) first 150 ms of concentric, (3) mid-point (bar-at-knee / bottom / mid-press), (4) lockout.
      */
-    fun keyframeInstantsMs(): List<Long> = if (bottomMs != null) {
+    fun keyframeInstantsMs(): List<Long> = keyframes().map { it.timestampMs }
+
+    /**
+     * GEM-3: the same four instants, each with the label of the moment it is. A lift with a bottom (squat, bench,
+     * a deadlift counted from the top) has them in time order, and the picture taken at the bottom is the one
+     * labelled as the bottom. Until M_DEPTH2 the labels were given by position in the list, which on those lifts
+     * called the bottom picture the start of the way up and the next picture the bottom.
+     */
+    fun keyframes(): List<RepKeyframe> = if (bottomMs != null) {
         listOf(
-            repStartMs,
-            bottomMs,
-            minOf(concentricStartMs + 200L, lockoutMs),
-            lockoutMs
-        ).sorted()
+            RepKeyframe(RepKeyframe.SETUP_START, repStartMs),
+            RepKeyframe(RepKeyframe.MID_POINT_OR_BOTTOM, bottomMs),
+            RepKeyframe(RepKeyframe.EARLY_CONCENTRIC, minOf(concentricStartMs + 200L, lockoutMs)),
+            RepKeyframe(RepKeyframe.LOCKOUT, lockoutMs)
+        ).sortedBy { it.timestampMs }
     } else {
         listOf(
-            repStartMs,
-            minOf(concentricStartMs + 150L, lockoutMs),
-            midPointMs,
-            lockoutMs
+            RepKeyframe(RepKeyframe.SETUP_START, repStartMs),
+            RepKeyframe(RepKeyframe.EARLY_CONCENTRIC, minOf(concentricStartMs + 150L, lockoutMs)),
+            RepKeyframe(RepKeyframe.MID_POINT_OR_BOTTOM, midPointMs),
+            RepKeyframe(RepKeyframe.LOCKOUT, lockoutMs)
         )
+    }
+}
+
+/** GEM-3: one keyframe of a rep: which moment it is ([label]) and when (raw recording time). */
+data class RepKeyframe(val label: String, val timestampMs: Long) {
+    companion object {
+        const val SETUP_START = "setup_start"
+        const val EARLY_CONCENTRIC = "early_concentric"
+        const val MID_POINT_OR_BOTTOM = "mid_point_or_bottom"
+        const val LOCKOUT = "lockout"
     }
 }
 

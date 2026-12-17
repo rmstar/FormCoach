@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertTextEquals
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.overlay.FaultEvidenceCalculator
@@ -68,5 +69,47 @@ class IssueDrawingGateRobolectricTest {
         assertEquals(1, composeRule.onAllNodesWithText("Yours").fetchSemanticsNodes().size)
         assertEquals(1, composeRule.onAllNodesWithText("Target").fetchSemanticsNodes().size)
         assertEquals(1, composeRule.onAllNodesWithText("dashed green center line", substring = true).fetchSemanticsNodes().size)
+    }
+
+    // ---- DPT-4 (M_DEPTH2): the squat depth picture on a Coach-tab card ----
+
+    private val sideFrames = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 1))
+    private val sideBottom = sideFrames.maxBy { it.imageLandmark(LandmarkIndex.LEFT_HIP).y }
+
+    private fun showDepthCard(thresholds: ThresholdConfig) {
+        composeRule.setContent {
+            IssueBeforeAndFaultComparisonCard(
+                faultId = "SQ-1",
+                repLabel = "Example: Rep 2",
+                startFrame = sideFrames.first(),
+                faultFrame = sideBottom,
+                overlaySpec = null,
+                videoFile = null,
+                thresholds = thresholds,
+                drawingHiddenReason = FaultEvidenceCalculator.drawingHiddenReason("SQ-1", CameraViewAngle.SIDE, thresholds)
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `DPT-4 a depth issue shows no depth picture while the phone does not measure squat depth`() {
+        showDepthCard(ThresholdConfig.DEFAULTS)
+        composeRule.onNodeWithTag("issue_drawing_hidden_reason")
+            .assertTextEquals("The phone does not measure squat depth, so nothing is drawn for this.")
+        // No line at knee height to explain: no red/green legend and no "parallel line" instruction
+        assertTrue(composeRule.onAllNodesWithText("Yours").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Target").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("dashed green parallel line", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("knee height", substring = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `DPT-4 with the phone's depth reading switched on the depth picture and its legend are shown as before`() {
+        showDepthCard(PHONE_DEPTH_ON)
+        assertTrue(composeRule.onAllNodesWithTag("issue_drawing_hidden_reason").fetchSemanticsNodes().isEmpty())
+        assertEquals(1, composeRule.onAllNodesWithText("Yours").fetchSemanticsNodes().size)
+        assertEquals(1, composeRule.onAllNodesWithText("Target").fetchSemanticsNodes().size)
+        assertEquals(1, composeRule.onAllNodesWithText("dashed green parallel line", substring = true).fetchSemanticsNodes().size)
     }
 }

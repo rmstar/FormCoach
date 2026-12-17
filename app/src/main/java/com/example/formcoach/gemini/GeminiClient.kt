@@ -23,12 +23,14 @@ import com.example.formcoach.core.gemini.PlateLocatorResponse
 import com.example.formcoach.core.gemini.PostRepEnrichmentContract
 import com.example.formcoach.core.gemini.PostRepEnrichmentDto
 import com.example.formcoach.core.gemini.PreviousSetContext
+import com.example.formcoach.core.gemini.SquatDepthContext
 import com.example.formcoach.core.gemini.SseStreamChunkParser
 import com.example.formcoach.core.gemini.StreamingSummaryExtractor
 import com.example.formcoach.core.gemini.UsageMetadata
 import com.example.formcoach.core.gemini.ValidatedIssue
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.SetRuleEvaluation
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.RecordingTimeMapping
@@ -91,6 +93,11 @@ data class DebriefRequest(
      */
     val previousSet: PreviousSetContext? = null,
     val customPromptAddendum: String? = null,
+    /**
+     * DPT-3 / GEM-2: the lifter's squat depth standard and whether the phone measured depth; null for every lift
+     * but the squat. Written into the request once, after the kinematic JSON.
+     */
+    val squatDepth: SquatDepthContext? = null,
     /** SEG-2 count-only fallback: reps counted without measurements (0 = not used); only shapes the rules-only fallback text. */
     val countOnlyRepCount: Int = 0,
     /** Set for a poorly tracked set: fraction of the set in which the lifter was not tracked. */
@@ -349,10 +356,17 @@ object RulesOnlyReportBuilder {
         }
 
         val allDetectedFaultIds = (groupedByFaultId.keys + ruleEvaluation.setLevelFaults.map { it.faultId }).toSet()
+        // DPT-4: squat depth is not praised when the phone did not measure it
+        val notMeasuredFaultIds = if (ruleEvaluation.repEvaluations.any { SquatDepthNotMeasured.appliesTo(it.notEvaluated) }) {
+            setOf(SquatDepthNotMeasured.FAULT_ID)
+        } else {
+            emptySet()
+        }
         val positives = FaultDisplayNames.positiveHighlightsForSet(
             liftType = liftType,
             repCount = repCount,
-            detectedFaultIds = allDetectedFaultIds
+            detectedFaultIds = allDetectedFaultIds,
+            notMeasuredFaultIds = notMeasuredFaultIds
         )
 
         val nextFocus = issues.firstOrNull()?.let {
@@ -434,7 +448,8 @@ object GeminiRequestPayloadBuilder {
                 sampledFps = request.samplingFps,
                 kinematicJson = request.kinematicJson,
                 previousSet = request.previousSet,
-                customPromptAddendum = request.customPromptAddendum
+                customPromptAddendum = request.customPromptAddendum,
+                squatDepth = request.squatDepth
             )
         )
 
@@ -610,7 +625,8 @@ object GeminiRequestPayloadBuilder {
                 sampledFps = request.samplingFps,
                 kinematicJson = request.kinematicJson,
                 previousSet = request.previousSet,
-                customPromptAddendum = request.customPromptAddendum
+                customPromptAddendum = request.customPromptAddendum,
+                squatDepth = request.squatDepth
             )
         )
         val previewJson = buildJsonObject {

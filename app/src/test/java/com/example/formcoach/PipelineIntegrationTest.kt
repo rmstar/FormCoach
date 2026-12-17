@@ -235,6 +235,8 @@ class PipelineIntegrationTest {
                     rawVideoFile = rawVideo,
                     preRecordedFrames = frames,
                     overrideScalePxPerCm = spec.scalePxPerCm,
+                    // DPT-1: the squat's depth flag (SQ-1) flows into Room with the phone's reading switched on
+                    thresholds = PHONE_DEPTH_ON,
                     appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 0)
                 )
             )
@@ -495,6 +497,8 @@ class PipelineIntegrationTest {
                     rawVideoFile = rawVideo,
                     preRecordedFrames = frames,
                     overrideScalePxPerCm = spec.scalePxPerCm,
+                    // DPT-1 / Section 15: this row is the phone's depth reading, so it runs with the reading switched on
+                    thresholds = PHONE_DEPTH_ON,
                     appSettings = ModelAndAppSettings(retainUntrimmedRecordingHours = 24)
                 )
             )

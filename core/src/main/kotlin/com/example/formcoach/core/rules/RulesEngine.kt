@@ -67,6 +67,27 @@ data class SetRuleEvaluation(
 )
 
 /**
+ * DPT-1: squat depth (SQ-1) while the phone does not measure it ([ThresholdConfig.phoneMeasuresSquatDepth] off, the
+ * default since M_DEPTH2). Every squat rep then carries this entry in its "not evaluated" list; the rep card
+ * (DPT-2), the AI review request (DPT-3) and the spoken coach (DPT-5) all read it from there.
+ */
+object SquatDepthNotMeasured {
+    const val FAULT_ID = "SQ-1"
+    const val REASON = "depth_not_measured"
+
+    /** The entry as the app stores it with a rep (`reps.not_evaluated`): fault id, a colon, the reason. */
+    const val STORED_ENTRY = "$FAULT_ID:$REASON"
+
+    val ENTRY = NotEvaluatedReason(FAULT_ID, REASON)
+
+    fun appliesTo(notEvaluated: List<NotEvaluatedReason>): Boolean =
+        notEvaluated.any { it.faultId == FAULT_ID && it.reason == REASON }
+
+    /** [storedNotEvaluated]: the rep's stored "not evaluated" entries. */
+    fun appliesToStored(storedNotEvaluated: List<String>): Boolean = STORED_ENTRY in storedNotEvaluated
+}
+
+/**
  * Deterministic rules engine (PRD Section 7: DL-1..13, SQ-1..10, BP-1..9, OP-1..6, BASE-1..3).
  * Respects visibility gating (POSE-5), evaluates checks over phase windows (POSE-13),
  * and never attempts landmark detection for visual-only faults (DL-12, SQ-8, SQ-9, BP-8, BP-9).
@@ -787,7 +808,18 @@ object RulesEngine {
             .ifEmpty { rep.frames }
 
         // SQ-1: Depth short at bottom (sagittal / straight-on only; foreshortened on 45° oblique pitch)
-        if (cameraViewAngle == CameraViewAngle.OBLIQUE) {
+        if (!thresholds.phoneMeasuresSquatDepth) {
+            // DPT-1: the phone does not measure squat depth, on any squat variation (a box squat's missed touch
+            // is the same reading) or from any camera view. The rep says so; it is neither flagged nor passed.
+            notEval += SquatDepthNotMeasured.ENTRY
+            // CUE-7 is left as it was: a rep whose hip and knee were not seen at the bottom still tells the
+            // confidence gate so, as the depth check did.
+            if (cameraViewAngle != CameraViewAngle.OBLIQUE &&
+                bottomWindow.none { Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds) != null }
+            ) {
+                notEval += NotEvaluatedReason(SquatDepthNotMeasured.FAULT_ID, "occlusion")
+            }
+        } else if (cameraViewAngle == CameraViewAngle.OBLIQUE) {
             notEval += NotEvaluatedReason("SQ-1", "oblique_view")
         } else {
             val depthsBelowKnee = bottomWindow.mapNotNull {

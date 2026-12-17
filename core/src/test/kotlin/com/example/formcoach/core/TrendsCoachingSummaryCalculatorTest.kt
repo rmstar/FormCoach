@@ -236,4 +236,44 @@ class TrendsCoachingSummaryCalculatorTest {
         assertEquals("On 1 of 3 reps", summary.focusForNextSet.first().context)
         assertTrue(summary.focusForNextSet.first().correctionCue.contains("Sit deeper", ignoreCase = true))
     }
+
+    @Test
+    fun `DPT-4 squat depth is not written as a strength while the phone does not measure it`() {
+        val baseTs = 1_720_000_000_000L
+        fun squatSet(id: Long, hoursLater: Long) = TrendSetInput(
+            setId = id, sessionId = id, createdAtMs = baseTs + hoursLater * 3_600_000L,
+            liftType = LiftType.BACK_SQUAT, variant = LiftVariant.HIGH_BAR,
+            reps = listOf(makeRep(1), makeRep(2), makeRep(3))
+        )
+        for (sets in listOf(listOf(squatSet(10L, 0)), listOf(squatSet(10L, 0), squatSet(11L, 1), squatSet(12L, 2)))) {
+            val report = LongitudinalTrendsCalculator.buildReport(
+                sets = sets, nowMs = baseTs + 7_200_000L * 2, liftFilter = LiftType.BACK_SQUAT, variantFilter = LiftVariant.HIGH_BAR
+            )
+            val n = sets.size
+            // With the reading on the line is written, as before
+            val measured = TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap(), phoneMeasuresSquatDepth = true)
+            assertTrue("$n set(s), reading on: ${measured.whatYouDidWell}", measured.whatYouDidWell.any { it.contains("consistent squat depth") })
+            // Off: no depth line, and the squat's other strengths are still there
+            val notMeasured = TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap(), phoneMeasuresSquatDepth = false)
+            assertTrue("$n set(s), not measured: ${notMeasured.whatYouDidWell}", notMeasured.whatYouDidWell.none { it.contains("depth", ignoreCase = true) })
+            assertTrue(notMeasured.whatYouDidWell.any { it.contains("heels", ignoreCase = true) })
+            // The app's default is "not measured"
+            assertEquals(notMeasured.whatYouDidWell, TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap()).whatYouDidWell)
+            assertEquals(measured.focusForNextSet, notMeasured.focusForNextSet)
+        }
+        // Another lift's strengths do not depend on the squat's switch
+        val deadlifts = listOf(
+            TrendSetInput(
+                setId = 20L, sessionId = 20L, createdAtMs = baseTs, liftType = LiftType.DEADLIFT, variant = LiftVariant.CONVENTIONAL,
+                reps = listOf(makeRep(1), makeRep(2))
+            )
+        )
+        val deadliftReport = LongitudinalTrendsCalculator.buildReport(
+            sets = deadlifts, nowMs = baseTs + 10_000L, liftFilter = LiftType.DEADLIFT, variantFilter = LiftVariant.CONVENTIONAL
+        )
+        assertEquals(
+            TrendsCoachingSummaryCalculator.buildSummary(deadliftReport, emptyMap(), phoneMeasuresSquatDepth = true).whatYouDidWell,
+            TrendsCoachingSummaryCalculator.buildSummary(deadliftReport, emptyMap(), phoneMeasuresSquatDepth = false).whatYouDidWell
+        )
+    }
 }

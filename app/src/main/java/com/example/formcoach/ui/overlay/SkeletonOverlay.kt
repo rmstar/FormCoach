@@ -81,6 +81,14 @@ import java.util.Locale
  * - Phase color ring (setup amber / eccentric blue / concentric green / lockout white)
  * - Large rep counter (>= 48 sp per Section 11.1), last cue text (>= 32 sp), low-confidence glyph, recording indicator
  */
+/**
+ * OVL-1 / DPT-4: whether the squat's knee-height depth line is drawn (live and in playback). Never while the phone
+ * does not measure squat depth: the line compares the phone's hip point with knee height, which is the reading
+ * that is switched off.
+ */
+internal fun squatDepthLineShown(liftType: LiftType, mutedForIssue: Boolean, thresholds: ThresholdConfig): Boolean =
+    liftType == LiftType.BACK_SQUAT && !mutedForIssue && thresholds.phoneMeasuresSquatDepth
+
 @Composable
 fun SkeletonOverlay(
     frame: PoseFrame?,
@@ -143,7 +151,8 @@ fun SkeletonOverlay(
 
             // 2. Squat depth line at target hip-crease depth (turns green when target depth is met);
             //    hidden while an issue drawing is shown so only the issue's red / green colors remain
-            if (liftType == LiftType.BACK_SQUAT && !mutedForIssue) {
+            //    DPT-4: not drawn at all while the phone does not measure squat depth
+            if (squatDepthLineShown(liftType, mutedForIssue, thresholds)) {
                 val kneeOff = lmOffset(SideLandmarkIndices.knee(nearSide))
                 val hipOff = lmOffset(SideLandmarkIndices.hip(nearSide))
                 if (kneeOff != null && hipOff != null) {

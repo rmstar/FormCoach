@@ -1,8 +1,10 @@
 package com.example.formcoach.core.trends
 
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.CoachReportIssueDto
 import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import java.util.Locale
 import kotlin.math.max
 import kotlinx.serialization.Serializable
@@ -72,9 +74,15 @@ object TrendsCoachingSummaryCalculator {
         val setIds: MutableSet<Long> = linkedSetOf()
     )
 
+    /**
+     * DPT-4: [phoneMeasuresSquatDepth] is the depth switch ([ThresholdConfig.phoneMeasuresSquatDepth]). While it is
+     * off the phone's "consistent squat depth" strength is not written: the sets were not checked for depth, or
+     * were checked with the reading that is no longer trusted.
+     */
     fun buildSummary(
         report: LongitudinalTrendReport,
-        reportsBySetId: Map<Long, SetCoachingReportInput> = emptyMap()
+        reportsBySetId: Map<Long, SetCoachingReportInput> = emptyMap(),
+        phoneMeasuresSquatDepth: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatDepth
     ): TrendsCoachingSummary {
         val sets = report.chronologicalSets
         if (sets.isEmpty()) {
@@ -231,7 +239,8 @@ object TrendsCoachingSummaryCalculator {
             totalRepCount = totalRepCount,
             aiReports = aiReports,
             detectedFaultIds = detectedFaultIdsAcrossSets,
-            setsWithFaultById = setsWithFaultById
+            setsWithFaultById = setsWithFaultById,
+            phoneMeasuresSquatDepth = phoneMeasuresSquatDepth
         )
 
         val fallbackCue = if (focusItems.isEmpty()) {
@@ -257,7 +266,8 @@ object TrendsCoachingSummaryCalculator {
         totalRepCount: Int,
         aiReports: List<SetCoachingReportInput>,
         detectedFaultIds: Set<String>,
-        setsWithFaultById: Map<String, Set<Long>>
+        setsWithFaultById: Map<String, Set<Long>>,
+        phoneMeasuresSquatDepth: Boolean
     ): List<String> {
         val result = mutableListOf<String>()
 
@@ -315,7 +325,8 @@ object TrendsCoachingSummaryCalculator {
                 setCount = setCount,
                 totalRepCount = totalRepCount,
                 detectedFaultIds = detectedFaultIds,
-                setsWithFaultById = setsWithFaultById
+                setsWithFaultById = setsWithFaultById,
+                phoneMeasuresSquatDepth = phoneMeasuresSquatDepth
             )
             for (item in mechanicalPositives) {
                 if (result.size >= 3) break
@@ -361,10 +372,13 @@ object TrendsCoachingSummaryCalculator {
         setCount: Int,
         totalRepCount: Int,
         detectedFaultIds: Set<String>,
-        setsWithFaultById: Map<String, Set<Long>>
+        setsWithFaultById: Map<String, Set<Long>>,
+        phoneMeasuresSquatDepth: Boolean
     ): List<String> {
+        // DPT-4: squat depth is not praised while the phone does not measure it
+        val notMeasuredFaultIds = if (phoneMeasuresSquatDepth) emptySet() else setOf(SquatDepthNotMeasured.FAULT_ID)
         if (setCount == 1) {
-            return FaultDisplayNames.positiveHighlightsForSet(liftType, totalRepCount, detectedFaultIds)
+            return FaultDisplayNames.positiveHighlightsForSet(liftType, totalRepCount, detectedFaultIds, notMeasuredFaultIds)
         }
         val scopePhrase = "across all $setCount sets"
         fun cleanPhraseFor(vararg faultIds: String): String? {
@@ -400,8 +414,10 @@ object TrendsCoachingSummaryCalculator {
                     }
                 }
                 LiftType.BACK_SQUAT -> {
-                    cleanPhraseFor("SQ-1")?.let {
-                        add("Hit solid, consistent squat depth $it.")
+                    if (SquatDepthNotMeasured.FAULT_ID !in notMeasuredFaultIds) {
+                        cleanPhraseFor("SQ-1")?.let {
+                            add("Hit solid, consistent squat depth $it.")
+                        }
                     }
                     cleanPhraseFor("SQ-4")?.let {
                         add("Kept heels planted with balanced foot pressure $it.")

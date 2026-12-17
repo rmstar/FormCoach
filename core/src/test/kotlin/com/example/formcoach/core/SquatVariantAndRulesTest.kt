@@ -206,7 +206,8 @@ class SquatVariantAndRulesTest {
             scalePxPerCm = 3.5,
             squatDepthMode = SquatDepthMode.COMPETITION,
             variant = clsBox.detectedVariant,
-            estimatedBoxDepthBelowKneeCm = clsBox.estimatedBoxDepthBelowKneeCm
+            estimatedBoxDepthBelowKneeCm = clsBox.estimatedBoxDepthBelowKneeCm,
+            thresholds = PHONE_DEPTH_ON // DPT-1: the box's missed touch is the phone's depth reading
         )
         // Reps 1, 2, 4 touched the parallel box -> ZERO SQ-1 false positives! Rep 3 stopped above the box -> SQ-1 flagged!
         assertFalse(boxEval.repEvaluations[0].faults.any { it.faultId == "SQ-1" })
@@ -339,6 +340,7 @@ class SquatVariantAndRulesTest {
             liftType = LiftType.BACK_SQUAT,
             cueTimingMode = CueTimingMode.MODE_A,
             initialScalePxPerCm = 3.5,
+            thresholds = PHONE_DEPTH_ON, // DPT-1: the rep card's depth cue needs the phone's reading
             requireGreenFramingForAutoArm = false
         )
         touchAndGoHighFrames.forEach { liveNoPause.processFrame(it) }
@@ -415,7 +417,8 @@ class SquatVariantAndRulesTest {
             liftType = LiftType.BACK_SQUAT,
             nearSide = locOblique.nearSide,
             scalePxPerCm = locOblique.scalePxPerCm,
-            cameraViewAngle = CameraViewAngle.OBLIQUE
+            cameraViewAngle = CameraViewAngle.OBLIQUE,
+            thresholds = PHONE_DEPTH_ON // DPT-1: with the reading on, an angled view is the reason depth is not checked
         )
         assertTrue(obliqueEval.repEvaluations.all { r -> r.notEvaluated.any { it.faultId == "SQ-1" && it.reason == "oblique_view" } })
         val kinPayload = com.example.formcoach.core.gemini.KinematicJsonBuilder.buildPayload(

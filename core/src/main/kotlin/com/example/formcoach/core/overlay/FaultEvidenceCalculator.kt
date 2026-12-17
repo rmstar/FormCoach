@@ -1,6 +1,7 @@
 package com.example.formcoach.core.overlay
 
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.Geometry
@@ -43,12 +44,34 @@ object FaultEvidenceCalculator {
      * side camera. From there the offset between hips and feet is mostly perspective, so a centre line and a
      * "shifted" marker would look like a measurement that was never taken. Returns the plain-English reason to
      * show instead, or null when the drawing is valid for this camera angle.
+     *
+     * DPT-4 (2026-12-17): the same holds for the squat depth picture while the phone does not measure depth.
      */
-    fun drawingHiddenReason(faultId: String, cameraViewAngle: CameraViewAngle): String? =
-        if (faultId.trim().uppercase() in FRONT_OR_BACK_ONLY_DRAWINGS && cameraViewAngle != CameraViewAngle.FRONT_REAR) {
-            FRONT_OR_BACK_ONLY_REASON
+    fun drawingHiddenReason(
+        faultId: String,
+        cameraViewAngle: CameraViewAngle,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): String? {
+        val id = faultId.trim().uppercase()
+        return when {
+            // DPT-4: the depth picture (a line at knee height and an arrow from the phone's hip point) is the phone's
+            // depth reading. While that is not measured, a depth issue is shown with the frame and this reason.
+            id == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth -> RepAnnotationBuilder.DEPTH_NOT_MEASURED_REASON
+            id in FRONT_OR_BACK_ONLY_DRAWINGS && cameraViewAngle != CameraViewAngle.FRONT_REAR -> FRONT_OR_BACK_ONLY_REASON
+            else -> null
+        }
+    }
+
+    /**
+     * DPT-4: a stored drawing as it may be shown now. While the phone does not measure squat depth, a depth drawing
+     * an older build stored with a set (knee-height line, arrow and "short by" number, all from the phone's hip
+     * reading) is reduced to its title.
+     */
+    fun presentable(spec: FaultEvidenceOverlaySpec, thresholds: ThresholdConfig): FaultEvidenceOverlaySpec =
+        if (spec.faultId.trim() == SquatDepthNotMeasured.FAULT_ID && !spec.isVisualOnly && !thresholds.phoneMeasuresSquatDepth) {
+            FaultEvidenceOverlaySpec(faultId = spec.faultId, title = spec.title, isVisualOnly = false)
         } else {
-            null
+            spec
         }
 
     fun isVisualOnlyFault(
@@ -91,7 +114,10 @@ object FaultEvidenceCalculator {
             return buildFrontPressBarTiltSpec(normalizedId, issueTitle, currentFrame, safeScale, thresholds)
         }
 
-        if (isVisualOnlyFault(normalizedId, cameraViewAngle)) {
+        // DPT-4: while the phone does not measure squat depth, a depth issue is one seen in the video: it is shown
+        // as a visual assessment, with no knee-height line, arrow or number from the phone's hip reading.
+        val depthNotMeasured = normalizedId == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth
+        if (isVisualOnlyFault(normalizedId, cameraViewAngle) || depthNotMeasured) {
             return buildVisualOnlySpec(
                 faultId = normalizedId,
                 title = issueTitle,
@@ -1239,6 +1265,12 @@ object FaultEvidenceCalculator {
                 "Lower back",
                 Point2D((shoulder.x + hip.x) * 0.5, (shoulder.y + hip.y) * 0.55),
                 0.14,
+                0.14
+            )
+            SquatDepthNotMeasured.FAULT_ID -> RegionBox(
+                "Hips & knees",
+                Point2D((hip.x + knee.x) * 0.5, (hip.y + knee.y) * 0.5),
+                0.18,
                 0.14
             )
             "SQ-8" -> RegionBox("Knees", knee, 0.14, 0.12)

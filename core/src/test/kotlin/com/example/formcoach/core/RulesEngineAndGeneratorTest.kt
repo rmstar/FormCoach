@@ -132,11 +132,13 @@ class RulesEngineAndGeneratorTest {
 
         for (anth in Anthropometry.entries) {
             for ((faultId, negBoundary, posBoundary) in cases) {
+                // DPT-1: the depth rule (SQ-1) is checked with the phone's reading switched on
                 val negResult = runSetAndEvaluate(
                     liftType = LiftType.BACK_SQUAT,
                     anthropometry = anth,
                     repCount = 1,
-                    faults = listOf(FaultInjection(faultId, negBoundary))
+                    faults = listOf(FaultInjection(faultId, negBoundary)),
+                    thresholds = PHONE_DEPTH_ON
                 )
                 assertFalse("Expected $faultId NOT to trigger at $negBoundary ($anth), got $negResult", faultId in negResult)
 
@@ -144,7 +146,8 @@ class RulesEngineAndGeneratorTest {
                     liftType = LiftType.BACK_SQUAT,
                     anthropometry = anth,
                     repCount = 1,
-                    faults = listOf(FaultInjection(faultId, posBoundary))
+                    faults = listOf(FaultInjection(faultId, posBoundary)),
+                    thresholds = PHONE_DEPTH_ON
                 )
                 assertTrue("Expected $faultId TO trigger at $posBoundary ($anth), got $posResult", faultId in posResult)
             }
@@ -155,9 +158,18 @@ class RulesEngineAndGeneratorTest {
             liftType = LiftType.BACK_SQUAT,
             repCount = 1,
             faults = listOf(FaultInjection("SQ-1", 0.8)),
-            squatDepthMode = SquatDepthMode.PARALLEL
+            squatDepthMode = SquatDepthMode.PARALLEL,
+            thresholds = PHONE_DEPTH_ON
         )
         assertFalse("SQ-1" in parallelPass)
+        val parallelFail = runSetAndEvaluate(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 1,
+            faults = listOf(FaultInjection("SQ-1", -3.0)),
+            squatDepthMode = SquatDepthMode.PARALLEL,
+            thresholds = PHONE_DEPTH_ON
+        )
+        assertTrue("a rep 3 cm above the knee is high by the Parallel standard too", "SQ-1" in parallelFail)
 
         // SQ-10 velocity loss across set
         val sq10Pos = runSetAndEvaluate(

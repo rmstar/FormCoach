@@ -38,7 +38,7 @@ class VideoAnnotationAndFaultMomentTest {
 
     private data class Run(val localized: LocalizedSetResult, val rep: SegmentedRep, val fault: DetectedFault?)
 
-    private fun run(lift: LiftType, faultId: String, magnitude: Double): Run {
+    private fun run(lift: LiftType, faultId: String, magnitude: Double, thresholds: ThresholdConfig = t): Run {
         val spec = SyntheticSetSpec(liftType = lift, repCount = 1, injectedFaults = listOf(FaultInjection(faultId, magnitude)))
         val localized = SetLocalizer.localizeAndSegment(
             rawFrames = SyntheticLiftGenerator.generateRawFrames(spec),
@@ -47,7 +47,7 @@ class VideoAnnotationAndFaultMomentTest {
             overrideScalePxPerCm = spec.scalePxPerCm
         )
         val reps = localized.stateMachineSnapshot.completedReps
-        val eval = RulesEngine.evaluateSet(reps, lift, localized.nearSide, localized.scalePxPerCm, spec.anthropometry.heightCm)
+        val eval = RulesEngine.evaluateSet(reps, lift, localized.nearSide, localized.scalePxPerCm, spec.anthropometry.heightCm, thresholds = thresholds)
         val fault = eval.repEvaluations.flatMap { it.faults }.firstOrNull { it.faultId == faultId }
         return Run(localized, reps.first { it.counted }, fault)
     }
@@ -179,20 +179,20 @@ class VideoAnnotationAndFaultMomentTest {
         )
         assertTrue(ao.hasDrawing)
 
-        // SQ-1 depth short at the bottom
-        val sq1 = run(LiftType.BACK_SQUAT, "SQ-1", 0.8)
+        // SQ-1 depth short at the bottom, with the phone's depth reading switched on (DPT-1)
+        val sq1 = run(LiftType.BACK_SQUAT, "SQ-1", 0.8, thresholds = PHONE_DEPTH_ON)
         val fs = sq1.fault!!
         assertEquals("cm", fs.metricUnit)
         val ms = fs.momentTimestampMs!!
         val asq = RepAnnotationBuilder.build(
             "SQ-1", sq1.rep.frames, sq1.rep.phaseTimestamps, frameAt(sq1.rep, ms), ms, sq1.localized.nearSide,
-            sq1.localized.scalePxPerCm, t, fs.measuredValue, fs.thresholdUsed
+            sq1.localized.scalePxPerCm, PHONE_DEPTH_ON, fs.measuredValue, fs.thresholdUsed
         )
         assertTrue(asq.metricsText!!.endsWith("— estimate"))
         assertTrue(asq.texts.any { it.text == "Knee level" })
         val above = RepAnnotationBuilder.build(
             "SQ-1", sq1.rep.frames, sq1.rep.phaseTimestamps, frameAt(sq1.rep, ms), ms, sq1.localized.nearSide,
-            sq1.localized.scalePxPerCm, t, -3.0, 0.0
+            sq1.localized.scalePxPerCm, PHONE_DEPTH_ON, -3.0, 0.0
         )
         assertTrue(above.metricsText!!.contains("about 3 cm above") && above.metricsText!!.contains("needs knee level"))
 

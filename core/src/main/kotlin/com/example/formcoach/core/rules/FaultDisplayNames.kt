@@ -703,11 +703,15 @@ object FaultDisplayNames {
 
     /**
      * Generates concrete, encouraging lift-specific positive habits to reinforce what the lifter did well.
+     *
+     * DPT-4: a check the phone did not make ([notMeasuredFaultIds]) is never praised. A fault that was not flagged
+     * because it was not measured is not a strength: squat depth (SQ-1) while the phone does not measure it.
      */
     fun positiveHighlightsForSet(
         liftType: LiftType,
         repCount: Int,
-        detectedFaultIds: Set<String>
+        detectedFaultIds: Set<String>,
+        notMeasuredFaultIds: Set<String> = emptySet()
     ): List<String> {
         if (repCount <= 0) {
             return listOf("Good camera check — step fully into view so every rep can be tracked.")
@@ -732,7 +736,7 @@ object FaultDisplayNames {
                     }
                 }
                 LiftType.BACK_SQUAT -> {
-                    if ("SQ-1" !in detectedFaultIds) {
+                    if ("SQ-1" !in detectedFaultIds && "SQ-1" !in notMeasuredFaultIds) {
                         add("Hit solid, consistent squat depth across $repWord.")
                     }
                     if ("SQ-4" !in detectedFaultIds) {

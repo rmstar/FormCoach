@@ -71,6 +71,7 @@ import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.ui.overlay.RepAnnotationOverlay
 import com.example.formcoach.ui.overlay.SkeletonOverlay
+import com.example.formcoach.ui.overlay.squatDepthLineShown
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -733,10 +734,11 @@ fun SnippetVideoPlayer(
                             dotColor = Color(0xFF38BDF8),
                             text = "Dashed blue line: vertical balance line over mid-foot"
                         )
-                        if (liftType == LiftType.BACK_SQUAT) {
+                        // DPT-4: the depth line is listed only when it is drawn (the phone's depth reading switched on)
+                        if (squatDepthLineShown(liftType, mutedForIssue = false, thresholds = thresholds)) {
                             OverlayLegendRow(
                                 dotColor = Color(0xFF00E676),
-                                text = "Squat depth line: turns green once hip passes knee height"
+                                text = SQUAT_DEPTH_LINE_LEGEND
                             )
                         }
                         if (hasReferenceGhostAvailable) {
@@ -757,6 +759,9 @@ fun SnippetVideoPlayer(
         }
     }
 }
+
+/** OVL-1: the legend's line for the squat's knee-height depth line. */
+internal const val SQUAT_DEPTH_LINE_LEGEND = "Squat depth line: turns green once hip passes knee height"
 
 @Composable
 private fun OverlayLegendRow(

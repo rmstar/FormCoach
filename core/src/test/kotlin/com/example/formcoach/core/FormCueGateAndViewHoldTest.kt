@@ -24,6 +24,7 @@ import com.example.formcoach.core.pose.TrackingCheckResult
 import com.example.formcoach.core.pose.TrackingCheckVerdict
 import com.example.formcoach.core.rules.DetectedFault
 import com.example.formcoach.core.rules.RepRuleEvaluation
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.state.RepPhase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,7 +64,8 @@ class FormCueGateAndViewHoldTest {
 
         val frontSquat = gate(standing(LiftType.BACK_SQUAT, CameraViewAngle.FRONT_REAR), LiftType.BACK_SQUAT)
         assertTrue(frontSquat.cuesOn)
-        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR, frontSquat.debriefNote)
+        // DPT-4: by default the phone does not measure squat depth, and the note does not name it
+        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED, frontSquat.debriefNote)
         assertEquals(CameraViewAngle.FRONT_REAR, frontSquat.viewAngle)
 
         val frontPress = gate(standing(LiftType.OVERHEAD_PRESS, CameraViewAngle.FRONT_REAR), LiftType.OVERHEAD_PRESS)
@@ -314,5 +316,58 @@ class FormCueGateAndViewHoldTest {
         assertTrue(fromSide.shouldSpeak)
         assertEquals(CueLibrary.entryFor("SQ-1")!!.betweenRepCue, fromSide.textToSpeak)
         assertEquals(0.5, ThresholdConfig.DEFAULTS.frmFormCueGateSettleSec, 1e-9)
+    }
+
+    // ---- DPT-5: a squat rep whose depth was not measured is not called good ----
+
+    /** A squat rep as the rules hand it over while the phone does not measure depth (DPT-1). */
+    private fun CueArbiter.afterUncheckedRep(n: Int, vararg faults: DetectedFault) = onRepCompleted(
+        timestampMs = 1000L * n,
+        repEval = RepRuleEvaluation(n, true, false, faults.toList(), listOf(SquatDepthNotMeasured.ENTRY)),
+        inDetectedPause = true,
+        framingGreen = true,
+        poseFps = 30.0,
+        landmarksValid = true,
+        heldFaultIds = setOf("SQ-1")
+    )
+
+    @Test
+    fun `DPT-5 a squat rep with no flag is not called good while depth is not measured, and Better is still said`() {
+        val arbiter = CueArbiter(cueTimingMode = CueTimingMode.MODE_A, positiveReinforcementEnabled = true)
+        // No flag, depth not measured: nothing is said, nothing goes on the rep card, and the log says why
+        val unchecked = arbiter.afterUncheckedRep(1)
+        assertFalse(unchecked.shouldSpeak)
+        assertNull(unchecked.textToSpeak)
+        assertNull(unchecked.repCardCueText)
+        assertFalse(unchecked.lowConfidenceFlag)
+        assertEquals("CLEAN_REP", unchecked.logEntry!!.faultIdOrEvent)
+        assertFalse(unchecked.logEntry!!.delivered)
+        assertEquals(SquatDepthNotMeasured.REASON, unchecked.logEntry!!.suppressedReason)
+
+        // A flagged rep is cued as always
+        val hipsFirst = arbiter.afterUncheckedRep(2, fault("SQ-2", severity = 3))
+        assertTrue(hipsFirst.shouldSpeak)
+        assertEquals(CueLibrary.entryFor("SQ-2")!!.betweenRepCue, hipsFirst.textToSpeak)
+
+        // The next rep put it right: "Better." is about that fault, and is still said
+        val better = arbiter.afterUncheckedRep(3)
+        assertTrue(better.shouldSpeak)
+        assertEquals(CueLibrary.IMPROVED_REP_CUE, better.textToSpeak)
+        assertEquals("IMPROVED:SQ-2", better.logEntry!!.faultIdOrEvent)
+
+        // And the rep after that is, again, not called good
+        val again = arbiter.afterUncheckedRep(4)
+        assertFalse(again.shouldSpeak)
+        assertEquals(SquatDepthNotMeasured.REASON, again.logEntry!!.suppressedReason)
+
+        // A rep that was checked in full (another lift, or the depth reading switched on) is called good as before
+        val checked = CueArbiter(cueTimingMode = CueTimingMode.MODE_A, positiveReinforcementEnabled = true).afterRep(1, held = emptySet())
+        assertTrue(checked.shouldSpeak)
+        assertEquals(CueLibrary.CLEAN_REP_CUE, checked.textToSpeak)
+
+        // With "Good." switched off in Settings there is nothing to withhold, and nothing is logged
+        val quiet = CueArbiter(cueTimingMode = CueTimingMode.MODE_A, positiveReinforcementEnabled = false).afterUncheckedRep(1)
+        assertFalse(quiet.shouldSpeak)
+        assertNull(quiet.logEntry)
     }
 }

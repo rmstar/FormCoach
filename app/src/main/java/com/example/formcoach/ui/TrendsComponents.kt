@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.trends.LongitudinalTrendReport
 import com.example.formcoach.core.trends.SetCoachingReportInput
@@ -259,6 +260,11 @@ fun LongitudinalTrendsHybridSection(
     coachingReportsBySetId: Map<Long, SetCoachingReportInput> = emptyMap(),
     totalMatchingSetsCount: Int = report.chronologicalSets.size,
     displayUnits: LoadUnits = LoadUnits.LB,
+    /**
+     * DPT-4: false while the phone does not measure squat depth ([ThresholdConfig.phoneMeasuresSquatDepth]). The
+     * depth tile, the depth chart and the depth badge are then not shown: they hold the phone's hip reading.
+     */
+    showSquatDepth: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatDepth,
     onOpenSetReview: (Long) -> Unit
 ) {
     val setsChrono = report.chronologicalSets
@@ -303,7 +309,7 @@ fun LongitudinalTrendsHybridSection(
     val totalCleanReps = remember(setsChrono) { setsChrono.sumOf { it.cleanRepCount } }
     val skippedZeroRepCount = (totalMatchingSetsCount - setsChrono.size).coerceAtLeast(0)
     val coachingSummary = remember(report, coachingReportsBySetId) {
-        TrendsCoachingSummaryCalculator.buildSummary(report, coachingReportsBySetId)
+        TrendsCoachingSummaryCalculator.buildSummary(report, coachingReportsBySetId, phoneMeasuresSquatDepth = showSquatDepth)
     }
 
     Column(
@@ -379,7 +385,7 @@ fun LongitudinalTrendsHybridSection(
             )
 
             val sqMeanDepth = report.squatOverallMeanDepthCm
-            if (sqMeanDepth != null && singleLift == LiftType.BACK_SQUAT) {
+            if (showSquatDepth && sqMeanDepth != null && singleLift == LiftType.BACK_SQUAT) {
                 val spread = report.squatOverallDepthStdDevCm ?: 0.0
                 TrendKpiCard(
                     title = "Bottom Squat Depth",
@@ -438,13 +444,14 @@ fun LongitudinalTrendsHybridSection(
 
         // LAYER 2D: Squat Depth Consistency (shown whenever Squat sets have depth measurements)
         val squatSets = setsChrono.filter { it.squatMeanDepthCm != null }
-        if (squatSets.isNotEmpty()) {
+        if (showSquatDepth && squatSets.isNotEmpty()) {
             SquatDepthConsistencyChartCard(squatSets = squatSets)
         }
 
         // LAYER 3: Properly Aligned Set-by-Set Comparison Table
         ComparativeSetLogTableCard(
             sets = report.reverseChronologicalSets,
+            showSquatDepth = showSquatDepth,
             onSelectSet = onOpenSetReview
         )
     }
@@ -1304,6 +1311,7 @@ private fun SquatDepthConsistencyChartCard(
 @Composable
 private fun ComparativeSetLogTableCard(
     sets: List<SetVbtAndTechniqueSummary>,
+    showSquatDepth: Boolean,
     onSelectSet: (Long) -> Unit
 ) {
     val horizScroll = rememberScrollState()
@@ -1349,7 +1357,7 @@ private fun ComparativeSetLogTableCard(
                     TableHeaderCell("Slowdown", width = 74.dp)
                     TableHeaderCell("Peak", width = 64.dp)
                     TableHeaderCell("ROM", width = 62.dp)
-                    TableHeaderCell("Sway / Depth", width = 88.dp)
+                    TableHeaderCell(if (showSquatDepth) "Sway / Depth" else "Sway", width = 88.dp)
                     TableHeaderCell("Cue-Free", width = 68.dp)
                 }
                 HorizontalDivider(color = Color(0xFF2D3748), modifier = Modifier.width(652.dp))
@@ -1357,7 +1365,7 @@ private fun ComparativeSetLogTableCard(
                 sets.forEach { s ->
                     val loadSuffix = s.load?.let { String.format(Locale.US, " • %.0f%s", it, s.units.symbol) } ?: ""
                     val sqDepthCm = s.squatMeanDepthCm
-                    val techMetric = if (s.liftType == LiftType.BACK_SQUAT && sqDepthCm != null) {
+                    val techMetric = if (showSquatDepth && s.liftType == LiftType.BACK_SQUAT && sqDepthCm != null) {
                         compactSquatDepthBadge(sqDepthCm)
                     } else {
                         String.format(Locale.US, "%.1f cm", s.meanBarDeviationCm)

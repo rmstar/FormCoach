@@ -156,6 +156,7 @@ import com.example.formcoach.core.rules.NextSetFocusBuilder
 import com.example.formcoach.core.rules.NextSetFocusItem
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RulesEngine
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.core.state.SegmentedRep
@@ -2899,7 +2900,15 @@ fun PostSetReviewScreen(
                 val lt = runCatching {
                     LiftType.valueOf(reviewState.setEntity?.lift ?: "DEADLIFT")
                 }.getOrDefault(LiftType.DEADLIFT)
-                FaultDisplayNames.positiveHighlightsForSet(lt, countedCount, measuredFaultIdsInSet)
+                // DPT-4: squat depth is not praised when the phone did not measure it on this set
+                val notMeasuredFaultIds = if (
+                    reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") }
+                ) {
+                    setOf(SquatDepthNotMeasured.FAULT_ID)
+                } else {
+                    emptySet()
+                }
+                FaultDisplayNames.positiveHighlightsForSet(lt, countedCount, measuredFaultIdsInSet, notMeasuredFaultIds)
             } else {
                 emptyList()
             }
@@ -2992,7 +3001,7 @@ fun PostSetReviewScreen(
             runCatching {
                 json.decodeFromString(FaultEvidenceOverlaySpec.serializer(), snip.overlayConfigJson)
             }.getOrNull()
-        }
+        }.map { FaultEvidenceCalculator.presentable(it, thresholds) } // DPT-4: no stored depth drawing
         if (fromSnippets.isNotEmpty()) {
             fromSnippets
         } else if (playbackFrames.isNotEmpty() && issues.isNotEmpty()) {
@@ -4204,7 +4213,8 @@ fun PostSetReviewScreen(
                                     scalePxPerCm = setScalePxPerCm,
                                     thresholds = thresholds,
                                     onWatchSlowMo = triggerWatchIssueSlowMo,
-                                    drawingHiddenReason = FaultEvidenceCalculator.drawingHiddenReason(issue.id, setCameraViewAngle)
+                                    // DPT-4: no depth picture while the phone does not measure squat depth
+                                    drawingHiddenReason = FaultEvidenceCalculator.drawingHiddenReason(issue.id, setCameraViewAngle, thresholds)
                                 )
                             }
 
@@ -4744,6 +4754,12 @@ fun PostSetReviewScreen(
                             json.decodeFromString(ListSerializer(String.serializer()), rep.faultsSummaryJson)
                         }.getOrDefault(emptyList())
                         val humanFaultNames = faultIds.map { FaultDisplayNames.shortLabelForFaultId(it) }
+                        // DPT-2: a squat rep whose depth the phone did not measure says so and is not called clean
+                        val depthNotMeasured = rep.counted && SquatDepthNotMeasured.appliesToStored(
+                            runCatching {
+                                json.decodeFromString(ListSerializer(String.serializer()), rep.notEvaluatedJson)
+                            }.getOrDefault(emptyList())
+                        )
                         // CUE-10: the rep card only quotes a cue that was actually spoken during the set
                         val matchingCue = reviewState.cueLogs.firstOrNull { log ->
                             log.spoken && (
@@ -4790,15 +4806,28 @@ fun PostSetReviewScreen(
                                     }
                                 }
                                 Text(
-                                    text = if (humanFaultNames.isEmpty()) {
-                                        "✓ Clean rep"
-                                    } else {
-                                        "⚠ ${humanFaultNames.joinToString(", ")}"
+                                    text = when {
+                                        humanFaultNames.isNotEmpty() -> "⚠ ${humanFaultNames.joinToString(", ")}"
+                                        depthNotMeasured -> RepCardDepthTexts.NO_FLAGS
+                                        else -> "✓ Clean rep"
                                     },
-                                    color = if (humanFaultNames.isEmpty()) Color(0xFF00E676) else Color(0xFFFFB300),
+                                    color = when {
+                                        humanFaultNames.isNotEmpty() -> Color(0xFFFFB300)
+                                        depthNotMeasured -> Color(0xFFCBD5E1)
+                                        else -> Color(0xFF00E676)
+                                    },
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("rep_flags_${rep.repIndex}")
                                 )
+                                if (depthNotMeasured) {
+                                    Text(
+                                        text = RepCardDepthTexts.DEPTH_NOT_MEASURED,
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.testTag("rep_depth_not_measured_${rep.repIndex}")
+                                    )
+                                }
                                 if (rep.counted && bestRepSpeedForBars > 0.01) {
                                     val speedFrac = (rep.meanVelocityMpS / bestRepSpeedForBars).toFloat().coerceIn(0.05f, 1f)
                                     val isFastest = rep.meanVelocityMpS >= bestRepSpeedForBars - 1e-6
@@ -5777,6 +5806,7 @@ fun HistoryScreen(
                         coachingReportsBySetId = coachingReportsBySetId,
                         totalMatchingSetsCount = filteredSets.size,
                         displayUnits = defaultUnits,
+                        showSquatDepth = thresholds.phoneMeasuresSquatDepth,
                         onOpenSetReview = onSelectSet
                     )
                 }

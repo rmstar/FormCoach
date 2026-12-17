@@ -24,6 +24,7 @@ import com.example.formcoach.core.live.LiveNotices
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.FramingOverallState
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.time.FakeClock
 import com.example.formcoach.core.voice.VoiceCommand
 import com.example.formcoach.data.db.FormCoachDatabase
@@ -191,8 +192,11 @@ class LiveStartAndNoticesRobolectricTest {
 
     private fun noticesSaid(): List<String> = saidDuringSet().filter { it.startsWith("Counting only") || it.startsWith("I can't") }
 
-    @Test
-    fun `SEG-1 Coach start with the camera checklist failing starts the coach, which counts on screen and aloud and gives form cues`() {
+    /**
+     * The squat camera with the checklist's distance item failing, then "Coach, start": runs until the third rep is
+     * on the screen and checks what does not depend on the depth switch.
+     */
+    private fun coachStartWithTheDistanceItemFailing() {
         // The checklist's distance item (FRM-3) cannot pass: the lifter would have to fill 95% of the picture's height
         setThreshold("frmMinStandingHeightRatio", 0.95)
         val startFrame = SyntheticLiftGenerator.generateRawFrames(
@@ -213,15 +217,48 @@ class LiveStartAndNoticesRobolectricTest {
         assertEquals(CueLibrary.RECORDING_START_CUE, fakeCuePlayer.playedCues.first().text)
         assertEquals("SEG-6: every rep is counted aloud", listOf("1", "2", "3"), countsSaid())
         assertTrue(
-            "FRM-9: the distance item does not turn form cues off (the clean first rep is praised): ${saidDuringSet()}",
-            saidDuringSet().contains(CueLibrary.CLEAN_REP_CUE)
-        )
-        assertTrue(
             "CUE-7 (owner decision 2026-12-16): the depth cue is not spoken, from the side either (rep 2 is high): ${saidDuringSet()}",
             saidDuringSet().none { it.startsWith("Sit deeper") }
         )
         assertEquals("nothing is wrong that the lifter must change, so no notice", emptyList<String>(), noticesSaid())
         assertTrue(composeRule.onAllNodesWithTag("tracking_check_result").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `SEG-1 Coach start with the camera checklist failing starts the coach, which counts on screen and aloud and gives form cues`() {
+        coachStartWithTheDistanceItemFailing()
+        assertFalse(
+            "DPT-5: no squat rep is called good while the phone does not measure depth: ${saidDuringSet()}",
+            saidDuringSet().contains(CueLibrary.CLEAN_REP_CUE)
+        )
+
+        val setId = endSetAndWaitForReview()
+        assertEquals(3, controller.reviewDetailState.value.reps.count { it.counted })
+        val stored = runBlocking { database.dao().getCueLogsForSet(setId) }
+        assertTrue(stored.none { it.faultIdOrEvent.startsWith("TRK-") })
+        // FRM-9: the distance item does not turn form cues off. The coach judged the reps, and held back "Good."
+        // for one reason only: their depth was not measured.
+        val withheld = stored.filter { it.faultIdOrEvent == "CLEAN_REP" }
+        assertTrue("form cues were on: \"Good.\" was due: ${stored.map { it.faultIdOrEvent to it.suppressedReason }}", withheld.isNotEmpty())
+        assertTrue(withheld.all { !it.delivered && !it.spoken && it.suppressedReason == SquatDepthNotMeasured.REASON })
+        // DPT-1: nothing about depth is stored as a cue or a flag (rep 2 is high), and every rep says it was not measured
+        assertTrue(stored.none { it.faultIdOrEvent == "SQ-1" })
+        assertTrue(runBlocking { database.dao().getFaultsForSet(setId) }.none { it.faultId == "SQ-1" })
+        val reps = runBlocking { database.dao().getRepsForSet(setId) }.filter { it.counted }
+        assertEquals(3, reps.size)
+        assertTrue(reps.all { it.notEvaluatedJson.contains(SquatDepthNotMeasured.STORED_ENTRY) })
+        assertNull("no notice to shorten on the next set", controller.countingOnlyNoticeOfPreviousSet())
+    }
+
+    @Test
+    fun `CUE-7 with the phone's depth reading switched on the depth cue is still held and the flag stays on the set`() {
+        // The second lock: the hold of M_DEPTH1 is in force whenever the reading is switched back on (DPT-1)
+        setThreshold(PHONE_DEPTH_SWITCH, 1.0)
+        coachStartWithTheDistanceItemFailing()
+        assertTrue(
+            "FRM-9: the distance item does not turn form cues off (the clean first rep is praised): ${saidDuringSet()}",
+            saidDuringSet().contains(CueLibrary.CLEAN_REP_CUE)
+        )
 
         val setId = endSetAndWaitForReview()
         assertEquals(3, controller.reviewDetailState.value.reps.count { it.counted })

@@ -32,6 +32,14 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /** FB-5, FB-7: the words the lifter reads about how a set was analyzed. Plain text, no model names. */
+/** DPT-2: what the rep card says for a squat rep whose depth the phone did not measure. */
+object RepCardDepthTexts {
+    const val DEPTH_NOT_MEASURED = "Depth: not measured"
+
+    /** In place of "Clean rep": nothing was flagged, but the rep was not checked for depth. */
+    const val NO_FLAGS = "No flags"
+}
+
 object SetAnalysisNotices {
     private val json = Json { ignoreUnknownKeys = true }
 

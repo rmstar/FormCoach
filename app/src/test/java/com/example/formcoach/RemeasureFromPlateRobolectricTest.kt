@@ -312,7 +312,9 @@ class RemeasureFromPlateRobolectricTest {
         variantLockedByUser: Boolean = false,
         liveCueLogs: List<CueLogEntry>? = null,
         /** NEVER keeps the set offline (no AI review at set end); any other policy lets the stand-in review run. */
-        uploadPolicy: UploadPolicy = UploadPolicy.NEVER
+        uploadPolicy: UploadPolicy = UploadPolicy.NEVER,
+        /** The limits the recording is analysed with (a re-measure reads them from Settings). */
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): ProcessedSetBundle {
         val video = File(tempDir, fileName)
         VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
@@ -327,6 +329,7 @@ class RemeasureFromPlateRobolectricTest {
                 preRecordedFrames = frames,
                 overrideScalePxPerCm = scalePxPerCm,
                 liveCueLogs = liveCueLogs,
+                thresholds = thresholds,
                 appSettings = ModelAndAppSettings(
                     uploadPolicy = uploadPolicy,
                     plateDetectionMode = PlateDetectionMode.OFFLINE_FIRST,
@@ -434,7 +437,10 @@ class RemeasureFromPlateRobolectricTest {
         val before = flagsOf(bundle.setId)
         assertEquals(3, before.reps.size)
         for (rep in before.reps) {
-            assertTrue("rep ${rep.repIndex}: depth is not judged at an angle: ${rep.notEvaluated}", "SQ-1:oblique_view" in rep.notEvaluated)
+            // DPT-1: depth is not measured from any view; the squat's other side-view checks are off because of the angle
+            assertTrue("rep ${rep.repIndex}: depth is not measured: ${rep.notEvaluated}", "SQ-1:depth_not_measured" in rep.notEvaluated)
+            assertFalse("rep ${rep.repIndex}: ${rep.notEvaluated}", "SQ-1:oblique_view" in rep.notEvaluated)
+            assertTrue("rep ${rep.repIndex}: hips-first is not judged at an angle: ${rep.notEvaluated}", "SQ-2:oblique_view" in rep.notEvaluated)
         }
         val sideViewFlags = setOf("SQ-1", "SQ-2", "SQ-3", "SQ-4", "SQ-7")
         assertTrue("no side-view flag at set end: $before", before.reps.none { rep -> rep.faults.any { it in sideViewFlags } })
@@ -473,6 +479,7 @@ class RemeasureFromPlateRobolectricTest {
 
         val before = flagsOf(bundle.setId)
         assertEquals(3, before.reps.size)
+        assertTrue("DPT-2: only a squat rep says its depth was not measured: $before", before.reps.none { rep -> rep.notEvaluated.any { it.startsWith("SQ-1:") } })
         val baselineFlag = before.faultRows.filter { it.faultId == "DL-4" }
         assertTrue("the baseline's back-angle check flagged the set: $before", baselineFlag.isNotEmpty())
         assertTrue("the limit used is the baseline's (80 - 8 degrees), not the fixed 15", baselineFlag.all { abs(it.thresholdUsed - 72.0) < 1e-6 })
@@ -490,9 +497,13 @@ class RemeasureFromPlateRobolectricTest {
             leadOutSec = 0.6,
             injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(3)))
         )
+        // DPT-1: the box's missed touch is the phone's depth reading, so this runs with the reading switched on
+        settingsRepo.updateThreshold(PHONE_DEPTH_SWITCH, 1.0)
         val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
         val pass = passFor(scene)
-        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "box_squat.mp4")
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "box_squat.mp4", thresholds = PHONE_DEPTH_ON
+        )
         val dao = database.dao()
         val set = dao.getSetById(bundle.setId)!!
         assertEquals("PLATE_TRACKED", set.analysisSource)
@@ -537,7 +548,89 @@ class RemeasureFromPlateRobolectricTest {
         val after = flagsOf(bundle.setId)
         assertEquals("the plate (the drawn video is not cut) still gives three reps", 3, after.reps.size)
         assertEquals("the reps inside the clip keep their flags", before.reps.take(2), after.reps.take(2))
-        assertEquals("the rep after the clip's end has no body tracking to judge", RepFlags(3, emptyList(), emptyList()), after.reps[2])
+        assertEquals(
+            "the rep after the clip's end has no body tracking to judge; as a squat rep it still says its depth was not measured (DPT-2)",
+            RepFlags(3, emptyList(), listOf("SQ-1:depth_not_measured")),
+            after.reps[2]
+        )
+    }
+
+    @Test
+    fun `DPT-1 a saved squat set keeps its depth flag until it is measured again, and then follows the rule now in force`() = runBlocking {
+        // A set as a build before M_DEPTH2 stored it: the phone's depth reading on, rep 2 flagged as high
+        settingsRepo.updateThreshold(PHONE_DEPTH_SWITCH, 1.0)
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 3,
+            leadOutSec = 0.6,
+            injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(2)))
+        )
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
+        val pass = passFor(scene)
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "saved_high_squat.mp4", thresholds = PHONE_DEPTH_ON
+        )
+        assertEquals("PLATE_TRACKED", database.dao().getSetById(bundle.setId)!!.analysisSource)
+        val saved = flagsOf(bundle.setId)
+        assertEquals("the saved set has its depth flag on rep 2", listOf(2), saved.reps.filter { "SQ-1" in it.faults }.map { it.repIndex })
+        assertEquals(listOf(2), saved.faultRows.filter { it.faultId == "SQ-1" }.map { it.repIndex })
+        assertTrue("and no rep says depth was not measured", saved.reps.none { rep -> rep.notEvaluated.any { it.startsWith("SQ-1:") } })
+
+        // The build with the reading off: turning it off rewrites nothing
+        settingsRepo.updateThreshold(PHONE_DEPTH_SWITCH, 0.0)
+        assertEquals("the saved set is as it was", saved, flagsOf(bundle.setId))
+
+        // Measured again from the plate, the set follows the rule now in force
+        assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
+        val after = flagsOf(bundle.setId)
+        assertEquals(3, after.reps.size)
+        assertTrue("no depth flag is left: $after", after.reps.none { "SQ-1" in it.faults } && after.faultRows.none { it.faultId == "SQ-1" })
+        assertTrue("every rep says depth was not measured: $after", after.reps.all { "SQ-1:depth_not_measured" in it.notEvaluated })
+        assertEquals("the other flags are what they were", saved.reps.map { it.faults - "SQ-1" }, after.reps.map { it.faults })
+    }
+
+    @Test
+    fun `DPT-1 an AI re-analysis of a plate-measured saved squat set leaves its reps when the plate is not found again, and writes them by the rule in force when it is`() = runBlocking {
+        // A plate-measured set as a build before M_DEPTH2 stored it: the depth reading on, rep 2 flagged as high
+        settingsRepo.updateThreshold(PHONE_DEPTH_SWITCH, 1.0)
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            repCount = 3,
+            leadOutSec = 0.6,
+            injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(2)))
+        )
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
+        val fakeGemini = FakeGeminiClient()
+        val pass = passFor(scene, fakeGemini)
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "saved_plate_squat_review.mp4", thresholds = PHONE_DEPTH_ON
+        )
+        val dao = database.dao()
+        assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
+        assertFalse("the set was stored without an AI review", bundle.usedGemini)
+        val saved = flagsOf(bundle.setId)
+        val savedReps = dao.getRepsForSet(bundle.setId)
+        assertEquals(listOf(2), saved.reps.filter { "SQ-1" in it.faults }.map { it.repIndex })
+        settingsRepo.updateThreshold(PHONE_DEPTH_SWITCH, 0.0)
+        fakeGemini.simulatedObservedRepCount = 3
+        fakeGemini.simulatedRepTimes = aiRepWindows(scene)
+
+        // The review runs, but this time the plate is not found (its saved pick is gone and the search finds
+        // nothing): the plate-measured reps stay as they are stored. They are not replaced by the body tracking's
+        // reps for the sake of the depth rule.
+        dao.updateSet(dao.getSetById(bundle.setId)!!.copy(aiPlateBoxJson = null))
+        scene.finderAnswer = { _, _, _ -> null }
+        assertNotNull(pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP))
+        assertEquals("the stored reps are untouched", savedReps, dao.getRepsForSet(bundle.setId))
+        assertEquals(saved, flagsOf(bundle.setId))
+
+        // The review runs again and the plate is found: the reps are written again, by the rule now in force
+        scene.finderAnswer = { scale, reliable, thresholds -> scene.plateAt(scene.firstTurnFrame, scale, reliable, thresholds) }
+        assertNotNull(pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP))
+        val after = flagsOf(bundle.setId)
+        assertEquals(3, after.reps.size)
+        assertTrue("no depth flag is left: $after", after.reps.none { "SQ-1" in it.faults } && after.faultRows.none { it.faultId == "SQ-1" })
+        assertTrue("every rep says depth was not measured: $after", after.reps.all { "SQ-1:depth_not_measured" in it.notEvaluated })
     }
 
     // ---------------------------------------------------------------------------------------------------------

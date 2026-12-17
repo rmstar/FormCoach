@@ -310,6 +310,14 @@ data class ReviewOverlayThresholds(
     val frgLyingMaxTorsoRiseFraction: Double = 0.5,
     /** FRG-7: the last set of the same lift is carried to the camera screen only when it is at most this old (minutes). */
     val frgLastSetMaxAgeMin: Double = 180.0,
+    /**
+     * DPT-1: whether the phone measures squat depth (SQ-1) from its own body tracking. 0 (the default) = it does
+     * not: every squat rep records depth as not evaluated ([SquatDepthNotMeasured.REASON]) and no depth flag,
+     * number, line or praise comes from the phone. 1 = the phone's reading is used, as it was until 2026-12-17.
+     * Off since M_DEPTH2 (owner decision, 2026-12-16): the body tracking's hip point sits on the waistband, and
+     * on the owner's twelve judged squat sets the phone flagged 37 of the 41 reps he found deep enough.
+     */
+    val sq1PhoneDepthEnabled: Double = 0.0,
     /** PLT-4/PLT-8: 1.0 enables Gemini + barbell plate tracking as the primary post-set measurement. */
     val pltEnabled: Double = 1.0,
     /** PLT-3/PLT-8: IWF-standard bumper / 45 lb plate diameter in cm used for direct barbell scale. */
@@ -977,6 +985,7 @@ data class ThresholdConfig(
         "frgBenchMinLifterHeightFraction" to frgBenchMinLifterHeightFraction,
         "frgLyingMaxTorsoRiseFraction" to frgLyingMaxTorsoRiseFraction,
         "frgLastSetMaxAgeMin" to frgLastSetMaxAgeMin,
+        "sq1PhoneDepthEnabled" to sq1PhoneDepthEnabled,
         "pltEnabled" to pltEnabled,
         "pltStandardPlateDiameterCm" to pltStandardPlateDiameterCm,
         "pltMinTrackConfidence" to pltMinTrackConfidence,
@@ -1117,6 +1126,9 @@ data class ThresholdConfig(
     val frgBenchMinLifterHeightFraction: Double get() = reviewOverlay.frgBenchMinLifterHeightFraction
     val frgLyingMaxTorsoRiseFraction: Double get() = reviewOverlay.frgLyingMaxTorsoRiseFraction
     val frgLastSetMaxAgeMin: Double get() = reviewOverlay.frgLastSetMaxAgeMin
+    val sq1PhoneDepthEnabled: Double get() = reviewOverlay.sq1PhoneDepthEnabled
+    /** DPT-1: true when the phone's own squat depth reading is in use ([sq1PhoneDepthEnabled] switched on). */
+    val phoneMeasuresSquatDepth: Boolean get() = sq1PhoneDepthEnabled >= 0.5
     val pltEnabled: Double get() = reviewOverlay.pltEnabled
     val pltStandardPlateDiameterCm: Double get() = reviewOverlay.pltStandardPlateDiameterCm
     val pltMinTrackConfidence: Double get() = reviewOverlay.pltMinTrackConfidence
@@ -1399,6 +1411,7 @@ data class ThresholdConfig(
                     frgLyingMaxTorsoRiseFraction = map["frgLyingMaxTorsoRiseFraction"]
                         ?: d.reviewOverlay.frgLyingMaxTorsoRiseFraction,
                     frgLastSetMaxAgeMin = map["frgLastSetMaxAgeMin"] ?: d.reviewOverlay.frgLastSetMaxAgeMin,
+                    sq1PhoneDepthEnabled = map["sq1PhoneDepthEnabled"] ?: d.reviewOverlay.sq1PhoneDepthEnabled,
                     pltEnabled = map["pltEnabled"] ?: d.reviewOverlay.pltEnabled,
                     pltStandardPlateDiameterCm = map["pltStandardPlateDiameterCm"] ?: d.reviewOverlay.pltStandardPlateDiameterCm,
                     pltMinTrackConfidence = map["pltMinTrackConfidence"] ?: d.reviewOverlay.pltMinTrackConfidence,

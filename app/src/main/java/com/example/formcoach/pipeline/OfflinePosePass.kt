@@ -43,6 +43,7 @@ import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.gemini.PlateLocatorRequest
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.gemini.SetAnalysisSource
+import com.example.formcoach.core.gemini.SquatDepthContext
 import com.example.formcoach.core.gemini.RepCountReconciler
 import com.example.formcoach.core.gemini.RepCountReconciliationOutcome
 import com.example.formcoach.core.gemini.UsageMetadata
@@ -63,8 +64,10 @@ import com.example.formcoach.core.pose.StandingSize
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.FaultMoments
+import com.example.formcoach.core.rules.RepRuleEvaluation
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SetRuleEvaluation
+import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.state.BenchClassificationResult
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.CountOnlyRepEstimate
@@ -625,6 +628,7 @@ class OfflinePosePass(
                 lifterCoachNotes = profile?.coachNotes.orEmpty(),
                 previousSet = previousSet,
                 customPromptAddendum = request.liveFramingDegradedNote,
+                squatDepth = SquatDepthContext.forSet(request.liftType, request.appSettings.squatDepthMode, request.thresholds),
                 countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
                 filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb
@@ -1492,6 +1496,7 @@ class OfflinePosePass(
             lifterCoachNotes = profile?.coachNotes.orEmpty(),
             previousSet = previousSet,
             customPromptAddendum = customPromptAddendum,
+            squatDepth = SquatDepthContext.forSet(liftType, settings.squatDepthMode, thresholds),
             countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
             countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
             filesApiMinFileMb = thresholds.gemFilesApiMinFileMb
@@ -1562,11 +1567,22 @@ class OfflinePosePass(
                 thresholds = thresholds,
                 aiRepTimesRawMs = aiRepTimesRawMs(effectiveRawJson, timeMapping)
             )
-            val existingMeasuredCount = dao.getRepsForSet(setId).count { it.counted }
+            val storedReps = dao.getRepsForSet(setId)
+            val existingMeasuredCount = storedReps.count { it.counted }
             val targetMeasuredCount = repReconciled.keptMeasuredReps.count { it.counted && !it.isFailedRep }
+            // DPT-1: a squat set reviewed again follows the depth rule now in force. Its reps are written again when
+            // they were stored under the other rule: flagged or passed for depth by the phone where depth is now
+            // not measured, or the reverse. A plate-measured set is left to the plate step below, which writes its
+            // reps again when it finds the plate.
+            val depthRuleChanged = liftType == LiftType.BACK_SQUAT &&
+                setEntity.analysisSource != SetAnalysisSource.PLATE_TRACKED.name &&
+                storedReps.any {
+                    it.counted && it.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") == thresholds.phoneMeasuresSquatDepth
+                }
             val shouldSyncReps = repReconciled.wasAdjusted ||
                 existingMeasuredCount != targetMeasuredCount ||
-                setEntity.countOnlyReps != repReconciled.countOnlyReps
+                setEntity.countOnlyReps != repReconciled.countOnlyReps ||
+                depthRuleChanged
 
             if (repReconciled.wasAdjusted) {
                 effectiveReps = repReconciled.keptMeasuredReps
@@ -2839,7 +2855,7 @@ class OfflinePosePass(
                     ),
                     notEvaluatedJson = json.encodeToString(
                         ListSerializer(String.serializer()),
-                        matchedEval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
+                        storedNotEvaluated(liftType, matchedEval, thresholds)
                     ),
                     isReference = ptr.repIndex == bestRepIdx
                 )
@@ -2867,6 +2883,20 @@ class OfflinePosePass(
             }
         }
         return PlateTrackAttempt(true, anchorJson, null)
+    }
+
+    /**
+     * DPT-1 / DPT-2: what a counted rep stores as not evaluated. While the phone does not measure squat depth every
+     * counted squat rep carries [SquatDepthNotMeasured.STORED_ENTRY], also a rep only the plate found, for which
+     * the body tracking has no evaluation.
+     */
+    private fun storedNotEvaluated(liftType: LiftType, eval: RepRuleEvaluation?, thresholds: ThresholdConfig): List<String> {
+        val stored = eval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
+        return if (liftType == LiftType.BACK_SQUAT && !thresholds.phoneMeasuresSquatDepth && !SquatDepthNotMeasured.appliesToStored(stored)) {
+            stored + SquatDepthNotMeasured.STORED_ENTRY
+        } else {
+            stored
+        }
     }
 
     private suspend fun persistRepsAndFaults(

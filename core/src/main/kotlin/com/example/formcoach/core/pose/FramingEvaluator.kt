@@ -57,6 +57,17 @@ data class LiftCameraSetupGuide(
  */
 object FramingEvaluator {
 
+    /** The camera screen's hint for a squat seen from the front or behind, with the phone's depth reading switched on (DPT-1). */
+    const val SQUAT_FRONT_REAR_GUIDANCE =
+        "Front/rear view — tracking depth, knee cave & hip shift (use 20°–45° front-oblique or side for bar path)."
+
+    /** DPT-4: the same hint while the phone does not measure squat depth (the default). Depth is not tracked. */
+    const val SQUAT_FRONT_REAR_GUIDANCE_DEPTH_NOT_MEASURED =
+        "Front/rear view — tracking knee cave & hip shift (use 20°–45° front-oblique or side for bar path)."
+
+    fun squatFrontRearGuidance(phoneMeasuresSquatDepth: Boolean): String =
+        if (phoneMeasuresSquatDepth) SQUAT_FRONT_REAR_GUIDANCE else SQUAT_FRONT_REAR_GUIDANCE_DEPTH_NOT_MEASURED
+
     fun cameraSetupGuideFor(liftType: LiftType): LiftCameraSetupGuide = when (liftType) {
         LiftType.BACK_SQUAT -> LiftCameraSetupGuide(
             liftType = LiftType.BACK_SQUAT,
@@ -296,7 +307,7 @@ object FramingEvaluator {
         val guidance = when {
             !fullBodyVisible -> "Step into the frame so your full body is visible with margin."
             !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.FRONT_REAR ->
-                "Front/rear view — tracking depth, knee cave & hip shift (use 20°–45° front-oblique or side for bar path)."
+                squatFrontRearGuidance(thresholds.phoneMeasuresSquatDepth)
             !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.OBLIQUE ->
                 "Oblique angle — good plate visibility (tracks reps, speed & AI video; 90° side adds sagittal angles)."
             !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->

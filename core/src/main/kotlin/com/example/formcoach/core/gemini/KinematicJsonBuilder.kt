@@ -262,7 +262,8 @@ object KinematicJsonBuilder {
             Geometry.trunkInclination(it, nearSide, thresholds)?.degrees
         }.maxByOrNull { abs(it) }
 
-        val squatDepthRelKneeCm = if (liftType == LiftType.BACK_SQUAT) {
+        // DPT-1 / DPT-3: no depth number while the phone does not measure squat depth
+        val squatDepthRelKneeCm = if (liftType == LiftType.BACK_SQUAT && thresholds.phoneMeasuresSquatDepth) {
             bottomFrame?.let { Geometry.squatHipBelowKneeCm(it, nearSide, scalePxPerCm, thresholds) }?.let { round2(-it) }
         } else {
             null

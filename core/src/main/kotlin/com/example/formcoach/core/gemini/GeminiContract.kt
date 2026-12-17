@@ -1,6 +1,8 @@
 package com.example.formcoach.core.gemini
 
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.SquatDepthMode
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.time.RecordingTimeMapping
@@ -797,6 +799,24 @@ class StreamingSummaryExtractor {
     }
 }
 
+/**
+ * DPT-3 / GEM-2: what the review is told about squat depth on a squat set: the lifter's depth standard, and
+ * whether the phone measured depth. When it did not (DPT-1), the review judges depth from the video alone.
+ */
+@Serializable
+data class SquatDepthContext(
+    /** The lifter's depth standard, from Settings. */
+    val standard: SquatDepthMode,
+    /** False while the phone does not measure squat depth ([ThresholdConfig.phoneMeasuresSquatDepth] off). */
+    val measuredOnPhone: Boolean
+) {
+    companion object {
+        /** Null for every lift but the squat: nothing about depth is added to their requests. */
+        fun forSet(liftType: LiftType, standard: SquatDepthMode, thresholds: ThresholdConfig): SquatDepthContext? =
+            if (liftType == LiftType.BACK_SQUAT) SquatDepthContext(standard, thresholds.phoneMeasuresSquatDepth) else null
+    }
+}
+
 @Serializable
 data class GeminiDynamicPromptParams(
     val liftDisplayName: String,
@@ -815,7 +835,9 @@ data class GeminiDynamicPromptParams(
     val kinematicJson: String,
     /** S2S-2: the set this one is compared with ([PreviousSetRule]); null when there is none. */
     val previousSet: PreviousSetContext? = null,
-    val customPromptAddendum: String? = null
+    val customPromptAddendum: String? = null,
+    /** DPT-3 / GEM-2: the depth standard and whether the phone measured depth; null for every lift but the squat. */
+    val squatDepth: SquatDepthContext? = null
 )
 
 object GeminiDynamicPromptBuilder {
@@ -860,6 +882,10 @@ object GeminiDynamicPromptBuilder {
         appendLine()
         appendLine("=== ON-DEVICE MEASURED KINEMATIC GROUND TRUTH (JSON) ===")
         appendLine(params.kinematicJson)
+        if (params.squatDepth != null) {
+            appendLine()
+            append(squatDepthSection(params.squatDepth))
+        }
         if (!params.customPromptAddendum.isNullOrBlank()) {
             appendLine()
             appendLine("=== DEVELOPER INSPECTOR OVERRIDE / ADDENDUM (DEV-5) ===")
@@ -867,6 +893,63 @@ object GeminiDynamicPromptBuilder {
         }
         appendLine()
         appendLine("Return ONLY valid JSON conforming to the CoachReport schema with `summary` first.")
+    }
+
+    const val SQUAT_DEPTH_HEADER = "=== SQUAT DEPTH ==="
+
+    /** DPT-3: the line that tells the review the phone has no depth reading for the set. */
+    const val SQUAT_DEPTH_NOT_MEASURED_LINE =
+        "The phone did NOT measure squat depth on this set. `SQ-1` is listed under `not_evaluated` on every rep and " +
+            "`squat_depth_relative_to_knee_cm` is null. Do not work depth out from the joint angles in the JSON; " +
+            "they are not a depth measurement. Judge depth yourself from the video and the bottom keyframes, one rep at a time."
+
+    /** DPT-3 (owner decision 2026-12-16): depth is not praised; it is mentioned only when a rep is reported as high. */
+    const val SQUAT_DEPTH_NO_PRAISE_LINE =
+        "Do not praise squat depth, and do not say that depth was reached, anywhere in the report (`summary`, `positives`, " +
+            "`next_set_focus`, `progress_vs_previous`). Mention depth only when you report `SQ-1`."
+
+    /** GEM-2: the lifter's depth standard in words, as the review is given it. */
+    fun squatDepthStandardSentence(standard: SquatDepthMode): String = when (standard) {
+        SquatDepthMode.PARALLEL ->
+            "The lifter's depth standard is PARALLEL: a rep is deep enough when, at its lowest point, the hip crease is " +
+                "level with the top of the knee or lower."
+        SquatDepthMode.COMPETITION ->
+            "The lifter's depth standard is COMPETITION: a rep is deep enough when, at its lowest point, the hip crease is " +
+                "clearly below the top of the knee."
+    }
+
+    /**
+     * DPT-3 / GEM-2: the depth section of a squat set's request. It always states the lifter's depth standard.
+     * While the phone does not measure depth it also says so, asks for depth to be judged from the video, limits
+     * a depth issue to reps that clearly miss the standard, and rules out depth praise. The wording for the
+     * Parallel standard is the one tested on the owner's sets on 2026-12-16 (depth test, prompt a1) with the
+     * box-squat and no-praise sentences added.
+     */
+    fun squatDepthSection(depth: SquatDepthContext): String = buildString {
+        appendLine(SQUAT_DEPTH_HEADER)
+        if (depth.measuredOnPhone) {
+            appendLine(squatDepthStandardSentence(depth.standard) + " On a box squat the box sets the depth instead.")
+            return@buildString
+        }
+        appendLine(SQUAT_DEPTH_NOT_MEASURED_LINE)
+        val reportOnlyFor = when (depth.standard) {
+            SquatDepthMode.PARALLEL -> "the hip crease clearly stays above the top of the knee"
+            SquatDepthMode.COMPETITION -> "the hip crease clearly does not get below the top of the knee"
+        }
+        appendLine(
+            squatDepthStandardSentence(depth.standard) +
+                " Report `SQ-1` (with `source` = `visual`) only for reps where $reportOnlyFor, and list exactly those " +
+                "rep numbers in `reps`. If every rep is deep enough, do not report `SQ-1`."
+        )
+        appendLine(
+            "On a box squat the box sets the depth instead: report `SQ-1` only for reps where the lifter clearly does not touch the box."
+        )
+        appendLine(
+            "If the hips or knees are hidden at the bottom of a rep so that its depth cannot be judged, do not report `SQ-1` " +
+                "for that rep; name those reps in `disagreement_with_measurements` and say that depth could not be judged " +
+                "from this camera position."
+        )
+        appendLine(SQUAT_DEPTH_NO_PRAISE_LINE)
     }
 
     const val PREVIOUS_SET_HEADER = "=== PREVIOUS SET (same lift, variation and load, earlier in this workout) ==="

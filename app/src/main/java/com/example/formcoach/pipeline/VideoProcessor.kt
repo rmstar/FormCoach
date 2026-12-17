@@ -174,11 +174,13 @@ object VideoProcessor {
             }.getOrDefault(false)
         }
 
-        val labels = listOf("setup_start", "early_concentric", "mid_point_or_bottom", "lockout")
         try {
             for ((repNumber, ts) in repTimestamps) {
-                val instants: List<Long> = ts.keyframeInstantsMs()
-                for ((phaseIdx, rawTsMs) in instants.withIndex()) {
+                // GEM-3: each picture is labelled with the moment it was taken at ([PhaseTimestamps.keyframes]),
+                // not with its place in the list: on a lift with a bottom the two differ.
+                for ((phaseIdx, keyframe) in ts.keyframes().withIndex()) {
+                    val rawTsMs = keyframe.timestampMs
+                    val phaseLabel = keyframe.label
                     val rawBitmap = if (retrieverReady) {
                         // GEM-3 / AGENTS.md Rule 6: MUST use OPTION_CLOSEST, never OPTION_CLOSEST_SYNC
                         runCatching {
@@ -189,7 +191,7 @@ object VideoProcessor {
                     } ?: renderSyntheticPoseStill(
                         frame = poseFrames.minByOrNull { pf -> abs(pf.timestampMs - rawTsMs) },
                         repNumber = repNumber,
-                        phaseLabel = labels.getOrElse(phaseIdx) { "phase_$phaseIdx" },
+                        phaseLabel = phaseLabel,
                         timestampMs = rawTsMs
                     )
 
@@ -206,7 +208,7 @@ object VideoProcessor {
                     results += ExtractedPhaseStill(
                         repNumber = repNumber,
                         phaseIndex = phaseIdx,
-                        phaseLabel = labels.getOrElse(phaseIdx) { "phase_$phaseIdx" },
+                        phaseLabel = phaseLabel,
                         rawTimestampMs = rawTsMs,
                         jpegBytes = baos.toByteArray(),
                         widthPx = finalWidth,
