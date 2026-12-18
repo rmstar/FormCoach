@@ -3379,6 +3379,26 @@ fun PostSetReviewScreen(
                         )
                     }
                 }
+                // PLT-21: the plate was followed, but its rep count stood alone against body tracking and the AI review;
+                // the reps shown are the body's, and the set says so.
+                val plateCountNote = SetAnalysisNotices.plateCountNote(se.analysisSource, se.analysisReason, countedReps.size)
+                if (plateCountNote != null) {
+                    Surface(
+                        color = Color(0xFF0E2936),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = plateCountNote,
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("review_plate_count_note")
+                        )
+                    }
+                }
                 // PLT-19: a plate-measured set whose bar travel is far from the lifter's other plate-measured sets
                 // of the same lift and variation was probably measured from the wrong object. The numbers stay as
                 // they are; the lifter is told, and can pick the plate by hand from here.

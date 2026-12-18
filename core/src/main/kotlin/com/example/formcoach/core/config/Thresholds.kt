@@ -297,6 +297,12 @@ data class ReviewOverlayThresholds(
      * that the phone's reps cover (the phone then missed part of the set).
      */
     val gemAiMinRepsOutsidePhoneSpan: Double = 2.0,
+    /**
+     * REP-AI-4 (M_CNT1): a switch, on at 0.5 or more. While on, the AI review cannot remove a phone rep as "not a
+     * rep" when one of the review's own rep times lies on that rep. On the Dec 17 9:38 PM squat the review named
+     * rep 4 as false although it had timed a rep there, and a real rep was deleted.
+     */
+    val gemAiKeepRepsItTimed: Double = 1.0,
     /** FRG-2: a set whose least-seen needed part was seen in at least this share of it was followed well. */
     val frgGoodMinSeenFraction: Double = 0.90,
     /** FRG-2: below this share the set was followed poorly; only then is camera advice given (FRG-3). */
@@ -379,6 +385,22 @@ data class ReviewOverlayThresholds(
      * ones were 20 to 61% off, so no limit separates them fully; 25% flags none of the right ones.
      */
     val pltTravelCheckMaxDeviationPct: Double = 25.0,
+    /**
+     * PLT-21 (M_CNT1): a switch, on at 0.5 or more. While on, a plate track's rep count that neither body tracking
+     * nor the AI review shares is not taken when those two agree with each other; the body's reps stay.
+     */
+    val pltCountNeedsSecondCounter: Double = 1.0,
+    /**
+     * PLT-20 (M_CNT1): a switch, on at 0.5 or more. While on (default), the plate tracker reads a video's frames by
+     * the colour range and matrix the video declares. While off it reads every video as it did before M_CNT1
+     * (video-range BT.601), which crushes the dark tones of the Pixel 9's full-range recordings.
+     *
+     * Replayed across the 70 plate-measured sets with a video on the Mac (Dec 18), reading declared colours put the
+     * Dec 17 9:32 PM deadlift right (4 reps -> 6, lock 0.88 -> 1.00, median conf 0.51 -> 0.70) and improved tracker
+     * confidence on every dark-plate deadlift. Only one set lost reps: Dec 12 8:59 PM squat (4 -> 2), where the
+     * near plate was cropped off-frame and the stored pick sat on the far plate behind the lifter's back.
+     */
+    val pltReadDeclaredVideoColours: Double = 1.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0,
     /**
@@ -980,6 +1002,7 @@ data class ThresholdConfig(
         "frmBenchStraightOnMaxTorsoXRatio" to frmBenchStraightOnMaxTorsoXRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
         "gemAiMinRepsOutsidePhoneSpan" to gemAiMinRepsOutsidePhoneSpan,
+        "gemAiKeepRepsItTimed" to gemAiKeepRepsItTimed,
         "frgGoodMinSeenFraction" to frgGoodMinSeenFraction,
         "frgPoorBelowSeenFraction" to frgPoorBelowSeenFraction,
         "frgBenchMinLifterHeightFraction" to frgBenchMinLifterHeightFraction,
@@ -1011,6 +1034,8 @@ data class ThresholdConfig(
         "pltOfflineMaxExtraFrames" to pltOfflineMaxExtraFrames,
         "pltTravelCheckMinOtherSets" to pltTravelCheckMinOtherSets,
         "pltTravelCheckMaxDeviationPct" to pltTravelCheckMaxDeviationPct,
+        "pltCountNeedsSecondCounter" to pltCountNeedsSecondCounter,
+        "pltReadDeclaredVideoColours" to pltReadDeclaredVideoColours,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
@@ -1121,6 +1146,9 @@ data class ThresholdConfig(
     val frmBenchStraightOnMaxTorsoXRatio: Double get() = reviewOverlay.frmBenchStraightOnMaxTorsoXRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
     val gemAiMinRepsOutsidePhoneSpan: Double get() = reviewOverlay.gemAiMinRepsOutsidePhoneSpan
+    val gemAiKeepRepsItTimed: Double get() = reviewOverlay.gemAiKeepRepsItTimed
+    /** REP-AI-4: true while the AI review cannot remove a phone rep that one of its own rep times lies on. */
+    val aiCannotRemoveRepsItTimed: Boolean get() = gemAiKeepRepsItTimed >= 0.5
     val frgGoodMinSeenFraction: Double get() = reviewOverlay.frgGoodMinSeenFraction
     val frgPoorBelowSeenFraction: Double get() = reviewOverlay.frgPoorBelowSeenFraction
     val frgBenchMinLifterHeightFraction: Double get() = reviewOverlay.frgBenchMinLifterHeightFraction
@@ -1154,6 +1182,12 @@ data class ThresholdConfig(
     val pltOfflineMaxExtraFrames: Double get() = reviewOverlay.pltOfflineMaxExtraFrames
     val pltTravelCheckMinOtherSets: Double get() = reviewOverlay.pltTravelCheckMinOtherSets
     val pltTravelCheckMaxDeviationPct: Double get() = reviewOverlay.pltTravelCheckMaxDeviationPct
+    val pltCountNeedsSecondCounter: Double get() = reviewOverlay.pltCountNeedsSecondCounter
+    /** PLT-21: true while a plate count that stands alone against body tracking and the AI review is not taken. */
+    val plateCountNeedsSecondCounter: Boolean get() = pltCountNeedsSecondCounter >= 0.5
+    val pltReadDeclaredVideoColours: Double get() = reviewOverlay.pltReadDeclaredVideoColours
+    /** PLT-20: true while the plate tracker reads a video's frames by the colour range and matrix the video declares. */
+    val plateFramesReadAsDeclared: Boolean get() = pltReadDeclaredVideoColours >= 0.5
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
     val gemPreviousSetMaxGapMin: Double get() = reviewOverlay.gemPreviousSetMaxGapMin
 
@@ -1404,6 +1438,7 @@ data class ThresholdConfig(
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
                     gemAiMinRepsOutsidePhoneSpan = map["gemAiMinRepsOutsidePhoneSpan"]
                         ?: d.reviewOverlay.gemAiMinRepsOutsidePhoneSpan,
+                    gemAiKeepRepsItTimed = map["gemAiKeepRepsItTimed"] ?: d.reviewOverlay.gemAiKeepRepsItTimed,
                     frgGoodMinSeenFraction = map["frgGoodMinSeenFraction"] ?: d.reviewOverlay.frgGoodMinSeenFraction,
                     frgPoorBelowSeenFraction = map["frgPoorBelowSeenFraction"] ?: d.reviewOverlay.frgPoorBelowSeenFraction,
                     frgBenchMinLifterHeightFraction = map["frgBenchMinLifterHeightFraction"]
@@ -1439,6 +1474,9 @@ data class ThresholdConfig(
                     pltTravelCheckMinOtherSets = map["pltTravelCheckMinOtherSets"] ?: d.reviewOverlay.pltTravelCheckMinOtherSets,
                     pltTravelCheckMaxDeviationPct = map["pltTravelCheckMaxDeviationPct"]
                         ?: d.reviewOverlay.pltTravelCheckMaxDeviationPct,
+                    pltCountNeedsSecondCounter = map["pltCountNeedsSecondCounter"] ?: d.reviewOverlay.pltCountNeedsSecondCounter,
+                    pltReadDeclaredVideoColours = map["pltReadDeclaredVideoColours"]
+                        ?: d.reviewOverlay.pltReadDeclaredVideoColours,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                     gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,
                 ),

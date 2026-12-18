@@ -1,5 +1,5 @@
 {
-  "datasetVersion": "v5",
+  "datasetVersion": "v6",
   "timeZoneId": "America/Los_Angeles",
   "sets": [
     {"setId": 1, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 0, "repsInStoredClip": 0, "failedReps": 0, "confirmedByLifter": true, "note": "Recording stops before any rep."},
@@ -54,6 +54,27 @@
     {"setId": 80, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 6, "confirmedByLifter": true, "note": "The set before set 81 in the same workout, same load."},
     {"setId": 81, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 6, "confirmedByLifter": true, "expectsProgressNote": true, "previousSetId": 80, "note": "The AI review compared this set with the ones before it (better leg drive off the floor); the lifter found that helpful, so it is kept as a positive case."},
     {"setId": 97, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "noPreviousSet": true, "note": "Filmed from behind and far back. The app showed 3: the plate finder followed the lifter instead of the plate (M_PLT4)."},
-    {"setId": 98, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "filmedAsLift": "BENCH_PRESS", "previousSetId": 97, "note": "Filmed with Bench Press selected; the AI review named the squat and the app relabelled the set. Body tracking loses the lifter at the bottom of rep 3 and counts 3."}
-]
+    {"setId": 98, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 4, "confirmedByLifter": true, "filmedAsLift": "BENCH_PRESS", "previousSetId": 97, "note": "Filmed with Bench Press selected; the AI review named the squat and the app relabelled the set. Body tracking loses the lifter at the bottom of rep 3 and counts 3."},
+    {"setId": 119, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 small-plate pair (5 lb Kensui, filmed from behind)."},
+    {"setId": 120, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 bumper pair (45 cm plate, filmed from behind)."},
+    {"setId": 121, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 small-plate pair (5 lb Kensui)."},
+    {"setId": 122, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 bumper pair (45 cm plate)."},
+    {"setId": 123, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 RDL small-plate pair (5 lb Kensui)."},
+    {"setId": 124, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 RDL bumper pair (45 cm plate)."},
+    {"setId": 125, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 small-plate pair (5 lb Kensui); cloud finder picked far plate and counted 2 while body and AI agreed on 3 (PLT-21)."},
+    {"setId": 126, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 13 bumper pair (45 cm plate); plate leaves top of frame at lockout."},
+    {"setId": 131, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 14 side-view squat (45 cm plate)."},
+    {"setId": 132, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 3, "confirmedByLifter": true, "note": "Dec 14 side-view squat (5 lb Kensui)."},
+    {"setId": 133, "lift": "OVERHEAD_PRESS", "variant": "STRICT_PRESS", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:20 PM press."},
+    {"setId": 134, "lift": "BENCH_PRESS", "variant": "FLAT_BENCH", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:24 PM flat bench."},
+    {"setId": 135, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": null, "confirmedByLifter": false, "note": "Dec 17 9:27 PM RDL; lifter half out of picture, AI counted 6, count not confirmed by lifter."},
+    {"setId": 136, "lift": "DEADLIFT", "variant": "STRAIGHT_LEG", "performedReps": 6, "repsInStoredClip": 5, "confirmedByLifter": true, "note": "Dec 17 9:29 PM RDL; after-set trim cut rep 1 away, leaving 5 in the stored clip (M_RDL2)."},
+    {"setId": 137, "lift": "DEADLIFT", "variant": "CONVENTIONAL", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:32 PM deadlift; black bumper plate lost under old colour formula (4 reps, PLT-20), body and AI agree on 6 (PLT-21)."},
+    {"setId": 138, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:38 PM squat from behind; AI said 5 and called rep 4 false although its rep_times covered rep 4 (REP-AI-4); AI tagged Box Squat."},
+    {"setId": 139, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:42 PM squat from behind; cloud finder boxed edge-on plate and counted 5 while body and AI agreed on 6 (PLT-21)."},
+    {"setId": 140, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:46 PM squat from behind."},
+    {"setId": 141, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 5, "confirmedByLifter": true, "note": "Dec 17 9:51 PM squat from the side; 5 reps visible in the video; phone tagged SSB."},
+    {"setId": 142, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:55 PM squat from the side; phone tagged SSB."},
+    {"setId": 143, "lift": "BACK_SQUAT", "variant": "HIGH_BAR", "performedReps": 6, "confirmedByLifter": true, "note": "Dec 17 9:59 PM squat from the side."}
+  ]
 }

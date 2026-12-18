@@ -40,6 +40,8 @@ import com.example.formcoach.core.gemini.PreviousSetIssue
 import com.example.formcoach.core.gemini.PreviousSetRule
 import com.example.formcoach.core.gemini.RecordedSetRef
 import com.example.formcoach.core.gemini.PlateAnchorContract
+import com.example.formcoach.core.gemini.PlateCountAgreement
+import com.example.formcoach.core.gemini.PlateCountVerdict
 import com.example.formcoach.core.gemini.PlateLocatorRequest
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.gemini.SetAnalysisSource
@@ -750,7 +752,8 @@ class OfflinePosePass(
                 existingCountOnlyReps = effectiveCountOnlyReps,
                 feedback = RepCountReconciler.extractFeedback(effectiveReportDto),
                 thresholds = request.thresholds,
-                aiRepTimesRawMs = aiRepTimesRawMs(rawReportJson, timeMapping)
+                aiRepTimesRawMs = aiRepTimesRawMs(rawReportJson, timeMapping),
+                aiTimedRepsRawMs = aiUsableRepTimesRawMs(rawReportJson, timeMapping)
             )
             if (repReconciled.wasAdjusted) {
                 effectiveReps = repReconciled.keptMeasuredReps
@@ -831,6 +834,7 @@ class OfflinePosePass(
         // PLT-1..PLT-5, PLT-9..PLT-16: Primary post-set barbell plate measurement.
         // Runs even when completely offline (UploadPolicy.NEVER / airplane mode / no API key) via on-device D-FINE ONNX!
         var plateTracked = false
+        var plateCountStoodAlone = false
         var plateAnchorJson: String? = null
         val parsedAiForPlate = if (usedGemini) {
             GeminiContract.validateAndParseReport(effectiveRawReportJson, timeMapping)
@@ -851,7 +855,7 @@ class OfflinePosePass(
                 countOnlyReps = localized.countOnlyReps,
                 thresholds = request.thresholds
             )
-            val (ok, anchorJson) = tryPlateTrackAndPersist(
+            val attempt = tryPlateTrackAndPersist(
                 setId = setId,
                 sessionId = sessionId,
                 liftType = request.liftType,
@@ -870,10 +874,14 @@ class OfflinePosePass(
                 poseScaleNormPerCm = poseScaleNormPerCm,
                 poseSizeReliable = poseSizeReliable,
                 allowCloudLocator = usedGemini && request.appSettings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY,
-                lifterFrames = sanitizedRawFrames
+                lifterFrames = sanitizedRawFrames,
+                // PLT-21: the plate's count is held against the body's reps (existingPoseReps, after the AI's
+                // false-rep removal) and the AI review's count
+                aiObservedRepCount = if (usedGemini) effectiveReportDto.observedRepCount else null
             )
-            plateTracked = ok
-            plateAnchorJson = anchorJson
+            plateTracked = attempt.succeeded
+            plateAnchorJson = attempt.anchorJson
+            plateCountStoodAlone = attempt.plateCountStoodAlone
             if (plateTracked) {
                 effectiveCountOnlyReps = 0
             }
@@ -936,7 +944,8 @@ class OfflinePosePass(
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
             timeMapping = timeMapping,
             followScore = followScore,
-            plateTracked = plateTracked
+            plateTracked = plateTracked,
+            plateCountStoodAlone = plateCountStoodAlone
         )
 
         // 10. Cut 3-6s feedback snippets from stored trimmed clip via TimeBase & compute OVL-7 specs
@@ -1054,6 +1063,13 @@ class OfflinePosePass(
     private fun aiRepTimesRawMs(reportRawJson: String?, timeMapping: RecordingTimeMapping): List<Pair<Long, Long>> {
         if (reportRawJson.isNullOrBlank()) return emptyList()
         return GeminiContract.validateAndParseReport(reportRawJson, timeMapping).repTimes
+            .map { it.rawStartMs to it.rawEndMs }
+    }
+
+    /** REP-AI-4: every valid rep time the AI review gave in raw recording time, even if its count slipped. */
+    private fun aiUsableRepTimesRawMs(reportRawJson: String?, timeMapping: RecordingTimeMapping): List<Pair<Long, Long>> {
+        if (reportRawJson.isNullOrBlank()) return emptyList()
+        return GeminiContract.validateAndParseReport(reportRawJson, timeMapping).usableRepTimes
             .map { it.rawStartMs to it.rawEndMs }
     }
 
@@ -1263,7 +1279,12 @@ class OfflinePosePass(
         lifterSeen: Boolean,
         timeMapping: RecordingTimeMapping,
         followScore: FollowScore?,
-        plateTracked: Boolean = false
+        plateTracked: Boolean = false,
+        /**
+         * PLT-21: whether this pass followed the plate and left its count aside because it stood alone. Null when
+         * the pass made no plate attempt (a re-check from the saved landmarks): the set then keeps what it says.
+         */
+        plateCountStoodAlone: Boolean? = null
     ) {
         val dao = database.dao()
         val set = dao.getSetById(setId) ?: return
@@ -1284,7 +1305,9 @@ class OfflinePosePass(
             aiReviewed = aiReport != null,
             aiObservedRepCount = aiCount,
             aiDetectedLift = if (liftSettled) null else ai?.detectedLift,
-            plateTracked = plateTracked
+            plateTracked = plateTracked,
+            plateCountStoodAlone = plateCountStoodAlone
+                ?: (set.analysisReason == SetAnalysisReason.PLATE_COUNT_DIFFERS.name)
         )
         dao.updateSet(
             set.copy(
@@ -1521,6 +1544,7 @@ class OfflinePosePass(
         }
         var effectiveValidatedIssues = resp.validatedIssues
         var plateTracked = false
+        var plateCountStoodAlone = false
         var plateAnchorJson: String? = setEntity.aiPlateBoxJson
 
         if (resp.usedGemini) {
@@ -1565,7 +1589,8 @@ class OfflinePosePass(
                 existingCountOnlyReps = effectiveCountOnlyReps,
                 feedback = RepCountReconciler.extractFeedback(effectiveReport),
                 thresholds = thresholds,
-                aiRepTimesRawMs = aiRepTimesRawMs(effectiveRawJson, timeMapping)
+                aiRepTimesRawMs = aiRepTimesRawMs(effectiveRawJson, timeMapping),
+                aiTimedRepsRawMs = aiUsableRepTimesRawMs(effectiveRawJson, timeMapping)
             )
             val storedReps = dao.getRepsForSet(setId)
             val existingMeasuredCount = storedReps.count { it.counted }
@@ -1672,7 +1697,7 @@ class OfflinePosePass(
                     countOnlyReps = localized.countOnlyReps,
                     thresholds = thresholds
                 )
-                val (ok, anchorJson) = tryPlateTrackAndPersist(
+                val attempt = tryPlateTrackAndPersist(
                     setId = setId,
                     sessionId = setEntity.sessionId,
                     liftType = liftType,
@@ -1691,10 +1716,17 @@ class OfflinePosePass(
                     poseScaleNormPerCm = poseScaleNormPerCm,
                     poseSizeReliable = poseSizeReliable,
                     allowCloudLocator = settings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY,
-                    lifterFrames = rawFrames
+                    lifterFrames = rawFrames,
+                    // PLT-21: the plate's count is held against the body's reps and the AI review's count
+                    aiObservedRepCount = effectiveReport.observedRepCount
                 )
-                plateTracked = ok
-                plateAnchorJson = anchorJson ?: plateAnchorJson
+                plateTracked = attempt.succeeded
+                plateAnchorJson = attempt.anchorJson ?: plateAnchorJson
+                // PLT-21: the set says so only when the reps it now holds are the body's: they were written again
+                // above, or the set was not plate-measured before. A plate-measured set whose stored count equals
+                // the body's keeps its stored plate reps, as when the plate is not found again.
+                plateCountStoodAlone = attempt.plateCountStoodAlone &&
+                    (shouldSyncReps || setEntity.analysisSource != SetAnalysisSource.PLATE_TRACKED.name)
                 if (plateTracked) {
                     effectiveCountOnlyReps = 0
                 }
@@ -1744,7 +1776,8 @@ class OfflinePosePass(
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
             timeMapping = timeMapping,
             followScore = followScore,
-            plateTracked = plateTracked
+            plateTracked = plateTracked,
+            plateCountStoodAlone = plateCountStoodAlone
         )
         cutAndPersistIssueSnippets(
             reportId = reportId,
@@ -2104,7 +2137,8 @@ class OfflinePosePass(
             existingCountOnlyReps = localized.countOnlyReps?.repCount ?: 0,
             feedback = priorAiRepFeedback,
             thresholds = thresholds,
-            aiRepTimesRawMs = if (hasRealAiReport) aiRepTimesRawMs(existingReport?.rawJson, timeMapping) else emptyList()
+            aiRepTimesRawMs = if (hasRealAiReport) aiRepTimesRawMs(existingReport?.rawJson, timeMapping) else emptyList(),
+            aiTimedRepsRawMs = if (hasRealAiReport) aiUsableRepTimesRawMs(existingReport?.rawJson, timeMapping) else emptyList()
         )
         val finalReps = repReconciled.keptMeasuredReps
         val finalCountOnlyReps = repReconciled.countOnlyReps
@@ -2376,6 +2410,7 @@ class OfflinePosePass(
         var existingPoseReps: List<SegmentedRep> = emptyList()
         var existingRuleEval: SetRuleEvaluation? = null
         var existingKinematicPayload: KinematicSetPayload? = null
+        var bodyAfterAiReview: SavedSetBodyReps? = null
         var lifterFrames: List<PoseFrame> = emptyList()
         val landmarkFile = setEntity.landmarkFileUri?.let(::File)?.takeIf { it.exists() }
         if (landmarkFile != null) {
@@ -2413,9 +2448,7 @@ class OfflinePosePass(
                         thresholds = thresholds
                     )
                     val bodyReps = body.localized.stateMachineSnapshot.completedReps
-                    existingPoseReps = bodyReps
-                    existingRuleEval = body.ruleEval
-                    existingKinematicPayload = KinematicJsonBuilder.buildPayload(
+                    fun payloadOf(reps: List<SegmentedRep>, ruleEval: SetRuleEvaluation) = KinematicJsonBuilder.buildPayload(
                         liftType = liftType,
                         variant = variant,
                         load = setEntity.load,
@@ -2424,10 +2457,51 @@ class OfflinePosePass(
                         cameraFollow = followScoreOf(clipFrames, liftType, bodyReps, thresholds),
                         scalePxPerCm = body.localized.scalePxPerCm,
                         poseFpsStats = PoseFpsStats(30.0, 27.0),
-                        segmentedReps = bodyReps,
-                        ruleEvaluation = body.ruleEval,
+                        segmentedReps = reps,
+                        ruleEvaluation = ruleEval,
                         timeMapping = timeMapping,
                         thresholds = thresholds
+                    )
+                    val bodyPayload = payloadOf(bodyReps, body.ruleEval)
+                    existingPoseReps = bodyReps
+                    existingRuleEval = body.ruleEval
+                    existingKinematicPayload = bodyPayload
+
+                    // PLT-21: what the set holds from body tracking once the latest AI review's false reps are
+                    // removed, as at the end of a set. The plate's count is held against this and the review's count.
+                    val latestAiRaw = dao.getLatestAiReportForSet(setId)?.rawJson
+                    val aiFeedback = RepCountReconciler.extractFeedbackFromRawJson(latestAiRaw)
+                    val reconciled = RepCountReconciler.reconcile(
+                        segmentedReps = bodyReps,
+                        existingCountOnlyReps = body.localized.countOnlyReps?.repCount ?: 0,
+                        feedback = aiFeedback,
+                        thresholds = thresholds,
+                        aiRepTimesRawMs = aiRepTimesRawMs(latestAiRaw, timeMapping),
+                        aiTimedRepsRawMs = aiUsableRepTimesRawMs(latestAiRaw, timeMapping)
+                    )
+                    val keptReps = reconciled.keptMeasuredReps
+                    val keptRuleEval = if (reconciled.wasAdjusted) {
+                        RulesEngine.evaluateSet(
+                            reps = keptReps,
+                            liftType = liftType,
+                            nearSide = body.localized.nearSide,
+                            scalePxPerCm = body.localized.scalePxPerCm,
+                            profileHeightCm = profile?.heightCm ?: stream.profileHeightCm,
+                            baseline = body.baseline,
+                            squatDepthMode = settings.squatDepthMode,
+                            thresholds = thresholds,
+                            variant = variant,
+                            cameraViewAngle = body.cameraViewAngle,
+                            estimatedBoxDepthBelowKneeCm = body.squatClassification?.estimatedBoxDepthBelowKneeCm
+                        )
+                    } else {
+                        body.ruleEval
+                    }
+                    bodyAfterAiReview = SavedSetBodyReps(
+                        reps = keptReps,
+                        ruleEval = keptRuleEval,
+                        kinematicPayload = if (reconciled.wasAdjusted) payloadOf(keptReps, keptRuleEval) else bodyPayload,
+                        aiObservedRepCount = aiFeedback?.observedRepCount
                     )
                 }
             }
@@ -2482,9 +2556,13 @@ class OfflinePosePass(
             poseSizeReliable = poseSizeReliable,
             allowCloudLocator = allowCloud,
             lifterFrames = lifterFrames,
-            fallbackAnchorJson = fallbackAnchorJson
+            fallbackAnchorJson = fallbackAnchorJson,
+            aiObservedRepCount = bodyAfterAiReview?.aiObservedRepCount,
+            bodyRepCountAfterAiReview = bodyAfterAiReview?.countedRepCount,
+            plateWasPickedByHand = manualAnchorOverride != null
         )
         val latestSet = dao.getSetById(setId) ?: setEntity
+        val bodyKept = bodyAfterAiReview
         if (attempt.succeeded) {
             dao.updateSet(
                 latestSet.copy(
@@ -2495,6 +2573,49 @@ class OfflinePosePass(
                 )
             )
             null
+        } else if (attempt.plateCountStoodAlone && bodyKept != null) {
+            // PLT-21: the plate was followed, but its count stands alone against body tracking and the AI review.
+            val agreedReps = bodyKept.countedRepCount
+            val storedRepCount = dao.getRepsForSet(setId).count { it.counted }
+            val storedArePlateReps = latestSet.analysisSource == SetAnalysisSource.PLATE_TRACKED.name
+            // The pick is kept for a later measurement by hand; one the set already has is not replaced.
+            val keptPick = latestSet.aiPlateBoxJson?.takeIf { it.isNotBlank() } ?: attempt.anchorJson
+            val setNowShowsBodyReps = storedArePlateReps && storedRepCount != agreedReps
+            when {
+                // A set that showed a plate count nobody shares is given the body's reps.
+                setNowShowsBodyReps -> {
+                    dao.deleteRepsForSet(setId)
+                    persistRepsAndFaults(
+                        setId = setId,
+                        reps = bodyKept.reps,
+                        ruleEval = bodyKept.ruleEval,
+                        kinematicPayload = bodyKept.kinematicPayload,
+                        // CUE-10: the live session's cue log says which fault rows a spoken cue belongs to
+                        cueLogs = savedCueLogs(setId)
+                    )
+                    dao.updateSet(
+                        latestSet.copy(
+                            countOnlyReps = 0,
+                            analysisSource = SetAnalysisSource.MEASURED.name,
+                            analysisReason = SetAnalysisReason.PLATE_COUNT_DIFFERS.name,
+                            aiPlateBoxJson = keptPick
+                        )
+                    )
+                }
+                // A set measured from the body keeps its reps and says that the plate counted differently.
+                latestSet.analysisSource == SetAnalysisSource.MEASURED.name -> dao.updateSet(
+                    latestSet.copy(analysisReason = SetAnalysisReason.PLATE_COUNT_DIFFERS.name, aiPlateBoxJson = keptPick)
+                )
+                // A plate-measured set whose stored count is the agreed one keeps its stored reps.
+                else -> if (latestSet.aiPlateBoxJson.isNullOrBlank() && keptPick != null) {
+                    dao.updateSet(latestSet.copy(aiPlateBoxJson = keptPick))
+                }
+            }
+            android.util.Log.i(
+                "OfflinePosePass",
+                "trackPlateForExistingSet(set=$setId): plate count ${attempt.plateRepCount} stood alone against $agreedReps; body reps written=$setNowShowsBodyReps"
+            )
+            PlateCountAgreement.remeasureMessage(attempt.plateRepCount, agreedReps, setNowShowsBodyReps)
         } else {
             // PLT-16: a set keeps its saved pick together with the numbers that were measured from it. The pick of a
             // failed attempt is stored only when the set had none, so that a pick the cloud locator was paid for
@@ -2527,8 +2648,25 @@ class OfflinePosePass(
     private data class PlateTrackAttempt(
         val succeeded: Boolean,
         val anchorJson: String?,
-        val failureReason: String? = null
+        val failureReason: String? = null,
+        /** PLT-21: the plate was followed, but its rep count stood alone against body tracking and the AI review. */
+        val plateCountStoodAlone: Boolean = false,
+        /** PLT-21: the reps that plate track counted. */
+        val plateRepCount: Int = 0
     )
+
+    /**
+     * PLT-21: what a saved set holds from body tracking once the latest AI review's false reps are removed
+     * (REP-AI-2 / REP-AI-4), with the rule results and request numbers of those reps, and the review's own count.
+     */
+    private data class SavedSetBodyReps(
+        val reps: List<SegmentedRep>,
+        val ruleEval: SetRuleEvaluation,
+        val kinematicPayload: KinematicSetPayload,
+        val aiObservedRepCount: Int?
+    ) {
+        val countedRepCount: Int get() = reps.count { it.counted && !it.isFailedRep }
+    }
 
     /**
      * PLT-13: Converts the pose-derived `scalePxPerCm` into resolution-independent normalized frame height
@@ -2582,7 +2720,16 @@ class OfflinePosePass(
          * itself. The plate is looked for afresh on the phone; this pick stands in only when that search finds
          * nothing, and the cloud locator is not asked.
          */
-        fallbackAnchorJson: String? = null
+        fallbackAnchorJson: String? = null,
+        /** PLT-21: the reps the latest AI review counted; null without a review or without a count. */
+        aiObservedRepCount: Int? = null,
+        /**
+         * PLT-21: the measured reps the set holds from body tracking after the AI review's false-rep removal. Null
+         * when [existingPoseReps] are those reps already (the end of a set, an AI re-analysis).
+         */
+        bodyRepCountAfterAiReview: Int? = null,
+        /** PLT-17 / PLT-21: the lifter picked this plate by hand just now, so its count is taken as it is. */
+        plateWasPickedByHand: Boolean = false
     ): PlateTrackAttempt {
         if (thresholds.pltEnabled < 0.5) return PlateTrackAttempt(false, cachedAnchorJson, "disabled")
         if (videoFile == null || !videoFile.exists()) return PlateTrackAttempt(false, cachedAnchorJson, "missing_video")
@@ -2809,6 +2956,31 @@ class OfflinePosePass(
         )
         if (!tracked.usable || tracked.reps.isEmpty()) {
             return PlateTrackAttempt(false, anchorJson, tracked.rejectionReason ?: "low_lock_fraction")
+        }
+
+        // PLT-21: the plate's count needs a second counter. When it stands alone and body tracking and the AI
+        // review agree with each other, the set keeps the body's reps; nothing is written here.
+        if (!plateWasPickedByHand) {
+            val bodyRepCount = bodyRepCountAfterAiReview ?: existingPoseReps.count { it.counted && !it.isFailedRep }
+            val verdict = PlateCountAgreement.decide(
+                plateRepCount = tracked.reps.size,
+                bodyRepCount = bodyRepCount,
+                aiObservedRepCount = aiObservedRepCount,
+                thresholds = thresholds
+            )
+            if (verdict == PlateCountVerdict.KEEP_BODY_REPS) {
+                android.util.Log.i(
+                    "OfflinePosePass",
+                    "PlateTrack(set=$setId): plate counted ${tracked.reps.size}, body tracking and the AI review both $bodyRepCount; the body's reps are kept"
+                )
+                return PlateTrackAttempt(
+                    succeeded = false,
+                    anchorJson = anchorJson,
+                    failureReason = PlateCountAgreement.STOOD_ALONE_REASON,
+                    plateCountStoodAlone = true,
+                    plateRepCount = tracked.reps.size
+                )
+            }
         }
 
         val dao = database.dao()

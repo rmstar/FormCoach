@@ -19,6 +19,9 @@ import com.example.formcoach.core.gemini.AiRepTime
 import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.PlateAnchorContract
+import com.example.formcoach.core.gemini.PlateCountAgreement
+import com.example.formcoach.core.gemini.SetAnalysisReason
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.pose.BarbellPlateTracker
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
@@ -62,6 +65,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -73,6 +77,9 @@ import org.robolectric.shadows.ShadowMediaMetadataRetriever
 /**
  * M_PLT6 (PLT-11, PLT-16, CUE-7, CUE-10): measuring a saved set again from the barbell plate.
  * M_PLT6B (PLT-16): where every plate search on the phone starts.
+ * M_CNT1 (PLT-21, PLT-17, REP-AI-4): a plate count that stands alone against body tracking and the AI review
+ * leaves the body's reps in place; a hand-made pick is still taken as given; the AI review cannot delete a rep
+ * that its own rep times lie on.
  *
  * Every test runs the real [OfflinePosePass], Room, rules engine and [BarbellPlateTracker]. Only two things are
  * stood in for: the video decoder (the tracker is fed drawn frames in which a plate follows the lifter's bar) and
@@ -1015,5 +1022,279 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals("the moment of most movement first, the AI review's first rep after it", listOf(motionMoment, aiMoment), scene.candidatesSeen[1])
         assertEquals("the pick comes from that search", scene.timeOf(scene.turnFrames[2]), savedPick(bundle.setId).timestampMs)
         assertEquals("the cloud locator was not asked", 0, fakeGemini.plateLocatorCallCount)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // M_CNT1 (PLT-21, PLT-17, REP-AI-4): plate-count agreement and AI false-rep guard through OfflinePosePass
+    // ---------------------------------------------------------------------------------------------------------
+
+    /**
+     * A four-rep back squat where body tracking counts all four reps cleanly, while the drawn barbell plate stays
+     * still through the second rep (simulating an edge-on slip / merged rep) so the real [BarbellPlateTracker]
+     * counts 3 reps instead of 4.
+     */
+    private fun squat4PlateCounts3Scene(
+        cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE,
+        injectedFaults: List<FaultInjection> = emptyList()
+    ): Pair<PlateScene, List<IssueTimestampRangeDto>> {
+        val spec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            cameraViewAngle = cameraViewAngle,
+            repCount = 4,
+            leadOutSec = 0.6,
+            injectedFaults = injectedFaults
+        )
+        val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val fullScene = PlateScene(frames, ::shoulderY)
+        assertEquals("all four body reps reach bottom", 4, fullScene.turnFrames.size)
+        val standingY = shoulderY(frames.first { it.numPosesDetected >= 1 })
+        val secondBottom = fullScene.turnFrames[1]
+        val quietStartIdx = (secondBottom downTo 0).firstOrNull { abs(shoulderY(frames[it]) - standingY) < 0.005 } ?: 0
+        val quietEndIdx = (secondBottom..frames.lastIndex).firstOrNull { abs(shoulderY(frames[it]) - standingY) < 0.005 } ?: frames.lastIndex
+        val quietStartMs = frames[quietStartIdx].timestampMs
+        val quietEndMs = frames[quietEndIdx].timestampMs
+        val scene = PlateScene(frames) { f ->
+            if (f.timestampMs in quietStartMs..quietEndMs) standingY else shoulderY(f)
+        }
+        assertEquals("the plate visits bottom three times", 3, scene.turnFrames.size)
+        // Windows covering all four body reps (from the full scene's four bottoms).
+        return scene to aiRepWindows(fullScene)
+    }
+
+    @Test
+    fun `PLT-21 at set end a plate count that stands alone against body tracking and the AI review keeps the body reps and notes the difference`() = runBlocking {
+        val (scene, fourAiWindows) = squat4PlateCounts3Scene()
+        val fakeGemini = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 4
+            simulatedRepTimes = fourAiWindows
+        }
+        val pass = passFor(scene, fakeGemini)
+
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plt21_set_end_kept.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+
+        val dao = database.dao()
+        val set = dao.getSetById(bundle.setId)!!
+        val counted = dao.getRepsForSet(bundle.setId).count { it.counted }
+        assertTrue("AI review ran at set end", bundle.usedGemini)
+        assertEquals("body tracking's 4 reps are kept", 4, counted)
+        assertEquals(SetAnalysisSource.MEASURED.name, set.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, set.analysisReason)
+        assertNotNull("the plate pick is still kept with the set", set.aiPlateBoxJson)
+        assertEquals(
+            PlateCountAgreement.SET_NOTE,
+            com.example.formcoach.ui.SetAnalysisNotices.plateCountNote(set.analysisSource, set.analysisReason, counted)
+        )
+        assertNull(
+            "AI and body agreed on 4, so no AI-count-differs note is shown",
+            com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote(set.analysisSource, counted, 4, null)
+        )
+    }
+
+    @Test
+    fun `PLT-21 at set end the plate count is taken when the AI agrees with it, when offline, or when the switch is off`() = runBlocking {
+        // 1. AI agrees with the plate (3) while body counted 4 -> plate's 3 taken.
+        run {
+            val (scene, _) = squat4PlateCounts3Scene()
+            val fakeGemini = FakeGeminiClient().apply {
+                simulatedObservedRepCount = 3
+                simulatedRepTimes = aiRepWindows(scene)
+            }
+            val bundle = recordOffline(
+                passFor(scene, fakeGemini), scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plt21_ai_agrees_plate.mp4",
+                uploadPolicy = UploadPolicy.WIFI_ONLY
+            )
+            val set = database.dao().getSetById(bundle.setId)!!
+            assertEquals(SetAnalysisSource.PLATE_TRACKED.name, set.analysisSource)
+            assertEquals(SetAnalysisReason.NONE.name, set.analysisReason)
+            assertEquals(3, database.dao().getRepsForSet(bundle.setId).count { it.counted })
+        }
+        // 2. Offline (no AI review): plate's 3 taken as before.
+        run {
+            val (scene, _) = squat4PlateCounts3Scene()
+            val bundle = recordOffline(
+                passFor(scene), scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plt21_offline.mp4",
+                uploadPolicy = UploadPolicy.NEVER
+            )
+            val set = database.dao().getSetById(bundle.setId)!!
+            assertEquals(SetAnalysisSource.PLATE_TRACKED.name, set.analysisSource)
+            assertEquals(SetAnalysisReason.NONE.name, set.analysisReason)
+            assertEquals(3, database.dao().getRepsForSet(bundle.setId).count { it.counted })
+        }
+        // 3. Switch off in Settings: plate's 3 taken even when AI (4) and body (4) agree.
+        run {
+            val (scene, fourAiWindows) = squat4PlateCounts3Scene()
+            val fakeGemini = FakeGeminiClient().apply {
+                simulatedObservedRepCount = 4
+                simulatedRepTimes = fourAiWindows
+            }
+            val switchOff = ThresholdConfig.DEFAULTS.withOverride("pltCountNeedsSecondCounter", 0.0)
+            val bundle = recordOffline(
+                passFor(scene, fakeGemini), scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plt21_switch_off.mp4",
+                uploadPolicy = UploadPolicy.WIFI_ONLY,
+                thresholds = switchOff
+            )
+            val set = database.dao().getSetById(bundle.setId)!!
+            assertEquals(SetAnalysisSource.PLATE_TRACKED.name, set.analysisSource)
+            assertEquals(SetAnalysisReason.NONE.name, set.analysisReason)
+            assertEquals(3, database.dao().getRepsForSet(bundle.setId).count { it.counted })
+        }
+    }
+
+    @Test
+    fun `PLT-21 an AI re-analysis that agrees with body tracking replaces an earlier offline plate count that stood alone`() = runBlocking {
+        val (scene, fourAiWindows) = squat4PlateCounts3Scene()
+        val fakeGemini = FakeGeminiClient()
+        val pass = passFor(scene, fakeGemini)
+        // Recorded offline first: no AI review yet, so the plate's 3 reps were stored.
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plt21_reanalyze.mp4",
+            uploadPolicy = UploadPolicy.NEVER
+        )
+        val dao = database.dao()
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, dao.getSetById(bundle.setId)!!.analysisSource)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).count { it.counted })
+
+        // Later AI review agrees with body tracking (4): set moves to body tracking's 4 reps with PLATE_COUNT_DIFFERS.
+        fakeGemini.simulatedObservedRepCount = 4
+        fakeGemini.simulatedRepTimes = fourAiWindows
+        assertNotNull(pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP))
+
+        val set = dao.getSetById(bundle.setId)!!
+        assertEquals(SetAnalysisSource.MEASURED.name, set.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, set.analysisReason)
+        assertEquals(4, dao.getRepsForSet(bundle.setId).count { it.counted })
+    }
+
+    @Test
+    fun `PLT-21 PLT-17 re-measuring an older plate set whose count stands alone switches to body reps, keeps cue marks, repair preserves reason, and a hand pick overrides`() = runBlocking {
+        val (scene, fourAiWindows) = squat4PlateCounts3Scene(
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            injectedFaults = listOf(FaultInjection("SQ-8", 0.28, setOf(3)))
+        )
+        val fakeGemini = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 4
+            simulatedRepTimes = fourAiWindows
+        }
+        val pass = passFor(scene, fakeGemini)
+        // Simulate a set stored by an older build (before PLT-21): plate counted 3, AI said 4, body had 4 with SQ-8 on rep 3.
+        val rep3CueLog = listOf(
+            CueLogEntry(
+                timestampMs = scene.timeOf(scene.turnFrames[1]) + 300L, // rep 3 in 4-rep set (turnFrames[1] of 3-plate scene is rep 3!)
+                faultIdOrEvent = "SQ-8",
+                text = "Push knees out",
+                triggerValues = "measured=0.28, threshold=0.12",
+                delivered = true,
+                spoken = true
+            )
+        )
+        val switchOff = ThresholdConfig.DEFAULTS.withOverride("pltCountNeedsSecondCounter", 0.0)
+        val bundle = recordOffline(
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plt21_remeasure_flow.mp4",
+            liveCueLogs = rep3CueLog,
+            uploadPolicy = UploadPolicy.WIFI_ONLY,
+            thresholds = switchOff
+        )
+        val dao = database.dao()
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, dao.getSetById(bundle.setId)!!.analysisSource)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).count { it.counted })
+
+        // First re-measure under default Settings (switch on): switches from 3 plate reps to 4 body reps.
+        val firstMessage = pass.trackPlateForExistingSet(bundle.setId)
+        assertEquals(PlateCountAgreement.remeasureMessage(3, 4, setNowShowsBodyReps = true), firstMessage)
+        val afterFirst = dao.getSetById(bundle.setId)!!
+        assertEquals(SetAnalysisSource.MEASURED.name, afterFirst.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, afterFirst.analysisReason)
+        assertEquals(4, dao.getRepsForSet(bundle.setId).count { it.counted })
+        val flagsAfterFirst = flagsOf(bundle.setId)
+        assertTrue("SQ-8 flag on rep 3 preserved: $flagsAfterFirst", "SQ-8" in flagsAfterFirst.reps[2].faults)
+        assertTrue(
+            "cue-spoken mark on rep 3 preserved: ${flagsAfterFirst.faultRows}",
+            flagsAfterFirst.faultRows.any { it.repIndex == 3 && it.faultId == "SQ-8" && it.cueSpoken }
+        )
+
+        // Second re-measure on the now-MEASURED set: keeps its 4 reps and says so.
+        val repsBeforeSecond = dao.getRepsForSet(bundle.setId)
+        val secondMessage = pass.trackPlateForExistingSet(bundle.setId)
+        assertEquals(PlateCountAgreement.remeasureMessage(3, 4, setNowShowsBodyReps = false), secondMessage)
+        val afterSecond = dao.getSetById(bundle.setId)!!
+        assertEquals(SetAnalysisSource.MEASURED.name, afterSecond.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, afterSecond.analysisReason)
+        assertEquals(repsBeforeSecond, dao.getRepsForSet(bundle.setId))
+
+        // Landmark repair without a new plate attempt keeps PLATE_COUNT_DIFFERS intact.
+        assertTrue(pass.repairSetSegmentationFromLandmarks(bundle.setId, allowAiReanalysis = false))
+        val afterRepair = dao.getSetById(bundle.setId)!!
+        assertEquals(SetAnalysisSource.MEASURED.name, afterRepair.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, afterRepair.analysisReason)
+        assertEquals(4, dao.getRepsForSet(bundle.setId).count { it.counted })
+
+        // PLT-17: Pick Barbell Plate Manually overrides PLT-21 and takes the hand-picked plate's 3 reps as given.
+        val manualBox = OfflinePlateSelector.buildManualAnchorBox(
+            timestampMs = scene.timeOf(scene.firstTurnFrame),
+            centerXNorm = scene.centreX / scene.w,
+            centerYNorm = scene.centreY[scene.firstTurnFrame] / scene.h,
+            radiusYNorm = scene.radius / scene.h,
+            aspectRatioWOverH = scene.w.toDouble() / scene.h.toDouble(),
+            diameterCm = 45.0
+        )
+        assertNull("manual pick succeeds", pass.trackPlateWithManualAnchor(bundle.setId, manualBox))
+        val afterManual = dao.getSetById(bundle.setId)!!
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, afterManual.analysisSource)
+        assertEquals(SetAnalysisReason.NONE.name, afterManual.analysisReason)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).count { it.counted })
+    }
+
+    @Test
+    fun `REP-AI-4 through the pipeline a rep the AI review both timed and called false is kept, and deleting it requires the switch off`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 4, leadOutSec = 0.6)
+        val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val noPlateScene = PlateScene(frames, ::shoulderY).apply { finderAnswer = { _, _, _ -> null } }
+        val fourWindows = aiRepWindows(noPlateScene)
+        val dao = database.dao()
+
+        // 1. Set-138 shape: AI says 3 reps, gives 3 rep_times (one sitting on rep 2), and calls rep 2 false.
+        val fakeGeminiMatched = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedFalseRepIndices = listOf(2)
+            simulatedRepTimes = listOf(fourWindows[0], fourWindows[1], fourWindows[3])
+        }
+        val bundleKept = recordOffline(
+            passFor(noPlateScene, fakeGeminiMatched), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "rep_ai4_kept.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        val keptSet = dao.getSetById(bundleKept.setId)!!
+        val keptCount = dao.getRepsForSet(bundleKept.setId).count { it.counted }
+        assertEquals("rep 2 was timed by the AI, so it is kept", 4, keptCount)
+        assertEquals(SetAnalysisSource.MEASURED.name, keptSet.analysisSource)
+        assertEquals(
+            com.example.formcoach.ui.SetAnalysisNotices.aiCountDiffersNote(3, 4),
+            com.example.formcoach.ui.SetAnalysisNotices.aiRepCountNote(keptSet.analysisSource, keptCount, 3, null)
+        )
+
+        // 2. Arithmetic-slip shape: AI says 3 reps, calls rep 2 false, yet outputs all 4 rep_times. Still kept!
+        val fakeGeminiSlip = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedFalseRepIndices = listOf(2)
+            simulatedRepTimes = fourWindows
+        }
+        val bundleSlip = recordOffline(
+            passFor(noPlateScene, fakeGeminiSlip), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "rep_ai4_slip_kept.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals("rep 2 is still kept even when rep_times.size != observed_rep_count", 4, dao.getRepsForSet(bundleSlip.setId).count { it.counted })
+
+        // 3. Switch off (gemAiKeepRepsItTimed = 0.0): the same AI reply drops rep 2, leaving 3 reps.
+        val bundleDropped = recordOffline(
+            passFor(noPlateScene, fakeGeminiMatched), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "rep_ai4_switch_off.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("gemAiKeepRepsItTimed", 0.0)
+        )
+        assertEquals(3, dao.getRepsForSet(bundleDropped.setId).count { it.counted })
     }
 }

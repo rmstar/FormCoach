@@ -5,12 +5,19 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.gemini.GeminiContract
+import com.example.formcoach.core.gemini.PlateCountAgreement
+import com.example.formcoach.core.gemini.PlateCountVerdict
 import com.example.formcoach.core.gemini.PreviousSetRule
 import com.example.formcoach.core.gemini.RecordedSetRef
+import com.example.formcoach.core.gemini.RepCountReconciler
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.pose.FollowScoreCalculator
 import com.example.formcoach.core.state.BenchVariantClassifier
+import com.example.formcoach.core.state.LocalizedSetResult
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SquatVariantClassifier
+import com.example.formcoach.core.time.RecordingTimeMapping
+import com.example.formcoach.core.time.RestCompressionTable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -81,8 +88,38 @@ data class SavedSetManifestRow(
     @SerialName("set_id") val setId: Long,
     @SerialName("app_variant_at_capture") val variantAtCapture: String? = null,
     /** When the recording started (epoch ms). */
-    @SerialName("recorded_at_ms") val recordedAtMs: Long? = null
-)
+    @SerialName("recorded_at_ms") val recordedAtMs: Long? = null,
+    @SerialName("trimmed_start_ms") val trimmedStartMs: Long? = null,
+    @SerialName("trimmed_end_ms") val trimmedEndMs: Long? = null,
+    @SerialName("app_analysis_source_at_capture") val analysisSourceAtCapture: String? = null,
+    @SerialName("app_counted_reps_at_capture") val countedRepsAtCapture: Int? = null,
+    /** PLT-21: plate tracker's rep count when the set was measured from the plate at capture; null otherwise. */
+    @SerialName("plate_reps_at_capture") val plateRepsAtCapture: Int? = null
+) {
+    /** Plate rep count captured for this set, if plate tracking was its source. */
+    val plateReps: Int?
+        get() = plateRepsAtCapture
+            ?: countedRepsAtCapture?.takeIf { analysisSourceAtCapture == SetAnalysisSource.PLATE_TRACKED.name }
+}
+
+/**
+ * PLT-21 / REP-AI-4 (M_CNT1): the final rep count shown for a set after combining body tracking, the latest stored
+ * AI review (false-rep removal + timed-rep guard) and, for plate-measured sets, the plate-count agreement rule.
+ */
+data class SavedSetShownCountRow(
+    val setId: Long,
+    val expectedReps: Int,
+    val bodyRawReps: Int,
+    val bodyAfterAiReps: Int,
+    val aiReps: Int?,
+    val plateReps: Int?,
+    val shownReps: Int,
+    val shownSource: String,
+    val keptAlthoughNamedFalse: List<Int> = emptyList(),
+    val plateStoodAlone: Boolean = false
+) {
+    val correct: Boolean get() = shownReps == expectedReps
+}
 
 /** S2S-1 / FB-9: the set the previous-set rule picks for a set, against the lifter. Null ids mean "none". */
 data class SavedSetPreviousSetRow(
@@ -157,7 +194,9 @@ data class SavedSetBaseline(
     /** GEM-2 / FB-9: sets whose AI review should compare them with earlier sets, and whether it does. */
     val aiComparedWithEarlierSets: Map<String, Boolean> = emptyMap(),
     /** S2S-1 / FB-9: sets whose previous set the lifter confirmed, and whether the rule picks that set. */
-    val previousSetPicked: Map<String, Boolean> = emptyMap()
+    val previousSetPicked: Map<String, Boolean> = emptyMap(),
+    /** PLT-21 / REP-AI-4 (M_CNT1): sets whose combined shown rep count (body + AI review + plate agreement) is right. */
+    val shownCountCorrect: Map<String, Boolean> = emptyMap()
 )
 
 /** One stored AI review of a set, as kept in the dataset's `reports/set_<id>.json`. */
@@ -233,6 +272,15 @@ object SavedSetEval {
             profileHeightCm = stream.profileHeightCm,
             thresholds = thresholds
         )
+        return evaluateSetFromLocalized(truth, raw, localized, thresholds)
+    }
+
+    private fun evaluateSetFromLocalized(
+        truth: SavedSetGroundTruth,
+        raw: List<com.example.formcoach.core.pose.PoseFrame>,
+        localized: LocalizedSetResult,
+        thresholds: ThresholdConfig
+    ): SavedSetEvalRow {
         val snap = localized.stateMachineSnapshot
         val countOnly = localized.countOnlyReps?.repCount
         val detectedVariant = if (truth.lift == LiftType.BENCH_PRESS) {
@@ -307,7 +355,8 @@ object SavedSetEval {
         datasetVersion: String,
         rows: List<SavedSetEvalRow>,
         aiRows: List<SavedSetAiRow> = emptyList(),
-        previousSetRows: List<SavedSetPreviousSetRow> = emptyList()
+        previousSetRows: List<SavedSetPreviousSetRow> = emptyList(),
+        shownCountRows: List<SavedSetShownCountRow> = emptyList()
     ): SavedSetBaseline = SavedSetBaseline(
         datasetVersion = datasetVersion,
         verdicts = rows.associate { it.setId.toString() to it.verdict },
@@ -318,7 +367,8 @@ object SavedSetEval {
             .mapNotNull { r -> r.everyReviewNamedLiftPerformed?.let { r.setId.toString() to it } }.toMap(),
         aiComparedWithEarlierSets = aiRows
             .mapNotNull { r -> r.comparedWithEarlierSets?.let { r.setId.toString() to it } }.toMap(),
-        previousSetPicked = previousSetRows.associate { it.setId.toString() to it.correct }
+        previousSetPicked = previousSetRows.associate { it.setId.toString() to it.correct },
+        shownCountCorrect = shownCountRows.associate { it.setId.toString() to it.correct }
     )
 
     private fun rank(verdict: SavedSetVerdict): Int = when (verdict) {
@@ -341,9 +391,17 @@ object SavedSetEval {
         baseline: SavedSetBaseline,
         rows: List<SavedSetEvalRow>,
         aiRows: List<SavedSetAiRow> = emptyList(),
-        previousSetRows: List<SavedSetPreviousSetRow> = emptyList()
+        previousSetRows: List<SavedSetPreviousSetRow> = emptyList(),
+        shownCountRows: List<SavedSetShownCountRow> = emptyList()
     ): List<String> {
         val found = mutableListOf<String>()
+        for (shown in shownCountRows) {
+            if (baseline.shownCountCorrect[shown.setId.toString()] == true && !shown.correct) {
+                found += "set ${shown.setId}: shown rep count was right, now ${shown.shownReps} " +
+                    "(${shown.shownSource}, expected ${shown.expectedReps}; body ${shown.bodyAfterAiReps}, " +
+                    "ai ${shown.aiReps ?: "-"}, plate ${shown.plateReps ?: "-"})"
+            }
+        }
         for (previous in previousSetRows) {
             if (baseline.previousSetPicked[previous.setId.toString()] == true && !previous.correct) {
                 found += "set ${previous.setId}: the previous-set rule now picks " +
@@ -604,6 +662,172 @@ object SavedSetEval {
     }
 
     /**
+     * PLT-21 / REP-AI-4 (M_CNT1): scores the rep count the app's combination rules show for a set, using the
+     * production [SetLocalizer], [RepCountReconciler] and [PlateCountAgreement] over the set's landmarks, latest
+     * stored AI review and captured plate rep count. Null when the set has no confirmed `performedReps`.
+     */
+    fun evaluateShownCount(
+        truth: SavedSetGroundTruth,
+        stream: LandmarkStreamFile,
+        storedReports: StoredAiReportsFile?,
+        manifestRow: SavedSetManifestRow?,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): SavedSetShownCountRow? {
+        if (truth.performedReps == null) return null
+        val raw = stream.rawFrames()
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = raw,
+            liftType = truth.lift,
+            profileHeightCm = stream.profileHeightCm,
+            thresholds = thresholds
+        )
+        return evaluateShownCountFromLocalized(truth, raw, localized, storedReports, manifestRow, thresholds)
+    }
+
+    private fun latestAiReportRawJson(storedReports: StoredAiReportsFile?): String? {
+        if (storedReports == null) return null
+        val aiReviews = storedReports.reports.filter { r ->
+            r.mode != "rules_only" && when (val raw = r.raw) {
+                is kotlinx.serialization.json.JsonObject -> true
+                is kotlinx.serialization.json.JsonPrimitive -> raw.isString && raw.content.trim().startsWith("{")
+                else -> false
+            }
+        }
+        val latest = aiReviews.maxByOrNull { it.reportId } ?: return null
+        return when (val raw = latest.raw) {
+            is kotlinx.serialization.json.JsonObject -> raw.toString()
+            is kotlinx.serialization.json.JsonPrimitive -> if (raw.isString) raw.content else null
+            else -> null
+        }
+    }
+
+    private fun evaluateShownCountFromLocalized(
+        truth: SavedSetGroundTruth,
+        raw: List<com.example.formcoach.core.pose.PoseFrame>,
+        localized: LocalizedSetResult,
+        storedReports: StoredAiReportsFile?,
+        manifestRow: SavedSetManifestRow?,
+        thresholds: ThresholdConfig
+    ): SavedSetShownCountRow? {
+        val expected = truth.performedReps ?: return null
+        val snap = localized.stateMachineSnapshot
+        val bodyCountOnly = localized.countOnlyReps?.repCount ?: 0
+        val bodyRawReps = if (snap.repCount > 0) snap.repCount else bodyCountOnly
+        val aiRawJson = latestAiReportRawJson(storedReports)
+
+        val bodyMeasuredAfterAi: Int
+        val bodyAfterAiReps: Int
+        val aiReps: Int?
+        val keptAlthoughNamedFalse: List<Int>
+        if (aiRawJson != null) {
+            val trimStart = (manifestRow?.trimmedStartMs ?: 0L).coerceAtLeast(0L)
+            val lastRawMs = raw.lastOrNull()?.timestampMs ?: 1000L
+            val trimEnd = manifestRow?.trimmedEndMs?.takeIf { it > trimStart } ?: maxOf(trimStart + 1000L, lastRawMs)
+            val clipDurationMs = (trimEnd - trimStart).coerceAtLeast(1000L)
+            val timeMapping = RecordingTimeMapping(
+                actualSyncTrimStartMs = trimStart,
+                storedClipDurationMs = clipDurationMs,
+                restCompressionTable = RestCompressionTable.identity(clipDurationMs)
+            )
+            val parsed = GeminiContract.validateAndParseReport(aiRawJson, timeMapping)
+            val aiFeedback = RepCountReconciler.extractFeedbackFromRawJson(aiRawJson)
+            val reconciled = RepCountReconciler.reconcile(
+                segmentedReps = snap.completedReps,
+                existingCountOnlyReps = bodyCountOnly,
+                feedback = aiFeedback,
+                thresholds = thresholds,
+                aiRepTimesRawMs = parsed.repTimes.map { it.rawStartMs to it.rawEndMs },
+                aiTimedRepsRawMs = parsed.usableRepTimes.map { it.rawStartMs to it.rawEndMs }
+            )
+            bodyMeasuredAfterAi = reconciled.keptMeasuredReps.count { it.counted && !it.isFailedRep }
+            bodyAfterAiReps = if (bodyMeasuredAfterAi > 0) bodyMeasuredAfterAi else reconciled.countOnlyReps
+            aiReps = aiFeedback?.observedRepCount
+            keptAlthoughNamedFalse = reconciled.keptAlthoughNamedFalse
+        } else {
+            bodyMeasuredAfterAi = snap.repCount
+            bodyAfterAiReps = bodyRawReps
+            aiReps = null
+            keptAlthoughNamedFalse = emptyList()
+        }
+
+        val plateReps = manifestRow?.plateReps?.takeIf { it > 0 }
+        val shownReps: Int
+        val shownSource: String
+        val plateStoodAlone: Boolean
+        if (plateReps != null) {
+            val verdict = PlateCountAgreement.decide(
+                plateRepCount = plateReps,
+                bodyRepCount = bodyMeasuredAfterAi,
+                aiObservedRepCount = aiReps,
+                thresholds = thresholds
+            )
+            if (verdict == PlateCountVerdict.KEEP_BODY_REPS) {
+                shownReps = bodyMeasuredAfterAi
+                shownSource = "BODY_KEPT"
+                plateStoodAlone = true
+            } else {
+                shownReps = plateReps
+                shownSource = "PLATE"
+                plateStoodAlone = false
+            }
+        } else {
+            shownReps = bodyAfterAiReps
+            shownSource = when {
+                bodyMeasuredAfterAi > 0 -> "BODY"
+                bodyAfterAiReps > 0 -> "COUNT_ONLY"
+                else -> "NONE"
+            }
+            plateStoodAlone = false
+        }
+        return SavedSetShownCountRow(
+            setId = truth.setId,
+            expectedReps = expected,
+            bodyRawReps = bodyRawReps,
+            bodyAfterAiReps = bodyAfterAiReps,
+            aiReps = aiReps,
+            plateReps = plateReps,
+            shownReps = shownReps,
+            shownSource = shownSource,
+            keptAlthoughNamedFalse = keptAlthoughNamedFalse,
+            plateStoodAlone = plateStoodAlone
+        )
+    }
+
+    fun formatShownCountTable(rows: List<SavedSetShownCountRow>): String {
+        val sb = StringBuilder()
+        sb.append("Shown rep count after combining body tracking, stored AI review (REP-AI-4) and plate agreement (PLT-21):\n")
+        sb.append(
+            String.format(
+                Locale.US, "%4s %8s %7s %8s %6s %6s %6s %-10s %5s %s%n",
+                "set", "expected", "bodyRaw", "body+AI", "aiReps", "plate", "shown", "source", "ok", "notes"
+            )
+        )
+        for (r in rows) {
+            val notes = buildList {
+                if (r.keptAlthoughNamedFalse.isNotEmpty()) add("kept=${r.keptAlthoughNamedFalse.joinToString(",")}")
+                if (r.plateStoodAlone) add("plate_stood_alone")
+            }.joinToString(" ")
+            sb.append(
+                String.format(
+                    Locale.US, "%4d %8d %7d %8d %6s %6s %6d %-10s %5s %s%n",
+                    r.setId, r.expectedReps, r.bodyRawReps, r.bodyAfterAiReps,
+                    r.aiReps?.toString() ?: "-", r.plateReps?.toString() ?: "-",
+                    r.shownReps, r.shownSource, r.correct, notes
+                )
+            )
+        }
+        sb.append(
+            String.format(
+                Locale.US, "Shown rep count: %d/%d sets right (%d kept against false-rep flag, %d plate stood alone)%n",
+                rows.count { it.correct }, rows.size,
+                rows.count { it.keptAlthoughNamedFalse.isNotEmpty() },
+                rows.count { it.plateStoodAlone }
+            )
+        )
+        return sb.toString()
+    }
+
+    /**
      * Runs the eval over `<datasetDir>/<datasetVersion>/landmarks/set_<id>.json` for every set in the ground
      * truth file. Returns [EXIT_OK], [EXIT_REGRESSION] or [EXIT_DATASET_MISSING].
      */
@@ -612,6 +836,7 @@ object SavedSetEval {
         groundTruthFile: File,
         baselineFile: File,
         writeBaseline: Boolean,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         out: (String) -> Unit
     ): Int {
         val truth = parseGroundTruth(groundTruthFile.readText())
@@ -624,33 +849,61 @@ object SavedSetEval {
             )
             return EXIT_DATASET_MISSING
         }
-        val rows = truth.sets.map { set ->
+        val localizedBySet = truth.sets.associate { set ->
             val stream = LandmarkStreamFile.fromJsonString(File(landmarksDir, "set_${set.setId}.json").readText())
-            evaluateSet(set, stream)
+            val raw = stream.rawFrames()
+            val localized = SetLocalizer.localizeAndSegment(
+                rawFrames = raw,
+                liftType = set.lift,
+                profileHeightCm = stream.profileHeightCm,
+                thresholds = thresholds
+            )
+            set.setId to (raw to localized)
+        }
+        val rows = truth.sets.map { set ->
+            val (raw, localized) = localizedBySet.getValue(set.setId)
+            evaluateSetFromLocalized(set, raw, localized, thresholds)
         }
         out(formatTable(rows))
         // FB-9: the AI side, when the dataset's stored reviews were synced.
         val reportsDir = File(File(datasetDir, truth.datasetVersion), "reports")
-        val aiRows = if (reportsDir.isDirectory) {
+        val storedReportsBySet = if (reportsDir.isDirectory) {
             truth.sets.mapNotNull { set ->
                 val file = File(reportsDir, "set_${set.setId}.json")
                 if (!file.exists()) return@mapNotNull null
-                runCatching { evaluateStoredAiAnswers(set, parseStoredAiReports(file.readText())) }.getOrNull()
-            }
+                runCatching { set.setId to parseStoredAiReports(file.readText()) }.getOrNull()
+            }.toMap()
         } else {
-            emptyList()
+            emptyMap()
+        }
+        val aiRows = truth.sets.mapNotNull { set ->
+            storedReportsBySet[set.setId]?.let { evaluateStoredAiAnswers(set, it) }
         }
         if (aiRows.isNotEmpty()) out(formatAiTable(aiRows))
         // S2S-1: the previous-set rule, when the dataset's manifest (recording times) was synced.
         val manifestFile = File(File(datasetDir, truth.datasetVersion), "manifest.jsonl")
-        val previousSetRows = if (manifestFile.isFile) {
-            evaluatePreviousSetPicks(truth, parseManifest(manifestFile.readText()))
+        val manifestRows = if (manifestFile.isFile) parseManifest(manifestFile.readText()) else emptyList()
+        val manifestBySet = manifestRows.associateBy { it.setId }
+        val previousSetRows = if (manifestRows.isNotEmpty()) {
+            evaluatePreviousSetPicks(truth, manifestRows, thresholds)
         } else {
             emptyList()
         }
         if (previousSetRows.isNotEmpty()) out(formatPreviousSetTable(previousSetRows))
+        // PLT-21 / REP-AI-4: shown rep count when reports or manifest are synced.
+        val shownCountRows = if (storedReportsBySet.isNotEmpty() || manifestBySet.isNotEmpty()) {
+            truth.sets.mapNotNull { set ->
+                val (raw, localized) = localizedBySet.getValue(set.setId)
+                evaluateShownCountFromLocalized(set, raw, localized, storedReportsBySet[set.setId], manifestBySet[set.setId], thresholds)
+            }
+        } else {
+            emptyList()
+        }
+        if (shownCountRows.isNotEmpty()) out(formatShownCountTable(shownCountRows))
         if (writeBaseline) {
-            baselineFile.writeText(encodeBaseline(baselineOf(truth.datasetVersion, rows, aiRows, previousSetRows)))
+            baselineFile.writeText(
+                encodeBaseline(baselineOf(truth.datasetVersion, rows, aiRows, previousSetRows, shownCountRows))
+            )
             out("Baseline written to ${baselineFile.path}")
             return EXIT_OK
         }
@@ -675,7 +928,14 @@ object SavedSetEval {
                     "their recording times are missing from ${manifestFile.path} (scripts/sync-eval-dataset.sh fetches it)."
             )
         }
-        val found = regressions(baseline, rows, aiRows, previousSetRows)
+        val shownUnchecked = baseline.shownCountCorrect.keys - shownCountRows.map { it.setId.toString() }.toSet()
+        if (shownUnchecked.isNotEmpty()) {
+            out(
+                "Shown-count checks not run for sets ${shownUnchecked.sortedBy { it.toLongOrNull() ?: 0L }.joinToString(", ")}: " +
+                    "reports or manifest are missing (scripts/sync-eval-dataset.sh fetches them)."
+            )
+        }
+        val found = regressions(baseline, rows, aiRows, previousSetRows, shownCountRows)
         if (found.isEmpty()) {
             out("No regressions against the baseline.")
             return EXIT_OK

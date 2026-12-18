@@ -14,6 +14,8 @@ import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.pose.BarbellPlateTracker
 import com.example.formcoach.core.pose.PlateTrackedSetResult
 import com.example.formcoach.core.pose.RgbFrame
+import com.example.formcoach.core.pose.YuvColorFormat
+import com.example.formcoach.core.pose.YuvToRgb
 import com.example.formcoach.core.time.RecordingTimeMapping
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -73,6 +75,34 @@ interface PlateTrackRunner {
         poseSizeReliable: Boolean = false,
         preferWaveSegmentation: Boolean = true
     ): PlateTrackedSetResult
+}
+
+/**
+ * PLT-20: the colour range and matrix a video declares, as the plate tracker is to read its frames.
+ *
+ * The decoder's output format is asked first: it has seen the stream itself. What it does not say is taken from
+ * the container's track format, and what neither says is read as before M_CNT1 ([YuvColorFormat.UNDECLARED]).
+ * Each of the two keys is settled by itself.
+ */
+object VideoColorFormats {
+    fun of(decoderOutput: MediaFormat?, track: MediaFormat?): YuvColorFormat = YuvColorFormat.fromAndroidKeys(
+        colorRange = declared(decoderOutput, MediaFormat.KEY_COLOR_RANGE) ?: declared(track, MediaFormat.KEY_COLOR_RANGE),
+        colorStandard = declared(decoderOutput, MediaFormat.KEY_COLOR_STANDARD)
+            ?: declared(track, MediaFormat.KEY_COLOR_STANDARD)
+    )
+
+    /**
+     * The format the plate tracker reads a video's frames by. While the switch `pltReadDeclaredVideoColours` is off
+     * that is the one it always used ([YuvColorFormat.UNDECLARED]), whatever the video declares.
+     */
+    fun forPlateTracking(thresholds: ThresholdConfig, decoderOutput: MediaFormat?, track: MediaFormat?): YuvColorFormat =
+        if (thresholds.plateFramesReadAsDeclared) of(decoderOutput, track) else YuvColorFormat.UNDECLARED
+
+    /** The key's value when the format declares one; 0 is the platform's "unspecified" and counts as not declared. */
+    private fun declared(format: MediaFormat?, key: String): Int? {
+        if (format == null || !format.containsKey(key)) return null
+        return runCatching { format.getInteger(key) }.getOrNull()?.takeIf { it > 0 }
+    }
 }
 
 object AndroidVideoPlateTrackRunner : PlateTrackRunner {
@@ -499,6 +529,23 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             codec.configure(format, null, null, 0)
             codec.start()
 
+            // PLT-20: with the switch on (default), the frames are read by the colour range and matrix the video
+            // declares. The decoder says so once it has seen the stream, so it is asked at the first frame and again
+            // after every change of its format. With the switch off they are read as before M_CNT1.
+            var yuvToRgb: YuvToRgb? = null
+            fun converter(): YuvToRgb = yuvToRgb ?: run {
+                val decoderOutput = runCatching { codec.outputFormat }.getOrNull()
+                val declared = VideoColorFormats.of(decoderOutput, track = format)
+                YuvToRgb(VideoColorFormats.forPlateTracking(thresholds, decoderOutput, track = format)).also {
+                    yuvToRgb = it
+                    Log.i(
+                        TAG,
+                        "PlateTrack colours of ${videoFile.name}: read as ${it.format.range} ${it.format.matrix}; " +
+                            "the video declares ${declared.range} ${declared.matrix}"
+                    )
+                }
+            }
+
             fun decodeWindow(
                 windowStartClipMs: Long,
                 windowEndClipMs: Long,
@@ -557,6 +604,8 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                         if (isEos || clipMs > windowEndClipMs) {
                             outputDone = true
                         }
+                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        yuvToRgb = null
                     } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
                         drainTriesAfterEos += 1
                         if (drainTriesAfterEos >= 30) {
@@ -576,15 +625,15 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 if (session == null) {
                     if (clipMs >= anchorClipMs) {
                         val anchorBuf = ByteArray(outW * outH * 3)
-                        yuvImageToUprightRgb(img, rotation, outW, outH, anchorBuf)
+                        yuvImageToUprightRgb(img, rotation, outW, outH, anchorBuf, converter())
                         session = BarbellPlateTracker.Session(RgbFrame(rawTsMs, outW, outH, anchorBuf), anchorBox, thresholds)
                     } else {
                         val fb = ByteArray(outW * outH * 3)
-                        yuvImageToUprightRgb(img, rotation, outW, outH, fb)
+                        yuvImageToUprightRgb(img, rotation, outW, outH, fb, converter())
                         lastFallbackFrame = RgbFrame(rawTsMs, outW, outH, fb)
                     }
                 } else {
-                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb)
+                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb, converter())
                     session!!.trackForward(RgbFrame(rawTsMs, outW, outH, reusableRgb))
                 }
             }
@@ -604,7 +653,7 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                     val rawTsMs = clipMs + clipOriginRawMs
                     if (rawTsMs < finalSession.anchorTimestampMs) {
                         val buf = ByteArray(outW * outH * 3)
-                        yuvImageToUprightRgb(img, rotation, outW, outH, buf)
+                        yuvImageToUprightRgb(img, rotation, outW, outH, buf, converter())
                         chunkFrames.add(RgbFrame(rawTsMs, outW, outH, buf))
                     }
                 }
@@ -747,13 +796,15 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
     /**
      * Converts a `YUV_420_888` decoded [Image] directly into an upright `[outW] x [outH]` 24-bit RGB buffer,
      * applying display rotation (`0/90/180/270` degrees clockwise) and downsampling in a single pass.
+     * PLT-20: the samples are read by [yuvToRgb], which carries the colour range and matrix the video declares.
      */
     private fun yuvImageToUprightRgb(
         image: Image,
         rotationDeg: Int,
         outW: Int,
         outH: Int,
-        outRgb: ByteArray
+        outRgb: ByteArray,
+        yuvToRgb: YuvToRgb
     ) {
         val crop = image.cropRect
         val srcW = crop.width()
@@ -800,17 +851,14 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 }
                 val cx = cropL + sx
                 val cy = cropT + sy
-                val yVal = (yBuf.get(cy * yRowStride + cx * yPixStride).toInt() and 0xFF) - 16
+                val yVal = yBuf.get(cy * yRowStride + cx * yPixStride).toInt() and 0xFF
                 val uvOff = (cy shr 1) * uvRowStride + (cx shr 1) * uvPixStride
-                val uVal = (uBuf.get(uvOff).toInt() and 0xFF) - 128
-                val vVal = (vBuf.get(uvOff).toInt() and 0xFF) - 128
-                val y298 = 298 * (if (yVal < 0) 0 else yVal)
-                val r = ((y298 + 409 * vVal + 128) shr 8).coerceIn(0, 255)
-                val g = ((y298 - 100 * uVal - 208 * vVal + 128) shr 8).coerceIn(0, 255)
-                val b = ((y298 + 516 * uVal + 128) shr 8).coerceIn(0, 255)
-                outRgb[k++] = r.toByte()
-                outRgb[k++] = g.toByte()
-                outRgb[k++] = b.toByte()
+                val uVal = uBuf.get(uvOff).toInt() and 0xFF
+                val vVal = vBuf.get(uvOff).toInt() and 0xFF
+                val rgb = yuvToRgb.toRgb(yVal, uVal, vVal)
+                outRgb[k++] = (rgb shr 16).toByte()
+                outRgb[k++] = (rgb shr 8).toByte()
+                outRgb[k++] = rgb.toByte()
             }
         }
     }

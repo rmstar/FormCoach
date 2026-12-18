@@ -22,6 +22,15 @@ import kotlinx.serialization.json.Json
  *   at the AI's rep count (never mix partial measured reps with unmeasured ones).
  * - If the AI saw FEWER reps without pinpointing which exact reps were false, convert to count-only
  *   at the AI's rep count rather than guessing which measured rep to delete (CUE-7).
+ *
+ * REP-AI-4 (M_CNT1, owner-approved 2026-12-18): the AI review cannot remove a phone rep that it timed itself.
+ * The review lists the times of the reps it counted. Each of those times is given to the phone rep it overlaps
+ * most. A phone rep that holds one of them is kept even when the review names it in `false_rep_indices`; the
+ * review's count is then shown as a note, like any other count that differs. On the Dec 17 9:38 PM squat the
+ * review counted 5 of 6 reps and named rep 4 as a phantom although one of its own rep times lay on it; three
+ * repeat reviews named rep 5, rep 4 and rep 5. Of the seven saved sets on which a review named a phone rep as
+ * false, that set is the only one the rule changes; the three removals known to be right (Nov 21 7:24 PM,
+ * Nov 22 9:18 PM, Dec 17 9:32 PM) still happen.
  */
 @Serializable
 enum class RepCountReconciliationOutcome {
@@ -47,7 +56,9 @@ data class RepCountReconciliationResult(
     val droppedOriginalIndices: List<Int> = emptyList(),
     /** Maps original 1-based measured rep index -> new 1-based index after dropping false reps. */
     val repIndexRemap: Map<Int, Int> = emptyMap(),
-    val note: String? = null
+    val note: String? = null,
+    /** REP-AI-4: phone reps the AI review named as false that were kept, because the review had timed a rep there. */
+    val keptAlthoughNamedFalse: List<Int> = emptyList()
 ) {
     val wasAdjusted: Boolean
         get() = outcome != RepCountReconciliationOutcome.UNCHANGED
@@ -97,7 +108,12 @@ object RepCountReconciler {
         feedback: AiRepCountFeedback?,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         /** The AI review's rep times in raw recording time (start to end), when it gave one per counted rep. */
-        aiRepTimesRawMs: List<Pair<Long, Long>> = emptyList()
+        aiRepTimesRawMs: List<Pair<Long, Long>> = emptyList(),
+        /**
+         * REP-AI-4: every valid rep time the review gave in raw recording time (even when their count does not match
+         * `observed_rep_count` or `observed_rep_count` is omitted). Defaults to [aiRepTimesRawMs].
+         */
+        aiTimedRepsRawMs: List<Pair<Long, Long>> = aiRepTimesRawMs
     ): RepCountReconciliationResult {
         val countedMeasured = segmentedReps.filter { it.counted && !it.isFailedRep }
         val measuredCount = countedMeasured.size
@@ -116,7 +132,15 @@ object RepCountReconciler {
         val maxPlausible = thresholds.gemAiRepCountMaxPlausibleReps.toInt().coerceAtLeast(1)
         val observed = feedback.observedRepCount?.takeIf { it in 0..maxPlausible }
         val countedIndices = countedMeasured.map { it.repNumber }.toSet()
-        val validFalseIndices = feedback.falseRepIndices.distinct().filter { it in countedIndices }.sorted()
+        val namedFalseIndices = feedback.falseRepIndices.distinct().filter { it in countedIndices }.sorted()
+        // REP-AI-4: a phone rep the review timed a rep on is not removed, whatever the review calls it.
+        val timedByAi = if (thresholds.aiCannotRemoveRepsItTimed) {
+            phoneRepsTimedByAi(countedMeasured, aiTimedRepsRawMs)
+        } else {
+            emptySet()
+        }
+        val validFalseIndices = namedFalseIndices.filterNot { it in timedByAi }
+        val keptAlthoughNamedFalse = namedFalseIndices.filter { it in timedByAi }
 
         if (observed == null && validFalseIndices.isEmpty()) {
             return RepCountReconciliationResult(
@@ -124,7 +148,8 @@ object RepCountReconciler {
                 keptMeasuredReps = segmentedReps,
                 countOnlyReps = if (measuredCount > 0) 0 else existingCountOnlyReps.coerceAtLeast(0),
                 onDeviceRepCount = onDeviceCount,
-                finalRepCount = onDeviceCount
+                finalRepCount = onDeviceCount,
+                keptAlthoughNamedFalse = keptAlthoughNamedFalse
             )
         }
 
@@ -171,7 +196,9 @@ object RepCountReconciler {
             )
         }
 
-        // Case 2: Measured reps exist & AI identified exact false/phantom rep(s) to remove
+        // Case 2: Measured reps exist & AI identified exact false/phantom rep(s) to remove. REP-AI-4: a rep the
+        // review timed itself is not among them; when leaving it out makes the review's count and its removals
+        // disagree, nothing is removed (Case 3 or 4 below).
         val targetFromFalseRemoval = measuredCount - validFalseIndices.size
         if (validFalseIndices.isNotEmpty() && (observed == null || observed == targetFromFalseRemoval)) {
             if (targetFromFalseRemoval <= 0) {
@@ -206,7 +233,8 @@ object RepCountReconciler {
                 finalRepCount = newCounted,
                 droppedOriginalIndices = validFalseIndices,
                 repIndexRemap = remap,
-                note = feedback.repCountNote ?: defaultDroppedNote(validFalseIndices, newCounted)
+                note = feedback.repCountNote ?: defaultDroppedNote(validFalseIndices, newCounted),
+                keptAlthoughNamedFalse = keptAlthoughNamedFalse
             )
         }
 
@@ -220,7 +248,8 @@ object RepCountReconciler {
                 keptMeasuredReps = segmentedReps,
                 countOnlyReps = 0,
                 onDeviceRepCount = onDeviceCount,
-                finalRepCount = measuredCount
+                finalRepCount = measuredCount,
+                keptAlthoughNamedFalse = keptAlthoughNamedFalse
             )
         }
 
@@ -241,7 +270,8 @@ object RepCountReconciler {
                 keptMeasuredReps = segmentedReps,
                 countOnlyReps = 0,
                 onDeviceRepCount = onDeviceCount,
-                finalRepCount = measuredCount
+                finalRepCount = measuredCount,
+                keptAlthoughNamedFalse = keptAlthoughNamedFalse
             )
         }
         return RepCountReconciliationResult(
@@ -253,6 +283,32 @@ object RepCountReconciler {
             note = feedback.repCountNote
                 ?: "AI video review counted $observed reps (camera only tracked $measuredCount)."
         )
+    }
+
+    /**
+     * REP-AI-4: the phone reps the AI review timed a rep on. Each of the review's rep times (raw recording time)
+     * is given to the one phone rep it overlaps most; a rep time that overlaps no phone rep is given to none.
+     * Giving each time to one rep only matters: a review's last rep time often runs on into the re-rack that the
+     * phone counted as a further rep, and that further rep must stay removable (Nov 22 9:18 PM press).
+     */
+    fun phoneRepsTimedByAi(
+        countedMeasuredReps: List<SegmentedRep>,
+        aiRepTimesRawMs: List<Pair<Long, Long>>
+    ): Set<Int> {
+        val timed = mutableSetOf<Int>()
+        for ((aiStartMs, aiEndMs) in aiRepTimesRawMs) {
+            var best: SegmentedRep? = null
+            var bestOverlapMs = 0L
+            for (rep in countedMeasuredReps) {
+                val overlapMs = minOf(aiEndMs, rep.phaseTimestamps.repEndMs) - maxOf(aiStartMs, rep.phaseTimestamps.repStartMs)
+                if (overlapMs > bestOverlapMs) {
+                    bestOverlapMs = overlapMs
+                    best = rep
+                }
+            }
+            best?.let { timed += it.repNumber }
+        }
+        return timed
     }
 
     /**

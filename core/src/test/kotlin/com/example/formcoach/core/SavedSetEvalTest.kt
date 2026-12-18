@@ -564,4 +564,73 @@ class SavedSetEvalTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `PLT-21 REP-AI-4 evaluateShownCount scores the combined rep count with switches on vs off and catches regressions`() {
+        val squat4 = stream(LiftType.BACK_SQUAT, 4)
+        val localized4 = com.example.formcoach.core.state.SetLocalizer.localizeAndSegment(
+            rawFrames = squat4.rawFrames(),
+            liftType = LiftType.BACK_SQUAT,
+            profileHeightCm = squat4.profileHeightCm
+        )
+        val reps4 = localized4.stateMachineSnapshot.completedReps
+        assertEquals(4, reps4.size)
+        val repTimesJson = reps4.joinToString(",") { r ->
+            """{"start_s":${r.phaseTimestamps.repStartMs / 1000.0},"end_s":${r.phaseTimestamps.repEndMs / 1000.0}}"""
+        }
+
+        // 1. PLT-21: plate counted 3, body and AI both counted 4 -> shown is 4 (BODY_KEPT) with switch on, 3 (PLATE) with switch off.
+        val reportShell = """"summary":"Solid set.","overall_quality":"clean","issues":[],"positives":[],"next_set_focus":"Keep steady.","safety_flag":false"""
+        val truth = SavedSetGroundTruth(139L, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, performedReps = 4, confirmedByLifter = true)
+        val aiAgreed4 = SavedSetEval.parseStoredAiReports(
+            """{"set_id":139,"reports":[{"report_id":1,"model":"m","mode":"deep","raw":{$reportShell,"observed_rep_count":4,"rep_times":[$repTimesJson]}}]}"""
+        )
+        val manifestPlate3 = SavedSetEval.parseManifest(
+            """{"set_id":139,"app_analysis_source_at_capture":"PLATE_TRACKED","app_counted_reps_at_capture":3}"""
+        ).single()
+        val kept = SavedSetEval.evaluateShownCount(truth, squat4, aiAgreed4, manifestPlate3)!!
+        assertEquals(4, kept.shownReps)
+        assertEquals("BODY_KEPT", kept.shownSource)
+        assertTrue(kept.plateStoodAlone)
+        assertTrue(kept.correct)
+
+        val pltOff = ThresholdConfig.DEFAULTS.withOverride("pltCountNeedsSecondCounter", 0.0)
+        val plateTaken = SavedSetEval.evaluateShownCount(truth, squat4, aiAgreed4, manifestPlate3, pltOff)!!
+        assertEquals(3, plateTaken.shownReps)
+        assertEquals("PLATE", plateTaken.shownSource)
+        assertFalse(plateTaken.plateStoodAlone)
+        assertFalse(plateTaken.correct)
+
+        // 2. REP-AI-4: AI said 3 and called rep 2 false, yet timed rep 2 -> rep 2 kept (4) with switch on, dropped (3) with switch off.
+        val rep2Times = listOf(reps4[0], reps4[1], reps4[3]).joinToString(",") { r ->
+            """{"start_s":${r.phaseTimestamps.repStartMs / 1000.0},"end_s":${r.phaseTimestamps.repEndMs / 1000.0}}"""
+        }
+        val aiSelfContradicts = SavedSetEval.parseStoredAiReports(
+            """{"set_id":138,"reports":[{"report_id":1,"model":"m","mode":"deep","raw":{$reportShell,"observed_rep_count":3,"false_rep_indices":[2],"rep_times":[$rep2Times]}}]}"""
+        )
+        val truth138 = SavedSetGroundTruth(138L, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, performedReps = 4, confirmedByLifter = true)
+        val repKept = SavedSetEval.evaluateShownCount(truth138, squat4, aiSelfContradicts, null)!!
+        assertEquals(4, repKept.shownReps)
+        assertEquals("BODY", repKept.shownSource)
+        assertEquals(listOf(2), repKept.keptAlthoughNamedFalse)
+        assertTrue(repKept.correct)
+
+        val repGuardOff = ThresholdConfig.DEFAULTS.withOverride("gemAiKeepRepsItTimed", 0.0)
+        val repDropped = SavedSetEval.evaluateShownCount(truth138, squat4, aiSelfContradicts, null, repGuardOff)!!
+        assertEquals(3, repDropped.shownReps)
+        assertFalse(repDropped.correct)
+
+        // 3. Unscored set returns null; baseline & regression check catches a shown-count regression.
+        assertNull(SavedSetEval.evaluateShownCount(truth.copy(performedReps = null), squat4, aiAgreed4, manifestPlate3))
+        val baseline = SavedSetEval.baselineOf("v6", emptyList(), shownCountRows = listOf(kept, repKept))
+        assertEquals(mapOf("139" to true, "138" to true), baseline.shownCountCorrect)
+        val table = SavedSetEval.formatShownCountTable(listOf(kept, repKept))
+        assertTrue(table, table.contains("Shown rep count: 2/2 sets right"))
+        assertTrue(table, table.contains("plate_stood_alone"))
+        assertTrue(table, table.contains("kept=2"))
+        val regs = SavedSetEval.regressions(baseline, emptyList(), shownCountRows = listOf(plateTaken, repDropped))
+        assertEquals(2, regs.size)
+        assertTrue(regs.any { it.startsWith("set 139: shown rep count was right, now 3") })
+        assertTrue(regs.any { it.startsWith("set 138: shown rep count was right, now 3") })
+    }
 }

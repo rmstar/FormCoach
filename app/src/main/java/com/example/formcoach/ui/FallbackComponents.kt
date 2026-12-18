@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.gemini.AiRepTime
+import com.example.formcoach.core.gemini.PlateCountAgreement
 import com.example.formcoach.core.gemini.SetAnalysisReason
 import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.rules.FaultDisplayNames
@@ -72,7 +73,8 @@ object SetAnalysisNotices {
             SetAnalysisReason.SIZE_UNKNOWN -> SIZE_UNKNOWN_WHY
             SetAnalysisReason.AI_COUNT_DIFFERS -> "The AI review counted a different number of reps than the phone measured"
             SetAnalysisReason.DIFFERENT_LIFT -> "The AI review saw a different lift in this video"
-            SetAnalysisReason.NONE -> "The phone could not measure this set"
+            // PLATE_COUNT_DIFFERS belongs to a set that is measured (handled above); it is named for completeness.
+            SetAnalysisReason.NONE, SetAnalysisReason.PLATE_COUNT_DIFFERS -> "The phone could not measure this set"
         }
         return if (source == SetAnalysisSource.AI_ESTIMATE) {
             "AI estimate. $why, so the rep count comes from the AI review of the video and nothing was measured."
@@ -80,6 +82,17 @@ object SetAnalysisNotices {
             "Not measured. $why, and no AI review of the video has finished yet."
         }
     }
+
+    /**
+     * PLT-21: the line a set shows while its reps come from body tracking although the plate was followed: the
+     * plate's rep count stood alone against body tracking and the AI review, which agreed. Null for any other set.
+     */
+    fun plateCountNote(analysisSource: String?, analysisReason: String?, countedReps: Int): String? =
+        PlateCountAgreement.SET_NOTE.takeIf {
+            countedReps > 0 &&
+                analysisSource == SetAnalysisSource.MEASURED.name &&
+                analysisReason == SetAnalysisReason.PLATE_COUNT_DIFFERS.name
+        }
 
     /** REP-AI-2: shown with a measured set when the AI review counted a different number of reps. */
     fun aiCountDiffersNote(aiReps: Int, measuredReps: Int): String =

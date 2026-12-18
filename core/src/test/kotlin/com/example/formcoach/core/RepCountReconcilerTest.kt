@@ -433,4 +433,187 @@ class RepCountReconcilerTest {
         assertFalse(RepCountReconciler.isRecoveredRepCountCorroborated(0, aiObservedRepCount = 0, countOnlyRepCount = 0))
         assertFalse(RepCountReconciler.isRecoveredRepCountCorroborated(8, aiObservedRepCount = 0, countOnlyRepCount = 3))
     }
+
+    // ---- REP-AI-4 (M_CNT1): the AI review cannot remove a phone rep it timed itself ----
+
+    /** Phone reps with the given start and end times (raw recording ms), numbered from 1. */
+    private fun repsAt(vararg spansMs: Pair<Long, Long>): List<SegmentedRep> = spansMs.mapIndexed { i, (start, end) ->
+        fakeRep(i + 1).let { it.copy(phaseTimestamps = it.phaseTimestamps.copy(repStartMs = start, repEndMs = end)) }
+    }
+
+    private fun aiSays(count: Int?, falseReps: List<Int>) = AiRepCountFeedback(count, falseReps, null)
+
+    private fun secondsToMs(vararg times: Pair<Double, Double>): List<Pair<Long, Long>> =
+        times.map { (s, e) -> (s * 1000.0).toLong() to (e * 1000.0).toLong() }
+
+    // Dec 17 9:38 PM squat, 6 reps done. Body tracking's six reps, and the stored AI review: 5 reps, rep 4 "a phantom".
+    private val dec17SquatPhoneReps = repsAt(
+        3900L to 7167L, 8300L to 11534L, 12267L to 15201L, 15201L to 18601L, 23468L to 26568L, 32702L to 35303L
+    )
+    private val dec17SquatAiTimes = secondsToMs(4.62 to 6.88, 8.75 to 11.25, 12.75 to 15.0, 15.75 to 18.12, 23.88 to 26.25)
+
+    // Nov 22 9:18 PM press, 8 reps done. Body tracking counted the lowering of the bar after rep 8 as a ninth rep.
+    private val nov22PressPhoneReps = repsAt(
+        1500L to 4733L, 4733L to 7433L, 7433L to 10100L, 10100L to 12901L, 12901L to 15768L,
+        15768L to 18801L, 18801L to 22301L, 22301L to 24568L, 24568L to 25935L
+    )
+    private val nov22PressAiTimes = secondsToMs(
+        1.75 to 4.38, 4.75 to 7.12, 7.5 to 9.88, 10.25 to 12.75, 13.0 to 15.5, 15.88 to 18.62, 19.0 to 22.12, 22.62 to 25.88
+    )
+
+    @Test
+    fun `REP-AI-4 the AI review cannot remove a phone rep it timed itself`() {
+        val result = RepCountReconciler.reconcile(
+            segmentedReps = dec17SquatPhoneReps,
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 5, falseReps = listOf(4)),
+            aiRepTimesRawMs = dec17SquatAiTimes
+        )
+        // The review's fourth rep time (15.75 to 18.12 s) lies on the phone's rep 4 (15.2 to 18.6 s): the rep stays.
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, result.outcome)
+        assertFalse(result.wasAdjusted)
+        assertEquals(6, result.finalRepCount)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6), result.keptMeasuredReps.map { it.repNumber })
+        assertEquals(dec17SquatPhoneReps, result.keptMeasuredReps)
+        assertEquals(listOf(4), result.keptAlthoughNamedFalse)
+        assertTrue(result.droppedOriginalIndices.isEmpty())
+        assertEquals(0, result.countOnlyReps)
+
+        // Before M_CNT1 (the switch off) rep 4 was removed, and the set showed 5 for 6 reps done.
+        val before = RepCountReconciler.reconcile(
+            segmentedReps = dec17SquatPhoneReps,
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 5, falseReps = listOf(4)),
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("gemAiKeepRepsItTimed", 0.0),
+            aiRepTimesRawMs = dec17SquatAiTimes
+        )
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, before.outcome)
+        assertEquals(5, before.finalRepCount)
+        assertEquals(listOf(4), before.droppedOriginalIndices)
+        assertTrue(before.keptAlthoughNamedFalse.isEmpty())
+
+        // The three repeat reviews named rep 5, rep 4 and rep 5. Their rep times are not on record here; with the
+        // stored review's times, rep 5 is kept as well (the review's fifth time, 23.88 to 26.25 s, lies on it).
+        val namedFive = RepCountReconciler.reconcile(
+            segmentedReps = dec17SquatPhoneReps,
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 5, falseReps = listOf(5)),
+            aiRepTimesRawMs = dec17SquatAiTimes
+        )
+        assertEquals(6, namedFive.finalRepCount)
+        assertEquals(listOf(5), namedFive.keptAlthoughNamedFalse)
+        // Rep 6 (32.7 to 35.3 s) is the one the review has no time for: named, it is removed.
+        val namedSix = RepCountReconciler.reconcile(
+            segmentedReps = dec17SquatPhoneReps,
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 5, falseReps = listOf(6)),
+            aiRepTimesRawMs = dec17SquatAiTimes
+        )
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, namedSix.outcome)
+        assertEquals(5, namedSix.finalRepCount)
+    }
+
+    @Test
+    fun `REP-AI-4 a removal the AI review has no rep time against still happens`() {
+        // Nov 22 9:18 PM press: the review's last rep time (22.62 to 25.88 s) runs on into the phone's rep 9
+        // (24.57 to 25.94 s), but lies mostly on rep 8 and belongs to it. Rep 9 is removed, as before.
+        val press = RepCountReconciler.reconcile(
+            segmentedReps = nov22PressPhoneReps,
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 8, falseReps = listOf(9)),
+            aiRepTimesRawMs = nov22PressAiTimes
+        )
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, press.outcome)
+        assertEquals(8, press.finalRepCount)
+        assertEquals(listOf(9), press.droppedOriginalIndices)
+        assertTrue(press.keptAlthoughNamedFalse.isEmpty())
+
+        // Dec 17 9:32 PM deadlift: body tracking counted standing up after the set as a seventh rep; the review's
+        // six rep times end at 38.25 s, before it (38.47 to 40.17 s).
+        val deadlift = RepCountReconciler.reconcile(
+            segmentedReps = repsAt(
+                2366L to 6533L, 9067L to 12567L, 16601L to 20468L, 23202L to 26368L, 29369L to 32736L, 34436L to 38470L, 38470L to 40170L
+            ),
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 6, falseReps = listOf(7)),
+            aiRepTimesRawMs = secondsToMs(3.25 to 6.25, 9.38 to 12.25, 17.12 to 20.25, 23.5 to 26.12, 29.75 to 32.5, 35.38 to 38.25)
+        )
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, deadlift.outcome)
+        assertEquals(6, deadlift.finalRepCount)
+        assertEquals(listOf(7), deadlift.droppedOriginalIndices)
+
+        // Nov 21 7:24 PM deadlift: a review without rep times. There is nothing to hold the removal against.
+        val noTimes = RepCountReconciler.reconcile(
+            segmentedReps = repsAt(17601L to 23202L, 23202L to 25902L),
+            existingCountOnlyReps = 0,
+            feedback = aiSays(count = 1, falseReps = listOf(2)),
+            aiRepTimesRawMs = emptyList()
+        )
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, noTimes.outcome)
+        assertEquals(1, noTimes.finalRepCount)
+    }
+
+    @Test
+    fun `REP-AI-4 each of the review's rep times belongs to the one phone rep it overlaps most`() {
+        val phone = nov22PressPhoneReps
+        assertEquals(setOf(1, 2, 3, 4, 5, 6, 7, 8), RepCountReconciler.phoneRepsTimedByAi(phone, nov22PressAiTimes))
+        assertEquals(setOf(1, 2, 3, 4, 5), RepCountReconciler.phoneRepsTimedByAi(dec17SquatPhoneReps, dec17SquatAiTimes))
+        // no rep times, no timed reps
+        assertTrue(RepCountReconciler.phoneRepsTimedByAi(phone, emptyList()).isEmpty())
+        // a rep time that overlaps no phone rep belongs to none
+        assertTrue(RepCountReconciler.phoneRepsTimedByAi(repsAt(1000L to 3000L), listOf(3000L to 5000L, 0L to 1000L)).isEmpty())
+        // one long rep time across two phone reps counts for the one it covers more of, not for both
+        val two = repsAt(1000L to 3000L, 3000L to 5000L)
+        assertEquals(setOf(2), RepCountReconciler.phoneRepsTimedByAi(two, listOf(2500L to 5000L)))
+        assertEquals(setOf(1), RepCountReconciler.phoneRepsTimedByAi(two, listOf(1000L to 3400L)))
+        // two rep times on the same phone rep still leave the other one untimed
+        assertEquals(setOf(1), RepCountReconciler.phoneRepsTimedByAi(two, listOf(1000L to 1900L, 2000L to 2900L)))
+    }
+
+    @Test
+    fun `REP-AI-4 when keeping a rep leaves the review's count and its removals at odds nothing is removed`() {
+        val seven = repsAt(
+            1000L to 3000L, 4000L to 6000L, 7000L to 9000L, 10000L to 12000L, 13000L to 15000L, 16000L to 18000L, 19000L to 20000L
+        )
+        // The review counted 5 and named reps 4 and 7, but timed a rep on rep 4. Removing rep 7 alone would leave 6,
+        // which is not what the review counted: the removal is not trusted, and all seven reps stay.
+        val fiveTimes = listOf(1000L to 3000L, 4000L to 6000L, 7000L to 9000L, 10000L to 12000L, 13000L to 15000L)
+        val atOdds = RepCountReconciler.reconcile(seven, 0, aiSays(count = 5, falseReps = listOf(4, 7)), aiRepTimesRawMs = fiveTimes)
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, atOdds.outcome)
+        assertEquals(7, atOdds.finalRepCount)
+        assertEquals(listOf(4), atOdds.keptAlthoughNamedFalse)
+
+        // When the count fits the removals that are left, those are made: rep 7 goes, rep 4 stays.
+        val sixTimes = fiveTimes + (16000L to 18000L)
+        val fits = RepCountReconciler.reconcile(seven, 0, aiSays(count = 6, falseReps = listOf(4, 7)), aiRepTimesRawMs = sixTimes)
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, fits.outcome)
+        assertEquals(6, fits.finalRepCount)
+        assertEquals(listOf(7), fits.droppedOriginalIndices)
+        assertEquals(listOf(4), fits.keptAlthoughNamedFalse)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6), fits.keptMeasuredReps.map { it.repNumber })
+
+        // A review that names a rep and gives no count: the timed rep stays, an untimed one goes.
+        val noCount = RepCountReconciler.reconcile(seven, 0, aiSays(count = null, falseReps = listOf(4)), aiRepTimesRawMs = fiveTimes)
+        assertEquals(RepCountReconciliationOutcome.UNCHANGED, noCount.outcome)
+        assertEquals(7, noCount.finalRepCount)
+        val noCountUntimed = RepCountReconciler.reconcile(seven, 0, aiSays(count = null, falseReps = listOf(7)), aiRepTimesRawMs = fiveTimes)
+        assertEquals(RepCountReconciliationOutcome.DROPPED_FALSE_REPS, noCountUntimed.outcome)
+        assertEquals(6, noCountUntimed.finalRepCount)
+    }
+
+    @Test
+    fun `REP-AI-4 the rule is a named switch, on by default, listed with the AI review's settings`() {
+        val defaults = ThresholdConfig.DEFAULTS
+        assertEquals(1.0, defaults.gemAiKeepRepsItTimed, 1e-9)
+        assertTrue(defaults.aiCannotRemoveRepsItTimed)
+        assertEquals(1.0, defaults.toMap().getValue("gemAiKeepRepsItTimed"), 1e-9)
+        val descriptor = ThresholdConfig.DESCRIPTORS.single { it.key == "gemAiKeepRepsItTimed" }
+        assertEquals("Gemini & Storage", descriptor.section)
+        assertEquals(0.0, descriptor.minValue, 1e-9)
+        assertTrue(defaults.withOverride("gemAiKeepRepsItTimed", 0.5).aiCannotRemoveRepsItTimed)
+        val off = defaults.withOverride("gemAiKeepRepsItTimed", 0.0)
+        assertFalse(off.aiCannotRemoveRepsItTimed)
+        assertFalse(ThresholdConfig.fromMap(off.toMap()).aiCannotRemoveRepsItTimed)
+        assertEquals(defaults.toMap() - "gemAiKeepRepsItTimed", off.toMap() - "gemAiKeepRepsItTimed")
+    }
 }

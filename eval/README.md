@@ -103,6 +103,21 @@ Limits:
   recorded right before it on the phone is in the dataset too, or there was none.
 - This checks which set is picked. Whether the AI's comparison sentence is right is not scored.
 
+## Combined shown rep count (PLT-21, REP-AI-4)
+
+When `reports/` or `manifest.jsonl` is synced, the runner also scores the rep count the app's combination rules
+show for every set with a confirmed `performedReps`:
+
+1. Replay body tracking on the landmark stream (`SetLocalizer`).
+2. Reconcile against the latest stored AI review (`RepCountReconciler.reconcile`, including `REP-AI-4`: a phone
+   rep covered by one of the review's own `rep_times` is not dropped).
+3. For sets that were plate-tracked at capture (`app_analysis_source_at_capture == "PLATE_TRACKED"` or
+   `plate_reps_at_capture` in `manifest.jsonl`), apply `PlateCountAgreement.decide` (`PLT-21`): if the plate count
+   stands alone while body tracking (> 0 measured reps) and the AI review agree, body tracking's reps are kept.
+
+The result is recorded per set as `shownCountCorrect` in `eval/baseline.json`; a set whose shown count was right
+and becomes wrong is a regression.
+
 ## Bucket layout
 
 ```

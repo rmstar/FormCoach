@@ -37,7 +37,13 @@ enum class SetAnalysisReason {
     AI_COUNT_DIFFERS,
 
     /** The AI review saw a different lift from the one the set was filmed as. */
-    DIFFERENT_LIFT
+    DIFFERENT_LIFT,
+
+    /**
+     * PLT-21: the set is measured from body tracking although the plate was followed. The plate's rep count
+     * stood alone against body tracking and the AI review, which agreed, so the body's reps were kept.
+     */
+    PLATE_COUNT_DIFFERS
 }
 
 /** FB-5/FB-8: one rep the AI review counted, in raw recording time (REC-4). */
@@ -78,11 +84,15 @@ object SetTrustCheck {
         /** OPS-5: the on-device pass counted the reps but could not judge the lifter's size in the picture. */
         sizeUnknown: Boolean = false,
         /** PLT-4: true when plate tracking produced usable per-rep measurements for the set. */
-        plateTracked: Boolean = false
+        plateTracked: Boolean = false,
+        /** PLT-21: true when the plate was followed but its rep count stood alone and the body's reps were kept. */
+        plateCountStoodAlone: Boolean = false
     ): SetTrustVerdict {
         val reason = when {
             aiReviewed && aiDetectedLift != null && aiDetectedLift != selectedLift -> SetAnalysisReason.DIFFERENT_LIFT
             plateTracked && keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
+            // PLT-21: measured from the body; the set says that the plate counted differently.
+            keptMeasuredRepCount > 0 && plateCountStoodAlone -> SetAnalysisReason.PLATE_COUNT_DIFFERS
             // Measured reps are shown: the set is measured, whatever the AI counted (its count is a note).
             keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
             sizeUnknown -> SetAnalysisReason.SIZE_UNKNOWN
@@ -94,6 +104,7 @@ object SetTrustCheck {
         }
         val source = when {
             reason == SetAnalysisReason.NONE -> if (plateTracked && keptMeasuredRepCount > 0) SetAnalysisSource.PLATE_TRACKED else SetAnalysisSource.MEASURED
+            reason == SetAnalysisReason.PLATE_COUNT_DIFFERS -> SetAnalysisSource.MEASURED
             // A different lift is settled by re-running the on-device analysis as that lift (FB-4), not here.
             reason == SetAnalysisReason.DIFFERENT_LIFT -> SetAnalysisSource.NOT_ANALYZED
             aiReviewed && aiObservedRepCount != null -> SetAnalysisSource.AI_ESTIMATE
