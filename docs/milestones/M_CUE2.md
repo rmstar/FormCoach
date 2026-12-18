@@ -71,7 +71,7 @@ All eight gates run together with `--rerun-tasks` (`BUILD SUCCESSFUL in 3m 1s`, 
 3. **Per-rep visibility gate counts raw frames with `numPosesDetected > 0`**, not per-joint visibility for individual checks (which remains handled by `RulesEngine`'s `POSE-5` per-joint visibility gating and `CUE-7` occlusion check).
 
 ### Not run (manual steps)
-1. **Pixel 9 install & live check** — not yet installed (awaiting owner approval). Manual steps after install:
+1. **Live gym recording check on Pixel 9 (`M_CUE2` is installed; awaits next recorded gym squat):**
    - Open an existing squat set in History → Reps & Speed (stored flags untouched); open Settings → Threshold Editor → confirm `sq4PhoneHeelsEnabled = 0`, `sq6PhoneLockoutEnabled = 0`, `liveCueMinRepPoseSeenFraction = 0.80`.
    - Record one new squat set from the side (partially occluded by the 45 cm plate) and one from behind; verify neither speaks `"Heels lifted"` or `"Stand all the way up"`, verify rep cards show `"Depth: not measured"` and `"Heels & stand tall: not measured"`, and verify occluded reps stay silent on form cues while counting reps aloud.
 2. **`:app:connectedDebugAndroidTest`** — not run. Manual command when the Pixel 9 is connected and unlocked:
@@ -84,3 +84,12 @@ All eight gates run together with `--rerun-tasks` (`BUILD SUCCESSFUL in 3m 1s`, 
 ## 5. Open PRD Section 19 items encountered
 
 - **Section 19 #1 (real-gym calibration & eval growth):** tuning a personal-start `SQ-6` catch threshold requires at least one real squat set containing deliberate short lockouts, as none of the 47 saved squat sets had a verified short lockout (`sq6_relative_study.md`).
+
+---
+
+## 6. Pixel 9 install (2026-12-18)
+
+Owner approved installing `M_CUE2` on 2026-12-18 at 3:49 PM.
+
+- **Install:** `adb install --no-streaming -r scratch/m_cue2/app-debug-m_cue2.apk` (SHA-256 `3971d817dcf5c7eeee807fb107e771ccd333edac53411d9b2636e1b75fa65b0a`) onto Pixel 9 (`4B080DLAQ001CS`, `lastUpdateTime=2026-12-18 15:50:52`). Pre-install backup `scratch/m_cue2/phone_before_install` (0 diffs vs `scratch/m_start1/phone_after_install`), cold launch for 8 s with 0 crash lines (`scratch/m_cue2/logcat_install.txt`), force-stopped cleanly, post-install backup `scratch/m_cue2/phone_after_install`.
+- **Post-install diff:** **0 diffs** across all 15 SQLite tables (`134` sets, `279` reviews, integrity `ok`), **0 files added/removed** (`639` files in `files/sets`), DataStore settings **byte-identical** (`52,765` bytes). Live gym check awaits the next recorded squat workout.
