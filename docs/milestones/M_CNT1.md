@@ -98,11 +98,7 @@ All eight gates run together with `--rerun-tasks` (`BUILD SUCCESSFUL in 2m 51s`,
 4. **Far-plate / edge-on-sliver picks** (`set 114`, `set 119`) remain sensitive to tiny or occluded anchor boxes until plate-size/anchor filtering (`M_PSZ1`) lands.
 
 ### Not run (manual steps)
-1. **On-phone verification of `PLT-20` (decoder colour keys on Pixel 9 hardware `MediaCodec`) and repairs of Dec 17 sets `137`, `138`, `139`:** not yet installed (waits for owner approval to install on Pixel 9). After installing `scratch/m_cnt1/app-debug-m_cnt1.apk` (with before/after DB backup):
-   - Open Dec 17 9:32 PM deadlift (`set 137`) → More options → **Re-measure from Barbell Plate** → verify logcat logs `PlateTrack colours of ...: read as FULL BT709; the video declares FULL BT709` and the set updates from 4 reps to **6 reps (`PLATE_TRACKED`)**.
-   - Open Dec 17 9:42 PM squat (`set 139`) → More options → **Re-measure from Barbell Plate** → verify the set switches from 5 plate reps to **6 reps (`MEASURED`, `PLATE_COUNT_DIFFERS`)** and shows the `review_plate_count_note` banner.
-   - Open Dec 17 9:38 PM squat (`set 138`) → re-run landmark reconciliation (e.g. toggle variation in Change variation and back to High Bar, or AI re-analysis) → verify `REP-AI-4` restores **6 reps (`MEASURED`)**.
-2. **`:app:connectedDebugAndroidTest`** — not run. Manual command when the Pixel 9 is connected and unlocked:
+1. **`:app:connectedDebugAndroidTest`** — not run. Manual command when the Pixel 9 is connected and unlocked:
    ```bash
    ./gradlew :app:connectedDebugAndroidTest
    ```
@@ -113,3 +109,18 @@ All eight gates run together with `--rerun-tasks` (`BUILD SUCCESSFUL in 2m 51s`,
 
 - **Section 19 #1 (real-gym calibration & eval growth):** dataset grew from `v5` (53 sets) to `v6` (74 sets / 71 scored) and added a regression gate on combined shown rep count; rules were tuned on these same sets (in-sample), so out-of-sample workouts remain the real test.
 - **Section 19 #5 (plate size / non-standard plates & edge-on views):** `set 119` and `set 139` reinforce that edge-on slivers from behind and cropped near plates (`set 114`) need `M_PSZ1` / anchor-quality rejection rather than relying on tracker lock alone.
+
+---
+
+## 6. Pixel 9 install & live verification (2026-12-18)
+
+Owner approved installing `M_CNT1` and running the Dec 17 repairs plus AI re-analyses on 2026-12-18 at 10:23 AM.
+
+- **Install:** `adb install --no-streaming -r scratch/m_cnt1/app-debug-m_cnt1.apk` (SHA-256 `d31678f7ad8d20af13369a3a8fee672080336dae5c298bb531e3dd4de857a6dc`) onto Pixel 9 (`4B080DLAQ001CS`, `lastUpdateTime=2026-12-18 10:24:16`). Pre-install backup `scratch/m_cnt1/phone_before_install`, post-install launch backup `scratch/m_cnt1/phone_after_install` (0 unintended diffs across all 15 SQLite tables and DataStore settings; 0 crashes).
+- **Live on-phone repairs & AI re-analyses** (chronological order; final backup `scratch/m_cnt1/phone_after_repairs`, app force-stopped cleanly, 0 crashes):
+  1. **Dec 17 9:32 PM deadlift (`set 137`) — Re-measure from Barbell Plate (`PLT-20`, free):** logcat confirmed `PlateTrack colours of live_set_1797571957102_deadlift_trimmed.mp4: read as FULL BT709; the video declares FULL BT709` and `PlateTrack(set=137, lift=DEADLIFT): usable=true reps=6 lock=1.0 scale=1.51 (standard_45cm) reason=null`. Rep count updated **4 → 6** (`PLATE_TRACKED`, mean speeds `0.78–1.21 m/s`, ROM `56.5–61.8 cm`; AI-count-differs notice gone).
+  2. **Dec 17 9:38 PM squat (`set 138`) — Detailed Re-Analysis (report `287`, `mode=deep`, `$0.5945`):** updated **5 → 6 reps** (`MEASURED`, `HIGH_BAR`, AI `observed_rep_count = 6`, `false_rep_indices = []`, 115,532 input / 1,053 output / 5,566 thoughts tokens), clean coaching summary with zero Box Squat mention.
+  3. **Dec 17 9:42 PM squat (`set 139`) — Re-measure from Barbell Plate (`PLT-21`, free):** logcat confirmed `FULL BT709` and `PlateTrack(set=139): plate counted 5, body tracking and the AI review both 6; the body's reps are kept`. Updated **5 → 6 reps** (`PLATE_TRACKED` → `MEASURED`, `analysis_reason = PLATE_COUNT_DIFFERS`, body ROM `50.3–54.8 cm`, mean speeds `0.35–0.46 m/s`), displayed `review_plate_count_note` banner, and cleared the bogus bar-travel warning and count-differs notice.
+  4. **Dec 17 9:51 PM squat (`set 141`) — Detailed Re-Analysis (report `288`, `mode=deep`, `$0.4233`):** `5 reps` (`PLATE_TRACKED`, `HIGH_BAR`, 84,895 input / 866 output / 3,322 thoughts tokens), clean coaching summary (`compared_with_set_id = 140`, `SQ-1` visual on all 5 reps, zero SSB mention).
+  5. **Dec 17 9:55 PM squat (`set 142`) — Detailed Re-Analysis (report `289`, `mode=deep`, `$0.5750`):** `6 reps` (`PLATE_TRACKED`, `HIGH_BAR`, 103,833 input / 730 output / 7,254 thoughts tokens), clean coaching summary (`compared_with_set_id = 141`, `SQ-1` visual on all 6 reps, zero SSB mention).
+- **Database diff (`phone_after_repairs` vs `phone_before_install`):** only sets `137, 138, 139, 141, 142` were modified (`sets` 134→134, `reps` 663→667, `coach_reports` 276→279, `snippets` 427→431, `cue_logs` 570 unchanged; total AI re-analysis cost `$1.5929`).
