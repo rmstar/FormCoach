@@ -407,7 +407,14 @@ data class ReviewOverlayThresholds(
      * S2S-1: a set is compared with the set before it (same lift, variation and load, same day) only when that set
      * was recorded at most this many minutes earlier.
      */
-    val gemPreviousSetMaxGapMin: Double = 30.0
+    val gemPreviousSetMaxGapMin: Double = 30.0,
+    /**
+     * CAM-5 / REC-4 (M_START1): maximum positive lag (ms) between the first pose frame after Start and the
+     * recorded video's frame 0 that [com.example.formcoach.core.time.RecordingClockAligner] subtracts from saved
+     * landmark and cue timestamps so tracking time zero matches the MP4 (typically 180 to 340 ms on Pixel 9).
+     * Larger values are treated as a clock-domain mismatch and ignored (0 ms); 0 disables the shift.
+     */
+    val camMaxVideoStartOffsetMs: Double = 1500.0
 )
 
 @Serializable
@@ -1038,6 +1045,7 @@ data class ThresholdConfig(
         "pltReadDeclaredVideoColours" to pltReadDeclaredVideoColours,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
+        "camMaxVideoStartOffsetMs" to camMaxVideoStartOffsetMs,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
         "segRackOutMaxEccentricFraction" to segRackOutMaxEccentricFraction,
         "segRackOutMinPriorReps" to segRackOutMinPriorReps,
@@ -1190,6 +1198,7 @@ data class ThresholdConfig(
     val plateFramesReadAsDeclared: Boolean get() = pltReadDeclaredVideoColours >= 0.5
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
     val gemPreviousSetMaxGapMin: Double get() = reviewOverlay.gemPreviousSetMaxGapMin
+    val camMaxVideoStartOffsetMs: Double get() = reviewOverlay.camMaxVideoStartOffsetMs
 
     val segRackOutMaxRomFraction: Double get() = segRefinement.segRackOutMaxRomFraction
     val segRackOutMaxEccentricFraction: Double get() = segRefinement.segRackOutMaxEccentricFraction
@@ -1479,6 +1488,7 @@ data class ThresholdConfig(
                         ?: d.reviewOverlay.pltReadDeclaredVideoColours,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                     gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,
+                    camMaxVideoStartOffsetMs = map["camMaxVideoStartOffsetMs"] ?: d.reviewOverlay.camMaxVideoStartOffsetMs,
                 ),
                 segRefinement = SegmentationRefinementThresholds(
                     segRackOutMaxRomFraction = map["segRackOutMaxRomFraction"] ?: d.segRefinement.segRackOutMaxRomFraction,
@@ -1583,7 +1593,7 @@ data class ThresholdConfig(
                     key.startsWith("sq") -> "Back Squat"
                     key.startsWith("frm") -> "Framing"
                     key.startsWith("pose") || key.startsWith("oneEuro") || key.startsWith("angle") || key.contains("Vis") || key.startsWith("nearSide") || key.startsWith("farSide") || key.startsWith("midfoot") -> "Pose"
-                    key.startsWith("lead") || key.startsWith("snippet") -> "Recording"
+                    key.startsWith("lead") || key.startsWith("snippet") || key.startsWith("cam") -> "Recording"
                     key.startsWith("auto") || key.startsWith("manual") || key.startsWith("min") || key.startsWith("hardCap") || key.startsWith("pause") || key.startsWith("seg") -> "Segmentation"
                     key.startsWith("dl") -> "Deadlift"
                     key.startsWith("bp") -> "Bench Press"

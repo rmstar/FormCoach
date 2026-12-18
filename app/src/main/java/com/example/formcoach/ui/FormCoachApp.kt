@@ -2,6 +2,7 @@ package com.example.formcoach.ui
 
 import com.example.formcoach.core.state.SquatVariantClassifier
 import com.example.formcoach.core.overlay.RepAnnotationBuilder
+import com.example.formcoach.core.time.RecordingClockAligner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.example.formcoach.core.trends.RpeScale
@@ -631,25 +632,32 @@ fun FormCoachApp(
                                 }
                             }
                         },
-                        onFinishLiveSummary = { liveSummary, recordedVideoFile, finalizeRecording ->
+                        onFinishLiveSummary = { liveSummary, recordedVideoFile, finalizeAndReadVideoOffsetMs ->
                             // TRK-6: the next set with the same notice gets its short form
                             controller.rememberCountingOnlyNotice(liveSummary.countingOnlyNotice)
                             initialReviewTab = 0
                             reviewBackTargetName = AppScreen.HOME.name
                             if (controller.preferLiveCameraByDefault) {
                                 // Navigate immediately & finalize + analyze on controller SupervisorJob scope so sets are never orphaned
+                                var measuredVideoStartOffsetMs = 0L
                                 controller.startBackgroundLiveSetAnalysis(
                                     liveSummary = liveSummary,
                                     rawVideoFile = recordedVideoFile,
-                                    beforeAnalyze = finalizeRecording
+                                    beforeAnalyze = finalizeAndReadVideoOffsetMs?.let { finalize ->
+                                        {
+                                            measuredVideoStartOffsetMs = finalize()
+                                        }
+                                    },
+                                    videoStartOffsetMsProvider = { measuredVideoStartOffsetMs }
                                 )
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             } else {
                                 scope.launch {
-                                    finalizeRecording?.invoke()
+                                    val videoStartOffsetMs = finalizeAndReadVideoOffsetMs?.invoke() ?: 0L
                                     controller.executeSetAnalysisFromLiveSummary(
                                         liveSummary = liveSummary,
-                                        rawVideoFile = recordedVideoFile
+                                        rawVideoFile = recordedVideoFile,
+                                        videoStartOffsetMs = videoStartOffsetMs
                                     )
                                     navigateTo(AppScreen.POST_SET_REVIEW)
                                 }
@@ -1552,6 +1560,16 @@ fun SetSetupScreen(
 }
 
 /**
+ * CAM-5 / SEG-1 (M_START1): drops pre-Start preview frames already buffered in the camera SharedFlow
+ * once recording has armed its Start barrier frame index.
+ */
+internal fun shouldDropPreStartCameraFrame(
+    isRecordingSessionActive: Boolean,
+    frameIndex: Int,
+    minRecordingFrameIndex: Int
+): Boolean = isRecordingSessionActive && frameIndex < minRecordingFrameIndex
+
+/**
  * Full-Screen Camera & Live Coaching Screen:
  * - Opens directly from Home (no intermediate form trap).
  * - Defaults to real CameraX on devices (`preferLiveCameraByDefault = true`).
@@ -1576,7 +1594,7 @@ fun FramingAndActiveSetScreen(
     onUpdateSetup: ((SetSetupUiState) -> SetSetupUiState) -> Unit = {},
     onUpdateAppSettings: ((ModelAndAppSettings) -> ModelAndAppSettings) -> Unit = {},
     onToggleDimPreview: (Boolean) -> Unit = {},
-    onFinishLiveSummary: ((LiveCompletedSetSummary, File?, (suspend () -> Unit)?) -> Unit)? = null,
+    onFinishLiveSummary: ((LiveCompletedSetSummary, File?, (suspend () -> Long)?) -> Unit)? = null,
     onFinishAndAnalyzeSet: (List<PoseFrame>, File?) -> Unit,
     onCancel: () -> Unit,
     /** FRG-7: the last set of this lift, when the camera followed it poorly; null shows nothing. */
@@ -1615,6 +1633,7 @@ fun FramingAndActiveSetScreen(
 
     // Active recording lifecycle state (strictly false while framing before user presses Record)
     var isRecordingSessionActive by rememberSaveable { mutableStateOf(false) }
+    var activeRecordingMinFrameIndex by remember { mutableIntStateOf(0) }
     var voiceCountdownRemaining by rememberSaveable { mutableIntStateOf(0) }
     var recordingElapsedSec by rememberSaveable { mutableIntStateOf(0) }
     var displayedCueText by remember { mutableStateOf<String?>(null) }
@@ -1802,8 +1821,9 @@ fun FramingAndActiveSetScreen(
         trackingCheckText = null
         liveCollectedFrames.clear()
         val camSrc = activeCameraSourceRef
-        // Reset timestamp origin & frame barrier BEFORE enabling frame collection so t_rec starts cleanly at 0ms
-        camSrc?.prepareForRecordingStart()
+        // CAM-5 / SEG-1 (M_START1): arm the Start barrier and reset timestamp origin once BEFORE enabling frame
+        // collection so neither in-flight LIVE_STREAM frames nor frames buffered in the SharedFlow leak pre-Start times.
+        activeRecordingMinFrameIndex = camSrc?.prepareForRecordingStart() ?: 0
         isRecordingSessionActive = true
         speakSystemCueIfAudible(CueLibrary.RECORDING_START_CUE)
         if (useLiveCameraSource && camSrc != null && !camSrc.isRecordingFlow.value) {
@@ -1831,15 +1851,20 @@ fun FramingAndActiveSetScreen(
         val collectedCopy = liveCollectedFrames.toList()
         if (useLiveCameraSource && camRef != null) {
             if (onFinishLiveSummary != null && (summary.recordedFrames.isNotEmpty() || outFile != null)) {
-                // Hand off CameraX finalize + analysis directly to controller SupervisorJob scope so leaving the camera screen
-                // can never cancel MP4 finalization or lose a recorded set (REC-2/REC-3).
+                // Hand off CameraX finalize + video-start offset + analysis directly to controller SupervisorJob scope
+                // so leaving the camera screen can never cancel MP4 finalization or lose a recorded set (REC-2/REC-3/CAM-5).
                 onFinishLiveSummary(summary, outFile) {
                     camRef.stopRecordingAndAwaitFinalize(3_000L)
+                    camRef.measuredVideoStartOffsetMs(latestThresholds)
                 }
             } else {
                 activeScope.launch {
                     camRef.stopRecordingAndAwaitFinalize(2_500L)
-                    onFinishAndAnalyzeSet(collectedCopy, outFile)
+                    val videoStartOffsetMs = camRef.measuredVideoStartOffsetMs(latestThresholds)
+                    onFinishAndAnalyzeSet(
+                        RecordingClockAligner.alignFrames(collectedCopy, videoStartOffsetMs),
+                        outFile
+                    )
                 }
             }
         } else {
@@ -2011,6 +2036,11 @@ fun FramingAndActiveSetScreen(
             }
             activeScope.launch {
                 source.frameStream().collect { pf ->
+                    // CAM-5 / SEG-1 (M_START1): drop pre-Start preview frames already queued in the
+                    // SharedFlow buffer when startRecordingNow() armed the Start barrier.
+                    if (shouldDropPreStartCameraFrame(isRecordingSessionActive, pf.frameIndex, activeRecordingMinFrameIndex)) {
+                        return@collect
+                    }
                     framingPreviewFrame = pf
                     // Only run active rep/fault coaching once user has started recording!
                     if (!isRecordingSessionActive) {

@@ -27,6 +27,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.LandmarkStreamFile
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.time.Clock
+import com.example.formcoach.core.time.RecordingStartClock
 import com.example.formcoach.core.time.SystemClock
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import java.io.File
@@ -197,7 +198,8 @@ class CameraXFrameSource(
     private val hardCapSetDurationSec: Double = ThresholdConfig.DEFAULTS.hardCapSetDurationSec,
     private val poseDetector: MediaPipePoseDetector,
     private val clock: Clock = SystemClock,
-    override val sourceName: String = "CameraXFrameSource"
+    override val sourceName: String = "CameraXFrameSource",
+    private val elapsedRealtimeNanosProvider: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() }
 ) : FrameSource {
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
@@ -217,19 +219,14 @@ class CameraXFrameSource(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var cameraProvider: ProcessCameraProvider? = null
-    private var frameCounter = 0
+
+    internal val startClock = RecordingStartClock()
 
     @Volatile
     private var currentAnalysisTargetSize: Size = Size(1280, 720)
 
     @Volatile
     private var recordingBlockedByCriticalThermal: Boolean = false
-
-    @Volatile
-    private var recordingOriginPresentationNs: Long? = null
-
-    @Volatile
-    private var minRecordingFrameIndex: Int = 0
 
     @Volatile
     private var activeFinalizeDeferred: CompletableDeferred<Unit>? = null
@@ -239,23 +236,56 @@ class CameraXFrameSource(
     init {
         if (poseDetector.runningMode == RunningMode.LIVE_STREAM) {
             poseDetector.setOnLiveResultListener { poseFrame ->
-                recordDeliveredPoseFrame(clock.nowMs())
-                // Drop any in-flight LIVE_STREAM frames submitted before the current recording started
-                if (!_isRecordingFlow.value || poseFrame.frameIndex >= minRecordingFrameIndex) {
-                    _frameSharedFlow.tryEmit(poseFrame)
-                }
+                onLivePoseResult(poseFrame)
             }
         }
     }
 
-    /**
-     * Synchronously resets the presentation timestamp origin and marks a barrier frame index so
-     * no pre-recording framing frames with stale timestamps can leak into the recorded set.
-     */
-    fun prepareForRecordingStart() {
-        minRecordingFrameIndex = frameCounter
-        recordingOriginPresentationNs = null
+    internal fun onLivePoseResult(poseFrame: PoseFrame) {
+        recordDeliveredPoseFrame(clock.nowMs())
+        // CAM-5 / SEG-1 (M_START1): drop any in-flight LIVE_STREAM frames submitted before the Start barrier
+        if (startClock.shouldEmitLiveResult(poseFrame.frameIndex, _isRecordingFlow.value)) {
+            _frameSharedFlow.tryEmit(poseFrame)
+        }
     }
+
+    internal fun allocateFrameTimestamp(ptsNs: Long): Pair<Int, Long> =
+        startClock.nextFrameTimestamp(
+            presentationNs = ptsNs,
+            wallNowNs = elapsedRealtimeNanosProvider(),
+            fallbackClockMs = clock.nowMs()
+        )
+
+    internal fun onVideoEncoderStartEvent() {
+        startClock.onVideoEncoderStart(elapsedRealtimeNanosProvider())
+        _isRecordingFlow.value = true
+    }
+
+    internal fun onVideoEncoderStatusEvent(recordedDurationNanos: Long) {
+        startClock.onVideoEncoderStatus(
+            wallNowNs = elapsedRealtimeNanosProvider(),
+            recordedDurationNanos = recordedDurationNanos
+        )
+    }
+
+    internal fun onVideoEncoderFinalizeEvent(finalizeSignal: CompletableDeferred<Unit>?) {
+        _isRecordingFlow.value = false
+        startClock.onRecordingStopped()
+        finalizeSignal?.complete(Unit)
+    }
+
+    /**
+     * CAM-5 / SEG-1 (M_START1): Synchronously arms the Start barrier and resets the presentation timestamp origin
+     * once, returning the barrier frame index so the UI collector can also drop pre-Start frames buffered in the flow.
+     */
+    fun prepareForRecordingStart(): Int = startClock.armForRecordingStart()
+
+    /**
+     * CAM-5 / REC-4 (M_START1): Measured lag (ms) between frame 0 of live pose tracking and frame 0 of the MP4,
+     * bounded by `thresholds.camMaxVideoStartOffsetMs`. Read after `stopRecordingAndAwaitFinalize`.
+     */
+    fun measuredVideoStartOffsetMs(thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS): Long =
+        startClock.measuredVideoStartOffsetMs(thresholds)
 
     private fun recordDeliveredPoseFrame(nowMs: Long) {
         synchronized(recentFrameArrivalMs) {
@@ -308,30 +338,25 @@ class CameraXFrameSource(
 
             imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                 try {
-                    // CAM-5: Align landmark timestamps to the presentation clock (t_rec in ms)
+                    // CAM-5 (M_START1): Assign monotonic frameIndex + presentation-clock relative timestamp (t_rec in ms)
                     val ptsNs = imageProxy.imageInfo.timestamp
-                    val tsMs = if (ptsNs > 0L) {
-                        val origin = recordingOriginPresentationNs ?: ptsNs.also {
-                            recordingOriginPresentationNs = it
-                        }
-                        ((ptsNs - origin) / 1_000_000L).coerceAtLeast(0L)
-                    } else {
-                        clock.nowMs()
-                    }
+                    val (frameIdx, tsMs) = allocateFrameTimestamp(ptsNs)
                     val hardCapMs = (hardCapSetDurationSec * 1000.0).toLong()
                     if (_isRecordingFlow.value && tsMs >= hardCapMs) {
                         stopRecording()
                     }
                     val syncFrame: PoseFrame? = poseDetector.detectFromImageProxy(
                         imageProxy = imageProxy,
-                        frameIndex = frameCounter++,
+                        frameIndex = frameIdx,
                         timestampMs = tsMs,
                         isFrontCamera = cameraFacing == CameraFacing.FRONT
                     )
                     // In VIDEO mode syncFrame is returned directly; in LIVE_STREAM mode the listener emits asynchronously
                     if (syncFrame != null) {
                         recordDeliveredPoseFrame(clock.nowMs())
-                        _frameSharedFlow.tryEmit(syncFrame)
+                        if (startClock.shouldEmitLiveResult(syncFrame.frameIndex, _isRecordingFlow.value)) {
+                            _frameSharedFlow.tryEmit(syncFrame)
+                        }
                     }
                 } finally {
                     imageProxy.close()
@@ -384,7 +409,8 @@ class CameraXFrameSource(
     @SuppressLint("MissingPermission")
     override suspend fun startRecording(outputFile: File): RecordingHandle {
         outputFile.parentFile?.mkdirs()
-        prepareForRecordingStart()
+        // CAM-5 (M_START1): keep the barrier & origin armed by prepareForRecordingStart() without double-resetting.
+        startClock.ensureArmedForRecordingStart()
         val startTs = clock.nowMs()
         val vc = videoCapture
         if (vc != null && !_tripleBindingFallbackTakenFlow.value && !recordingBlockedByCriticalThermal) {
@@ -404,11 +430,9 @@ class CameraXFrameSource(
             activeRecording = pendingRecording
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     when (event) {
-                        is VideoRecordEvent.Start -> _isRecordingFlow.value = true
-                        is VideoRecordEvent.Finalize -> {
-                            _isRecordingFlow.value = false
-                            finalizeSignal.complete(Unit)
-                        }
+                        is VideoRecordEvent.Start -> onVideoEncoderStartEvent()
+                        is VideoRecordEvent.Status -> onVideoEncoderStatusEvent(event.recordingStats.recordedDurationNanos)
+                        is VideoRecordEvent.Finalize -> onVideoEncoderFinalizeEvent(finalizeSignal)
                     }
                 }
             _isRecordingFlow.value = true
@@ -431,6 +455,7 @@ class CameraXFrameSource(
         runCatching { activeRecording?.stop() }
         activeRecording = null
         _isRecordingFlow.value = false
+        startClock.onRecordingStopped()
     }
 
     override suspend fun stopRecordingAndAwaitFinalize(timeoutMs: Long) {

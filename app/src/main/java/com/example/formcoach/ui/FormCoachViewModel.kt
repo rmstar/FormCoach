@@ -50,6 +50,7 @@ import com.example.formcoach.core.state.SquatVariantClassifier
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
+import com.example.formcoach.core.time.RecordingClockAligner
 import com.example.formcoach.core.time.SystemClock
 import com.example.formcoach.data.StorageRetentionManager
 import com.example.formcoach.data.StorageStatusSummary
@@ -511,15 +512,27 @@ class FormCoachController(
         liveSummary: LiveCompletedSetSummary,
         rawVideoFile: File?,
         debriefMode: DebriefMode = DebriefMode.DEEP,
-        runGeminiDebrief: Boolean = true
+        runGeminiDebrief: Boolean = true,
+        videoStartOffsetMs: Long = 0L
     ): ProcessedSetBundle {
         _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
+        val maxOffsetMs = thresholdsState.value.camMaxVideoStartOffsetMs.toLong().coerceAtLeast(0L)
+        val effectiveOffsetMs = if (videoStartOffsetMs in 1L..maxOffsetMs) videoStartOffsetMs else 0L
+        val alignedSummary = if (effectiveOffsetMs > 0L) {
+            android.util.Log.i(
+                "FormCoach",
+                "M_START1: aligning live landmarks and cues by ${effectiveOffsetMs}ms to recorded video start"
+            )
+            RecordingClockAligner.alignLiveSummary(liveSummary, effectiveOffsetMs)
+        } else {
+            liveSummary
+        }
         val setup = _setupState.value
         val effectiveVideoFile = if (rawVideoFile != null && rawVideoFile.exists()) {
             rawVideoFile
         } else {
             val setsDir = File(context.filesDir, "sets").apply { mkdirs() }
-            File(setsDir, "live_set_${clock.nowMs()}_${liveSummary.liftType.name.lowercase()}.mp4").also {
+            File(setsDir, "live_set_${clock.nowMs()}_${alignedSummary.liftType.name.lowercase()}.mp4").also {
                 VideoProcessor.writeSyntheticTestMp4IfNeeded(it)
             }
         }
@@ -534,29 +547,29 @@ class FormCoachController(
         )
         val bundle = pass.processRecordedSet(
             request = SetProcessingRequest(
-                liftType = liveSummary.liftType,
-                liftVariant = liveSummary.variant,
-                variantLockedByUser = setup.variantLockedByUser && setup.liftType == liveSummary.liftType,
+                liftType = alignedSummary.liftType,
+                liftVariant = alignedSummary.variant,
+                variantLockedByUser = setup.variantLockedByUser && setup.liftType == alignedSummary.liftType,
                 loadKgOrLb = setup.loadText.toDoubleOrNull(),
                 // New sets inherit the lifter's default units (lb unless they picked kg) when no weight was typed
                 loadUnits = if (setup.loadText.isBlank()) appSettingsState.value.defaultUnits else setup.loadUnits,
                 targetReps = setup.targetRepsText.toIntOrNull(),
                 cueTimingMode = setup.cueTimingMode,
                 cameraFacing = setup.cameraFacing,
-                lifterHeightCm = liveSummary.profileHeightCm,
+                lifterHeightCm = alignedSummary.profileHeightCm,
                 rawVideoFile = effectiveVideoFile,
-                preRecordedFrames = liveSummary.recordedFrames.map { it.rawFrame }.ifEmpty { null },
-                overrideScalePxPerCm = if ((rawVideoFile != null && rawVideoFile.exists()) || liveSummary.recordedFrames.size >= 15) {
+                preRecordedFrames = alignedSummary.recordedFrames.map { it.rawFrame }.ifEmpty { null },
+                overrideScalePxPerCm = if ((rawVideoFile != null && rawVideoFile.exists()) || alignedSummary.recordedFrames.size >= 15) {
                     null
                 } else {
-                    liveSummary.scalePxPerCm
+                    alignedSummary.scalePxPerCm
                 },
                 thresholds = thresholdsState.value,
                 appSettings = appSettingsState.value,
                 debriefMode = debriefMode,
                 runGeminiDebrief = runGeminiDebrief,
-                liveCueLogs = liveSummary.cueLogs,
-                liveFramingDegradedNote = liveSummary.framingDegradedNote,
+                liveCueLogs = alignedSummary.cueLogs,
+                liveFramingDegradedNote = alignedSummary.framingDegradedNote,
                 preferOfflineVideoPosePass = true
             ),
             onStreamingSummary = { partialSummary ->
@@ -1571,15 +1584,18 @@ class FormCoachController(
     fun startBackgroundLiveSetAnalysis(
         liveSummary: LiveCompletedSetSummary,
         rawVideoFile: File?,
-        beforeAnalyze: (suspend () -> Unit)? = null
+        beforeAnalyze: (suspend () -> Unit)? = null,
+        videoStartOffsetMsProvider: (() -> Long)? = null
     ) {
         _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
         scope.launch {
             runCatching {
                 beforeAnalyze?.invoke()
+                val videoStartOffsetMs = videoStartOffsetMsProvider?.invoke() ?: 0L
                 executeSetAnalysisFromLiveSummary(
                     liveSummary = liveSummary,
-                    rawVideoFile = rawVideoFile
+                    rawVideoFile = rawVideoFile,
+                    videoStartOffsetMs = videoStartOffsetMs
                 )
             }.onFailure { err ->
                 android.util.Log.e("FormCoach", "Background live set analysis failed for ${rawVideoFile?.name}", err)
