@@ -39,7 +39,7 @@
 - **A saved set follows the rule in force when its reps are next written.**
   - Re-measure from Barbell Plate and Pick Barbell Plate Manually: already so.
   - AI re-analysis (`reanalyzeExistingSetUnguarded`, `depthRuleChanged`): the reps of a body-measured squat set are written again when they were stored under the other rule. A plate-measured set is written again by the plate step when it finds the plate; when it does not, the stored reps stay.
-  - Nothing is analysed again by installing the build: the start-up re-check's version is not raised.
+  - Installing the build analyses no saved set again by itself: the start-up re-check's version is not raised. A set that has not had its one start-up re-check yet (recorded since the app was last started cold, and not plate-measured) gets it at the next start, by the rule then in force. At the install of 2026-12-18 that was two sets (section 5).
 
 ---
 
@@ -150,15 +150,19 @@ All eight gates run together with `--rerun-tasks` on the source and tests that w
 - **Time.** 16.7 to 76.8 s on the four calls made while the Mac was awake (summary after 10.9 to 67.5 s). The Mac went to sleep during the last two calls; their times (991 s, 997 s) mean nothing.
 - **The depth work's ledger after the check:** $4.42 of the $5.00 (`scratch/depth_test/ledger.jsonl`).
 
-### Pixel 9: not installed
+### Pixel 9: installed 2026-12-18, 12:21 AM
 
-- The build is not on the phone. The owner was not asked yet; the phone carries the `M_DEPTH1` build.
-- **Manual steps when the owner says the phone is free:**
-  1. Stop the app and copy its database, settings and file list off the phone (`scratch/m_rdl1/phone_pull.py DIR`).
-  2. `adb install --no-streaming -r scratch/m_depth2/app-debug-m_depth2.apk` (SHA-256 `03b8470755885d8cb8d55d175886c9e0088c2ae66756d585c8b596d79eb428fb`).
-  3. Launch the app, wait ten seconds, read the log for a crash line (do not clear the log).
-  4. Copy the database again and compare every table with the copy from before (`phone_pull.py DIR COMPARE_DIR`): all identical. Saved squat sets keep their depth flags.
-  5. On the first squat set recorded with the build: every rep card says "Depth: not measured"; the set's stored voice cues hold no spoken "Good." (the withheld ones carry `depth_not_measured`); the review does not praise depth; filmed from behind, the review screen's camera line does not say depth was checked; Trends for the squat shows no depth tile, chart or badge.
+- **Owner's word:** 2026-12-18, 12:19 AM, "yes, install on my phone now".
+- **Before.** The app was stopped and its database, settings and file list copied off the phone (`scratch/m_depth2/phone_before_install`): 134 sets, 276 reviews, integrity ok, identical in every table to the copy of Dec 17 10:43 PM.
+- **Install.** `adb install --no-streaming -r scratch/m_depth2/app-debug-m_depth2.apk` (SHA-256 `03b8470755885d8cb8d55d175886c9e0088c2ae66756d585c8b596d79eb428fb`, built from `c092164`): `Success`. `lastUpdateTime=2026-12-18 00:21:28`.
+- **Launch.** The app started and was still running a minute later, when it was stopped for the copy. Nothing in the phone's crash log since the install, and no crash line in the main log of the launch or of the session that followed (`scratch/m_depth2/logcat_after_install.txt`, `logcat_install_and_tags.txt`; the log was not cleared).
+- **After** (`scratch/m_depth2/phone_after_install`). Settings identical; no file added or removed; 12 of the 15 tables identical. `sets`, `reps` and `faults` differ on two sets, and only there:
+  - The plan's step 4 expected every table identical. It was not, for this reason: every new live-recorded set that is not plate-measured gets one re-check at the next cold start (`reconcileAndRepairRealWorkoutHistoryLocked`, step 2b; the keys `repair_logic_version_set_135` and `_138` were added to the history-repair file). Two sets of the Dec 17 workout had not had theirs. The re-check is not new in this build; it ran under it.
+  - Dec 17 9:38 PM squat (set 138): its five reps were written again with the same rep times, travel, speeds and flags (`SQ-6` on reps 1 and 3, `SQ-11` on reps 2, 3 and 4, the cue marks kept). Each now carries `SQ-1:depth_not_measured`, and the stored depth number is gone. The set had no depth flag before. Trim end 44,103 to 44,100 ms.
+  - Dec 17 9:27 PM RDL attempt (set 135, no measured reps): trim end 30,469 to 30,467 ms.
+  - Every other saved squat set keeps its stored depth flags and numbers.
+- **Right after, at the owner's request** ("Yes, fixup the tags on my phone"): the three squat sets of Dec 17 with a wrong variation (9:38 PM "Box", 9:51 PM and 9:55 PM "SSB") were set to High Bar through the app's Change variation sheet. Copy after: `scratch/dec17_gym/phone_after_tags`. Three `sets` rows changed (`variant`, `variant_user_selected`; trim end of 9:51 and 9:55 PM by 2 and 36 ms); set 138's reps were written again with identical content; no review was added and no AI call was made (usage ledger unchanged). The app was closed afterwards.
+- **Not run, needs a new recording:** on the first squat set recorded with the build: every rep card says "Depth: not measured"; the set's stored voice cues hold no spoken "Good." (the withheld ones carry `depth_not_measured`); the review does not praise depth; filmed from behind, the review screen's camera line does not say depth was checked; Trends for the squat shows no depth tile, chart or badge.
 - **`:app:connectedDebugAndroidTest`** — not run. Manual command when connected:
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
