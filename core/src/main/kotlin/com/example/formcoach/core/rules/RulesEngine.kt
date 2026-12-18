@@ -88,6 +88,39 @@ object SquatDepthNotMeasured {
 }
 
 /**
+ * SQ-4 / CUE-7 (M_CUE2): squat heel lift while the phone does not measure it ([ThresholdConfig.phoneMeasuresSquatHeels]
+ * off, default since M_CUE2). Mirrors [SquatDepthNotMeasured] so rep cards, review requests, drawings, praise, and the
+ * live coach stay consistent.
+ */
+object SquatHeelsNotMeasured {
+    const val FAULT_ID = "SQ-4"
+    const val REASON = "heels_not_measured"
+    const val STORED_ENTRY = "$FAULT_ID:$REASON"
+    val ENTRY = NotEvaluatedReason(FAULT_ID, REASON)
+
+    fun appliesTo(notEvaluated: List<NotEvaluatedReason>): Boolean =
+        notEvaluated.any { it.faultId == FAULT_ID && it.reason == REASON }
+
+    fun appliesToStored(storedNotEvaluated: List<String>): Boolean = STORED_ENTRY in storedNotEvaluated
+}
+
+/**
+ * SQ-6 / CUE-7 (M_CUE2): squat top lockout ("stand all the way up") while the phone does not measure it
+ * ([ThresholdConfig.phoneMeasuresSquatLockout] off, default since M_CUE2).
+ */
+object SquatLockoutNotMeasured {
+    const val FAULT_ID = "SQ-6"
+    const val REASON = "lockout_not_measured"
+    const val STORED_ENTRY = "$FAULT_ID:$REASON"
+    val ENTRY = NotEvaluatedReason(FAULT_ID, REASON)
+
+    fun appliesTo(notEvaluated: List<NotEvaluatedReason>): Boolean =
+        notEvaluated.any { it.faultId == FAULT_ID && it.reason == REASON }
+
+    fun appliesToStored(storedNotEvaluated: List<String>): Boolean = STORED_ENTRY in storedNotEvaluated
+}
+
+/**
  * Deterministic rules engine (PRD Section 7: DL-1..13, SQ-1..10, BP-1..9, OP-1..6, BASE-1..3).
  * Respects visibility gating (POSE-5), evaluates checks over phase windows (POSE-13),
  * and never attempts landmark detection for visual-only faults (DL-12, SQ-8, SQ-9, BP-8, BP-9).
@@ -904,7 +937,14 @@ object RulesEngine {
             }
             if (hEff != null && kEff != null) minOf(hEff, kEff) else null
         }
-        if (topMinAngles.isEmpty()) {
+        if (!thresholds.phoneMeasuresSquatLockout) {
+            // SQ-6 / CUE-7 (M_CUE2): phone lockout is not measured by default; still preserve the occlusion signal
+            // for CUE-7 when hips/knees were unseen at lockout.
+            notEval += SquatLockoutNotMeasured.ENTRY
+            if (topMinAngles.isEmpty()) {
+                notEval += NotEvaluatedReason("SQ-6", "occlusion")
+            }
+        } else if (topMinAngles.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-6", "occlusion")
         } else {
             val maxTopAngle = topMinAngles.max()
@@ -930,8 +970,15 @@ object RulesEngine {
         // - In OBLIQUE view: disable sagittal-only and frontal-only landmark checks (Gemini evaluates visually).
         // - In SIDE view: evaluate sagittal checks (SQ-2, SQ-3, SQ-4, SQ-7) and NEVER guess SQ-8/SQ-11 from landmarks.
         if (cameraViewAngle == CameraViewAngle.FRONT_REAR) {
-            listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7").forEach { id ->
-                notEval += NotEvaluatedReason(id, "front_rear_view")
+            if (!thresholds.phoneMeasuresSquatHeels) {
+                notEval += SquatHeelsNotMeasured.ENTRY
+                listOf("SQ-2", "SQ-3", "SQ-7").forEach { id ->
+                    notEval += NotEvaluatedReason(id, "front_rear_view")
+                }
+            } else {
+                listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7").forEach { id ->
+                    notEval += NotEvaluatedReason(id, "front_rear_view")
+                }
             }
             evaluateFrontViewSquatChecks(
                 rep = rep,
@@ -946,8 +993,15 @@ object RulesEngine {
         }
 
         if (cameraViewAngle == CameraViewAngle.OBLIQUE) {
-            listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7").forEach { id ->
-                notEval += NotEvaluatedReason(id, "oblique_view")
+            if (!thresholds.phoneMeasuresSquatHeels) {
+                notEval += SquatHeelsNotMeasured.ENTRY
+                listOf("SQ-2", "SQ-3", "SQ-7").forEach { id ->
+                    notEval += NotEvaluatedReason(id, "oblique_view")
+                }
+            } else {
+                listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7").forEach { id ->
+                    notEval += NotEvaluatedReason(id, "oblique_view")
+                }
             }
             return
         }
@@ -1073,7 +1127,13 @@ object RulesEngine {
                 (currentDiffPx - startHeelToeDiffPx) / scalePxPerCm
             } else null
         }.sorted()
-        if (heelRisesCm.isEmpty()) {
+        if (!thresholds.phoneMeasuresSquatHeels) {
+            // SQ-4 / CUE-7 (M_CUE2): phone heel lift is not measured by default; preserve occlusion signal for CUE-7.
+            notEval += SquatHeelsNotMeasured.ENTRY
+            if (heelRisesCm.isEmpty()) {
+                notEval += NotEvaluatedReason("SQ-4", "occlusion")
+            }
+        } else if (heelRisesCm.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-4", "occlusion")
         } else {
             val medianRiseCm = heelRisesCm[heelRisesCm.size / 2]

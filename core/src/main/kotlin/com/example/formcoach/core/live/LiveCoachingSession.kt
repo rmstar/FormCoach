@@ -417,33 +417,57 @@ class LiveCoachingSession(
                     suppressedReason = "side_view_framing_degraded"
                 )
             } else {
-                val landmarksValid = repEval.notEvaluated.none { it.reason == "occlusion" }
-                val viewAllowsCues = framing.sideViewDetected ||
-                    ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
-                        activeCameraViewAngle == CameraViewAngle.FRONT_REAR) ||
-                    (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
-                val decision = cueArbiter.onRepCompleted(
-                    timestampMs = smoothed.timestampMs,
-                    repEval = repEval,
-                    inDetectedPause = true,
-                    framingGreen = framing.fullBodyVisible && viewAllowsCues,
-                    poseFps = currentPoseFps,
-                    landmarksValid = landmarksValid,
-                    heldFaultIds = LiveCueViewHolds.heldFaultIds(liftType, activeCameraViewAngle)
+                val repPoseSeenFraction = FormCueGate.poseSeenFractionInWindow(
+                    frames = recordedFrames.map { it.rawFrame },
+                    startMs = rep.phaseTimestamps.repStartMs,
+                    endMs = rep.phaseTimestamps.repEndMs
                 )
-                if (decision.lowConfidenceFlag) {
+                val minRepPoseSeen = thresholds.liveCueMinRepPoseSeenFraction
+                if (minRepPoseSeen > 0.0 && repPoseSeenFraction < minRepPoseSeen) {
                     lowConfidence = true
-                }
-                if (decision.repCardCueText != null) {
-                    updateRepCardCueText(rep.repNumber, decision.repCardCueText)
-                    lastDisplayedCueText = decision.repCardCueText
-                }
-                if (decision.shouldSpeak && decision.textToSpeak != null) {
-                    utterances += LiveSpokenUtterance(
-                        text = decision.textToSpeak,
-                        eventOrFaultId = decision.logEntry?.faultIdOrEvent ?: "BETWEEN_REP",
-                        frameTimestampMs = smoothed.timestampMs
+                    extraCueLogs += CueLogEntry(
+                        timestampMs = smoothed.timestampMs,
+                        faultIdOrEvent = repEval.faults.firstOrNull()?.faultId ?: "REP_${rep.repNumber}",
+                        text = "",
+                        triggerValues = String.format(
+                            java.util.Locale.US,
+                            "rep=%d, pose_seen=%.2f, min=%.2f",
+                            rep.repNumber,
+                            repPoseSeenFraction,
+                            minRepPoseSeen
+                        ),
+                        delivered = false,
+                        suppressedReason = FormCueGate.LOW_REP_POSE_VISIBILITY_REASON
                     )
+                } else {
+                    val landmarksValid = repEval.notEvaluated.none { it.reason == "occlusion" }
+                    val viewAllowsCues = framing.sideViewDetected ||
+                        ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
+                            activeCameraViewAngle == CameraViewAngle.FRONT_REAR) ||
+                        (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
+                    val decision = cueArbiter.onRepCompleted(
+                        timestampMs = smoothed.timestampMs,
+                        repEval = repEval,
+                        inDetectedPause = true,
+                        framingGreen = framing.fullBodyVisible && viewAllowsCues,
+                        poseFps = currentPoseFps,
+                        landmarksValid = landmarksValid,
+                        heldFaultIds = LiveCueViewHolds.heldFaultIds(liftType, activeCameraViewAngle)
+                    )
+                    if (decision.lowConfidenceFlag) {
+                        lowConfidence = true
+                    }
+                    if (decision.repCardCueText != null) {
+                        updateRepCardCueText(rep.repNumber, decision.repCardCueText)
+                        lastDisplayedCueText = decision.repCardCueText
+                    }
+                    if (decision.shouldSpeak && decision.textToSpeak != null) {
+                        utterances += LiveSpokenUtterance(
+                            text = decision.textToSpeak,
+                            eventOrFaultId = decision.logEntry?.faultIdOrEvent ?: "BETWEEN_REP",
+                            frameTimestampMs = smoothed.timestampMs
+                        )
+                    }
                 }
             }
         }
@@ -515,30 +539,59 @@ class LiveCoachingSession(
 
         // Mode B Eccentric live checks (CUE-1: ONLY during ECCENTRIC; NEVER during CONCENTRIC)
         if (snap.state == SetState.REP && snap.subPhase == RepPhase.ECCENTRIC) {
-            currentEccentricFrames += smoothed
+            if (smoothed.numPosesDetected > 0) {
+                currentEccentricFrames += smoothed
+            }
             if (!eccentricCueEvaluatedForCurrentRep && currentEccentricFrames.size >= 8 && !sideViewChecksDisabled) {
                 val eccFaults = detectLiveEccentricFaults(currentEccentricFrames)
                 if (eccFaults.isNotEmpty()) {
                     eccentricCueEvaluatedForCurrentRep = true
-                    val viewAllowsEccCues = framing.sideViewDetected ||
-                        ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
-                            activeCameraViewAngle == CameraViewAngle.FRONT_REAR) ||
-                        (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
-                    val eccDecision = cueArbiter.onEccentricFaultDetected(
-                        timestampMs = smoothed.timestampMs,
-                        eccentricFaults = eccFaults,
-                        framingGreen = framing.fullBodyVisible && viewAllowsEccCues,
-                        poseFps = currentPoseFps,
-                        landmarksValid = true
+                    val eccWindowStartMs = minOf(
+                        currentEccentricFrames.first().timestampMs,
+                        (smoothed.timestampMs - 1_000L).coerceAtLeast(firstFrameMs ?: 0L)
                     )
-                    if (eccDecision.lowConfidenceFlag) lowConfidence = true
-                    if (eccDecision.shouldSpeak && eccDecision.textToSpeak != null) {
-                        lastDisplayedCueText = eccDecision.textToSpeak
-                        utterances += LiveSpokenUtterance(
-                            text = eccDecision.textToSpeak,
-                            eventOrFaultId = eccDecision.logEntry?.faultIdOrEvent ?: "ECCENTRIC",
-                            frameTimestampMs = smoothed.timestampMs
+                    val eccPoseSeenFraction = FormCueGate.poseSeenFractionInWindow(
+                        frames = recordedFrames.map { it.rawFrame },
+                        startMs = eccWindowStartMs,
+                        endMs = smoothed.timestampMs
+                    )
+                    val minRepPoseSeen = thresholds.liveCueMinRepPoseSeenFraction
+                    if (minRepPoseSeen > 0.0 && eccPoseSeenFraction < minRepPoseSeen) {
+                        lowConfidence = true
+                        extraCueLogs += CueLogEntry(
+                            timestampMs = smoothed.timestampMs,
+                            faultIdOrEvent = eccFaults.first().faultId,
+                            text = "",
+                            triggerValues = String.format(
+                                java.util.Locale.US,
+                                "eccentric_pose_seen=%.2f, min=%.2f",
+                                eccPoseSeenFraction,
+                                minRepPoseSeen
+                            ),
+                            delivered = false,
+                            suppressedReason = FormCueGate.LOW_REP_POSE_VISIBILITY_REASON
                         )
+                    } else {
+                        val viewAllowsEccCues = framing.sideViewDetected ||
+                            ((liftType == LiftType.BACK_SQUAT || liftType == LiftType.OVERHEAD_PRESS || liftType == LiftType.BENCH_PRESS) &&
+                                activeCameraViewAngle == CameraViewAngle.FRONT_REAR) ||
+                            (liftType == LiftType.BENCH_PRESS && activeCameraViewAngle == CameraViewAngle.SIDE)
+                        val eccDecision = cueArbiter.onEccentricFaultDetected(
+                            timestampMs = smoothed.timestampMs,
+                            eccentricFaults = eccFaults,
+                            framingGreen = framing.fullBodyVisible && viewAllowsEccCues,
+                            poseFps = currentPoseFps,
+                            landmarksValid = true
+                        )
+                        if (eccDecision.lowConfidenceFlag) lowConfidence = true
+                        if (eccDecision.shouldSpeak && eccDecision.textToSpeak != null) {
+                            lastDisplayedCueText = eccDecision.textToSpeak
+                            utterances += LiveSpokenUtterance(
+                                text = eccDecision.textToSpeak,
+                                eventOrFaultId = eccDecision.logEntry?.faultIdOrEvent ?: "ECCENTRIC",
+                                frameTimestampMs = smoothed.timestampMs
+                            )
+                        }
                     }
                 }
             }
@@ -964,8 +1017,8 @@ class LiveCoachingSession(
             val firstF = eccFrames.first()
             val curF = eccFrames.last()
 
-            // SQ-4 (Mode B live heel-rise check — valid in side view)
-            if (activeCameraViewAngle == CameraViewAngle.SIDE) {
+            // SQ-4 (Mode B live heel-rise check — only when phone heel reading is enabled in Settings, M_CUE2)
+            if (thresholds.phoneMeasuresSquatHeels && activeCameraViewAngle == CameraViewAngle.SIDE) {
                 val heelIdx = SideLandmarkIndices.heel(nearSide)
                 val toeIdx = SideLandmarkIndices.footIndex(nearSide)
                 val h0 = firstF.imageLandmark(heelIdx)

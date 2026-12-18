@@ -5,6 +5,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.CoachReportIssueDto
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatHeelsNotMeasured
 import java.util.Locale
 import kotlin.math.max
 import kotlinx.serialization.Serializable
@@ -82,7 +83,8 @@ object TrendsCoachingSummaryCalculator {
     fun buildSummary(
         report: LongitudinalTrendReport,
         reportsBySetId: Map<Long, SetCoachingReportInput> = emptyMap(),
-        phoneMeasuresSquatDepth: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatDepth
+        phoneMeasuresSquatDepth: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatDepth,
+        phoneMeasuresSquatHeels: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatHeels
     ): TrendsCoachingSummary {
         val sets = report.chronologicalSets
         if (sets.isEmpty()) {
@@ -240,7 +242,8 @@ object TrendsCoachingSummaryCalculator {
             aiReports = aiReports,
             detectedFaultIds = detectedFaultIdsAcrossSets,
             setsWithFaultById = setsWithFaultById,
-            phoneMeasuresSquatDepth = phoneMeasuresSquatDepth
+            phoneMeasuresSquatDepth = phoneMeasuresSquatDepth,
+            phoneMeasuresSquatHeels = phoneMeasuresSquatHeels
         )
 
         val fallbackCue = if (focusItems.isEmpty()) {
@@ -267,7 +270,8 @@ object TrendsCoachingSummaryCalculator {
         aiReports: List<SetCoachingReportInput>,
         detectedFaultIds: Set<String>,
         setsWithFaultById: Map<String, Set<Long>>,
-        phoneMeasuresSquatDepth: Boolean
+        phoneMeasuresSquatDepth: Boolean,
+        phoneMeasuresSquatHeels: Boolean
     ): List<String> {
         val result = mutableListOf<String>()
 
@@ -326,7 +330,8 @@ object TrendsCoachingSummaryCalculator {
                 totalRepCount = totalRepCount,
                 detectedFaultIds = detectedFaultIds,
                 setsWithFaultById = setsWithFaultById,
-                phoneMeasuresSquatDepth = phoneMeasuresSquatDepth
+                phoneMeasuresSquatDepth = phoneMeasuresSquatDepth,
+                phoneMeasuresSquatHeels = phoneMeasuresSquatHeels
             )
             for (item in mechanicalPositives) {
                 if (result.size >= 3) break
@@ -373,10 +378,14 @@ object TrendsCoachingSummaryCalculator {
         totalRepCount: Int,
         detectedFaultIds: Set<String>,
         setsWithFaultById: Map<String, Set<Long>>,
-        phoneMeasuresSquatDepth: Boolean
+        phoneMeasuresSquatDepth: Boolean,
+        phoneMeasuresSquatHeels: Boolean
     ): List<String> {
-        // DPT-4: squat depth is not praised while the phone does not measure it
-        val notMeasuredFaultIds = if (phoneMeasuresSquatDepth) emptySet() else setOf(SquatDepthNotMeasured.FAULT_ID)
+        // DPT-4 / M_CUE2: squat depth and heels are not praised while the phone does not measure them
+        val notMeasuredFaultIds = buildSet {
+            if (!phoneMeasuresSquatDepth) add(SquatDepthNotMeasured.FAULT_ID)
+            if (!phoneMeasuresSquatHeels) add(SquatHeelsNotMeasured.FAULT_ID)
+        }
         if (setCount == 1) {
             return FaultDisplayNames.positiveHighlightsForSet(liftType, totalRepCount, detectedFaultIds, notMeasuredFaultIds)
         }
@@ -419,8 +428,10 @@ object TrendsCoachingSummaryCalculator {
                             add("Hit solid, consistent squat depth $it.")
                         }
                     }
-                    cleanPhraseFor("SQ-4")?.let {
-                        add("Kept heels planted with balanced foot pressure $it.")
+                    if (SquatHeelsNotMeasured.FAULT_ID !in notMeasuredFaultIds) {
+                        cleanPhraseFor("SQ-4")?.let {
+                            add("Kept heels planted with balanced foot pressure $it.")
+                        }
                     }
                     cleanPhraseFor("SQ-2")?.let {
                         add("Kept your chest tall driving up out of the bottom $it.")

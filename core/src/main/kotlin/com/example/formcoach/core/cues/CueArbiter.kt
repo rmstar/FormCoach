@@ -5,6 +5,8 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.rules.DetectedFault
 import com.example.formcoach.core.rules.RepRuleEvaluation
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatHeelsNotMeasured
+import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToLong
 
@@ -260,17 +262,22 @@ class CueArbiter(
             previousRepFaultIds = emptySet()
             lastSpokenRepFaultId = null
 
-            // DPT-5: while the phone does not measure squat depth, a squat rep with no flag is not known to be
-            // clean, so it is not called "Good.". "Better." stays: it is about the fault that was just put right.
-            val cleanRepUnknown = SquatDepthNotMeasured.appliesTo(repEval.notEvaluated)
-            if (fixedFaultId == null && cleanRepUnknown && positiveReinforcementEnabled) {
+            // DPT-5 / M_CUE2: while the phone does not measure squat depth, heels, or lockout, a squat rep with no
+            // flag is not known to be clean, so it is not called "Good.". "Better." stays for fixed checked faults.
+            val cleanRepUnknownReason = when {
+                SquatDepthNotMeasured.appliesTo(repEval.notEvaluated) -> SquatDepthNotMeasured.REASON
+                SquatHeelsNotMeasured.appliesTo(repEval.notEvaluated) -> SquatHeelsNotMeasured.REASON
+                SquatLockoutNotMeasured.appliesTo(repEval.notEvaluated) -> SquatLockoutNotMeasured.REASON
+                else -> null
+            }
+            if (fixedFaultId == null && cleanRepUnknownReason != null && positiveReinforcementEnabled) {
                 val entry = CueLogEntry(
                     timestampMs = timestampMs,
                     faultIdOrEvent = "CLEAN_REP",
                     text = CueLibrary.CLEAN_REP_CUE,
                     triggerValues = "rep=${repEval.repNumber}",
                     delivered = false,
-                    suppressedReason = SquatDepthNotMeasured.REASON
+                    suppressedReason = cleanRepUnknownReason
                 )
                 cueLog += entry
                 return CueDecision(false, null, null, false, entry)

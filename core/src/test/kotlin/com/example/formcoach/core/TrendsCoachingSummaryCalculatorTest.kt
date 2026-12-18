@@ -253,10 +253,10 @@ class TrendsCoachingSummaryCalculatorTest {
             // With the reading on the line is written, as before
             val measured = TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap(), phoneMeasuresSquatDepth = true)
             assertTrue("$n set(s), reading on: ${measured.whatYouDidWell}", measured.whatYouDidWell.any { it.contains("consistent squat depth") })
-            // Off: no depth line, and the squat's other strengths are still there
+            // Off: no depth line (nor heels when heels off), and the squat's other strengths (chest tall) are still there
             val notMeasured = TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap(), phoneMeasuresSquatDepth = false)
             assertTrue("$n set(s), not measured: ${notMeasured.whatYouDidWell}", notMeasured.whatYouDidWell.none { it.contains("depth", ignoreCase = true) })
-            assertTrue(notMeasured.whatYouDidWell.any { it.contains("heels", ignoreCase = true) })
+            assertTrue(notMeasured.whatYouDidWell.any { it.contains("chest tall", ignoreCase = true) })
             // The app's default is "not measured"
             assertEquals(notMeasured.whatYouDidWell, TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap()).whatYouDidWell)
             assertEquals(measured.focusForNextSet, notMeasured.focusForNextSet)

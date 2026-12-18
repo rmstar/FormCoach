@@ -67,8 +67,8 @@ class FaultEvidenceCalculatorTest {
                             nearSide = side,
                             scalePxPerCm = spec.scalePxPerCm,
                             profileHeightCm = anthro.heightCm,
-                            // DPT-1: the catalogue's depth drawing is the one made with the phone's reading on
-                            thresholds = PHONE_DEPTH_ON,
+                            // DPT-1 / M_CUE2: catalogue drawings for SQ-1/SQ-4/SQ-6 are made with those phone checks on
+                            thresholds = PHONE_ALL_SQUAT_CHECKS_ON,
                             rep = rep,
                             baselineBackAngleDeg = if (faultId == "DL-4") 32.0 else null,
                             issueTitle = "Issue $faultId"

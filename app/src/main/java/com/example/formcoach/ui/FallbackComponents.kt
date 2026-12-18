@@ -33,12 +33,22 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /** FB-5, FB-7: the words the lifter reads about how a set was analyzed. Plain text, no model names. */
-/** DPT-2: what the rep card says for a squat rep whose depth the phone did not measure. */
+/** DPT-2 / M_CUE2: what the rep card says for squat checks the phone did not measure. */
 object RepCardDepthTexts {
     const val DEPTH_NOT_MEASURED = "Depth: not measured"
+    const val HEELS_NOT_MEASURED = "Heels: not measured"
+    const val LOCKOUT_NOT_MEASURED = "Stand tall: not measured"
+    const val HEELS_AND_LOCKOUT_NOT_MEASURED = "Heels & stand tall: not measured"
 
-    /** In place of "Clean rep": nothing was flagged, but the rep was not checked for depth. */
+    /** In place of "Clean rep": nothing was flagged, but one or more squat checks were not measured. */
     const val NO_FLAGS = "No flags"
+
+    fun heelsAndLockoutLine(heelsNotMeasured: Boolean, lockoutNotMeasured: Boolean): String? = when {
+        heelsNotMeasured && lockoutNotMeasured -> HEELS_AND_LOCKOUT_NOT_MEASURED
+        heelsNotMeasured -> HEELS_NOT_MEASURED
+        lockoutNotMeasured -> LOCKOUT_NOT_MEASURED
+        else -> null
+    }
 }
 
 object SetAnalysisNotices {

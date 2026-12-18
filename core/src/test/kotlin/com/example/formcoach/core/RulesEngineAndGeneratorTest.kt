@@ -132,13 +132,13 @@ class RulesEngineAndGeneratorTest {
 
         for (anth in Anthropometry.entries) {
             for ((faultId, negBoundary, posBoundary) in cases) {
-                // DPT-1: the depth rule (SQ-1) is checked with the phone's reading switched on
+                // DPT-1 / M_CUE2: SQ-1, SQ-4, SQ-6 rule math is checked with those phone checks switched on
                 val negResult = runSetAndEvaluate(
                     liftType = LiftType.BACK_SQUAT,
                     anthropometry = anth,
                     repCount = 1,
                     faults = listOf(FaultInjection(faultId, negBoundary)),
-                    thresholds = PHONE_DEPTH_ON
+                    thresholds = PHONE_ALL_SQUAT_CHECKS_ON
                 )
                 assertFalse("Expected $faultId NOT to trigger at $negBoundary ($anth), got $negResult", faultId in negResult)
 
@@ -147,7 +147,7 @@ class RulesEngineAndGeneratorTest {
                     anthropometry = anth,
                     repCount = 1,
                     faults = listOf(FaultInjection(faultId, posBoundary)),
-                    thresholds = PHONE_DEPTH_ON
+                    thresholds = PHONE_ALL_SQUAT_CHECKS_ON
                 )
                 assertTrue("Expected $faultId TO trigger at $posBoundary ($anth), got $posResult", faultId in posResult)
             }

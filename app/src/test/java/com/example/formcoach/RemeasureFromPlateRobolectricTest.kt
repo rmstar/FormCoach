@@ -405,12 +405,15 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals(3, before.reps.size)
         assertTrue("rep 2 has the knee flag: $before", "SQ-8" in before.reps[1].faults)
         assertTrue("rep 3 has the hip-shift flag: $before", "SQ-11" in before.reps[2].faults)
-        val sideViewChecks = listOf("SQ-2", "SQ-3", "SQ-4", "SQ-7")
+        val sideViewChecks = listOf("SQ-2", "SQ-3", "SQ-7")
         for (rep in before.reps) {
             for (check in sideViewChecks) {
                 assertTrue("rep ${rep.repIndex}: $check is off from behind: ${rep.notEvaluated}", "$check:front_rear_view" in rep.notEvaluated)
                 assertFalse("rep ${rep.repIndex}: no $check flag from behind", check in rep.faults)
             }
+            assertTrue("rep ${rep.repIndex}: SQ-4 is not measured: ${rep.notEvaluated}", "SQ-4:heels_not_measured" in rep.notEvaluated)
+            assertTrue("rep ${rep.repIndex}: SQ-6 is not measured: ${rep.notEvaluated}", "SQ-6:lockout_not_measured" in rep.notEvaluated)
+            assertFalse("rep ${rep.repIndex}: no SQ-4 flag from behind", "SQ-4" in rep.faults)
         }
 
         assertEquals(null, pass.trackPlateForExistingSet(bundle.setId))
@@ -556,8 +559,8 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals("the plate (the drawn video is not cut) still gives three reps", 3, after.reps.size)
         assertEquals("the reps inside the clip keep their flags", before.reps.take(2), after.reps.take(2))
         assertEquals(
-            "the rep after the clip's end has no body tracking to judge; as a squat rep it still says its depth was not measured (DPT-2)",
-            RepFlags(3, emptyList(), listOf("SQ-1:depth_not_measured")),
+            "the rep after the clip's end has no body tracking to judge; as a squat rep it still says depth, heels, and lockout were not measured (DPT-2 / M_CUE2)",
+            RepFlags(3, emptyList(), listOf("SQ-1:depth_not_measured", "SQ-4:heels_not_measured", "SQ-6:lockout_not_measured")),
             after.reps[2]
         )
     }

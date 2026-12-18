@@ -265,6 +265,8 @@ fun LongitudinalTrendsHybridSection(
      * depth tile, the depth chart and the depth badge are then not shown: they hold the phone's hip reading.
      */
     showSquatDepth: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatDepth,
+    /** SQ-4 / M_CUE2: false while the phone does not measure squat heels ([ThresholdConfig.phoneMeasuresSquatHeels]). */
+    showSquatHeels: Boolean = ThresholdConfig.DEFAULTS.phoneMeasuresSquatHeels,
     onOpenSetReview: (Long) -> Unit
 ) {
     val setsChrono = report.chronologicalSets
@@ -308,8 +310,13 @@ fun LongitudinalTrendsHybridSection(
     val totalCountedReps = remember(setsChrono) { setsChrono.sumOf { it.countedRepCount } }
     val totalCleanReps = remember(setsChrono) { setsChrono.sumOf { it.cleanRepCount } }
     val skippedZeroRepCount = (totalMatchingSetsCount - setsChrono.size).coerceAtLeast(0)
-    val coachingSummary = remember(report, coachingReportsBySetId) {
-        TrendsCoachingSummaryCalculator.buildSummary(report, coachingReportsBySetId, phoneMeasuresSquatDepth = showSquatDepth)
+    val coachingSummary = remember(report, coachingReportsBySetId, showSquatDepth, showSquatHeels) {
+        TrendsCoachingSummaryCalculator.buildSummary(
+            report,
+            coachingReportsBySetId,
+            phoneMeasuresSquatDepth = showSquatDepth,
+            phoneMeasuresSquatHeels = showSquatHeels
+        )
     }
 
     Column(

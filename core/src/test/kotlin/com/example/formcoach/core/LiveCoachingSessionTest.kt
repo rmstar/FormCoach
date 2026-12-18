@@ -247,6 +247,7 @@ class LiveCoachingSessionTest {
             liftType = LiftType.BACK_SQUAT,
             cueTimingMode = CueTimingMode.MODE_B,
             initialScalePxPerCm = sqHeelRiseSpec.scalePxPerCm,
+            thresholds = PHONE_ALL_SQUAT_CHECKS_ON,
             requireGreenFramingForAutoArm = false
         )
         val modeBSpoken = sqFrames.flatMap { modeBSession.processFrame(it, 30.0).utterancesToSpeak }

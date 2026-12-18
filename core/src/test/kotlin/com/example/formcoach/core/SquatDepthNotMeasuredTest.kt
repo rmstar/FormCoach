@@ -354,8 +354,14 @@ class SquatDepthNotMeasuredTest {
         for (lift in LiftType.entries) {
             val context = SquatDepthContext.forSet(lift, SquatDepthMode.PARALLEL, off)
             if (lift == LiftType.BACK_SQUAT) {
-                assertEquals(SquatDepthContext(SquatDepthMode.PARALLEL, measuredOnPhone = false), context)
-                assertEquals(SquatDepthContext(SquatDepthMode.COMPETITION, measuredOnPhone = true), SquatDepthContext.forSet(lift, SquatDepthMode.COMPETITION, on))
+                assertEquals(
+                    SquatDepthContext(SquatDepthMode.PARALLEL, measuredOnPhone = false, heelsMeasuredOnPhone = false, lockoutMeasuredOnPhone = false),
+                    context
+                )
+                assertEquals(
+                    SquatDepthContext(SquatDepthMode.COMPETITION, measuredOnPhone = true, heelsMeasuredOnPhone = false, lockoutMeasuredOnPhone = false),
+                    SquatDepthContext.forSet(lift, SquatDepthMode.COMPETITION, on)
+                )
             } else {
                 assertNull("$lift", context)
                 assertNull("$lift", SquatDepthContext.forSet(lift, SquatDepthMode.COMPETITION, on))
@@ -580,15 +586,15 @@ class SquatDepthNotMeasuredTest {
                 assertEquals("$id from $view", RepAnnotationBuilder.DEPTH_NOT_MEASURED_REASON, FaultEvidenceCalculator.drawingHiddenReason(id, view, off))
                 assertNull("$id from $view: with the reading on the picture is drawn, as before", FaultEvidenceCalculator.drawingHiddenReason(id, view, on))
             }
-            // The other pictures do not depend on the switch
-            for (id in listOf("SQ-2", "SQ-4", "SQ-8", "SQ-11", "DL-7", "OP-1")) {
+            // The other pictures do not depend on the depth switch
+            for (id in listOf("SQ-2", "SQ-8", "SQ-11", "DL-7", "OP-1")) {
                 assertEquals(
                     "$id from $view",
                     FaultEvidenceCalculator.drawingHiddenReason(id, view, on),
                     FaultEvidenceCalculator.drawingHiddenReason(id, view, off)
                 )
             }
-            for (id in listOf("SQ-2", "SQ-4", "DL-7", "OP-1")) {
+            for (id in listOf("SQ-2", "DL-7", "OP-1")) {
                 assertNull("$id from $view", FaultEvidenceCalculator.drawingHiddenReason(id, view, off))
             }
         }

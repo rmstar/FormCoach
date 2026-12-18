@@ -2,6 +2,8 @@ package com.example.formcoach.core.overlay
 
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatHeelsNotMeasured
+import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.Geometry
@@ -54,25 +56,33 @@ object FaultEvidenceCalculator {
     ): String? {
         val id = faultId.trim().uppercase()
         return when {
-            // DPT-4: the depth picture (a line at knee height and an arrow from the phone's hip point) is the phone's
-            // depth reading. While that is not measured, a depth issue is shown with the frame and this reason.
+            // DPT-4 / M_CUE2: while the phone does not measure squat depth, heels, or top lockout, those issues are
+            // shown with the frame and plain-English reason rather than pose-derived lines/arrows.
             id == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth -> RepAnnotationBuilder.DEPTH_NOT_MEASURED_REASON
+            id == SquatHeelsNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHeels -> RepAnnotationBuilder.HEELS_NOT_MEASURED_REASON
+            id == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout -> RepAnnotationBuilder.LOCKOUT_NOT_MEASURED_REASON
             id in FRONT_OR_BACK_ONLY_DRAWINGS && cameraViewAngle != CameraViewAngle.FRONT_REAR -> FRONT_OR_BACK_ONLY_REASON
             else -> null
         }
     }
 
     /**
-     * DPT-4: a stored drawing as it may be shown now. While the phone does not measure squat depth, a depth drawing
-     * an older build stored with a set (knee-height line, arrow and "short by" number, all from the phone's hip
-     * reading) is reduced to its title.
+     * DPT-4 / M_CUE2: a stored drawing as it may be shown now. While the phone does not measure squat depth, heels,
+     * or top lockout, any pose-derived drawing stored by an older build is reduced to its title.
      */
-    fun presentable(spec: FaultEvidenceOverlaySpec, thresholds: ThresholdConfig): FaultEvidenceOverlaySpec =
-        if (spec.faultId.trim() == SquatDepthNotMeasured.FAULT_ID && !spec.isVisualOnly && !thresholds.phoneMeasuresSquatDepth) {
+    fun presentable(spec: FaultEvidenceOverlaySpec, thresholds: ThresholdConfig): FaultEvidenceOverlaySpec {
+        val id = spec.faultId.trim()
+        val suppressed = !spec.isVisualOnly && (
+            (id == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth) ||
+                (id == SquatHeelsNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHeels) ||
+                (id == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout)
+            )
+        return if (suppressed) {
             FaultEvidenceOverlaySpec(faultId = spec.faultId, title = spec.title, isVisualOnly = false)
         } else {
             spec
         }
+    }
 
     fun isVisualOnlyFault(
         faultId: String,
@@ -114,10 +124,13 @@ object FaultEvidenceCalculator {
             return buildFrontPressBarTiltSpec(normalizedId, issueTitle, currentFrame, safeScale, thresholds)
         }
 
-        // DPT-4: while the phone does not measure squat depth, a depth issue is one seen in the video: it is shown
-        // as a visual assessment, with no knee-height line, arrow or number from the phone's hip reading.
-        val depthNotMeasured = normalizedId == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth
-        if (isVisualOnlyFault(normalizedId, cameraViewAngle) || depthNotMeasured) {
+        // DPT-4 / M_CUE2: while the phone does not measure squat depth, heels, or top lockout, those issues are
+        // visual assessments only (no pose-derived line, arrow, or angle number from the phone).
+        val phoneCheckNotMeasured =
+            (normalizedId == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth) ||
+                (normalizedId == SquatHeelsNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHeels) ||
+                (normalizedId == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout)
+        if (isVisualOnlyFault(normalizedId, cameraViewAngle) || phoneCheckNotMeasured) {
             return buildVisualOnlySpec(
                 faultId = normalizedId,
                 title = issueTitle,

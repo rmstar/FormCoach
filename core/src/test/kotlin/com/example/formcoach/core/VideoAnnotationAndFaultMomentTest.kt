@@ -246,13 +246,13 @@ class VideoAnnotationAndFaultMomentTest {
 
     @Test
     fun `lockout issues draw hip and knee angles with the joint that did not straighten in red, and every drawing has a legend`() {
-        val sq6 = run(LiftType.BACK_SQUAT, "SQ-6", 152.0)
+        val sq6 = run(LiftType.BACK_SQUAT, "SQ-6", 152.0, thresholds = PHONE_ALL_SQUAT_CHECKS_ON)
         val f = sq6.fault!!
         assertEquals("deg", FaultMoments.metricUnitFor(f.faultId, f.metricUnit))
         val moment = FaultMoments.momentFor(f)
         val ann = RepAnnotationBuilder.build(
             "SQ-6", sq6.rep.frames, sq6.rep.phaseTimestamps, frameAt(sq6.rep, moment), moment, sq6.localized.nearSide,
-            sq6.localized.scalePxPerCm, t, f.measuredValue, f.thresholdUsed
+            sq6.localized.scalePxPerCm, PHONE_ALL_SQUAT_CHECKS_ON, f.measuredValue, f.thresholdUsed
         )
         assertTrue(ann.hasDrawing)
         assertEquals(RepAnnotationBuilder.LEGEND_LOCKOUT, ann.legend)
@@ -262,7 +262,7 @@ class VideoAnnotationAndFaultMomentTest {
         assertTrue(ann.texts.any { it.text.startsWith("Hip ") } && ann.texts.any { it.text.startsWith("Knee ") })
         // Away from the top: nothing drawn, but the numbers and legend stay
         val bottom = frameAt(sq6.rep, sq6.rep.phaseTimestamps.bottomMs ?: sq6.rep.phaseTimestamps.midPointMs)
-        val away = RepAnnotationBuilder.build("SQ-6", sq6.rep.frames, sq6.rep.phaseTimestamps, bottom, moment, sq6.localized.nearSide, sq6.localized.scalePxPerCm, t)
+        val away = RepAnnotationBuilder.build("SQ-6", sq6.rep.frames, sq6.rep.phaseTimestamps, bottom, moment, sq6.localized.nearSide, sq6.localized.scalePxPerCm, PHONE_ALL_SQUAT_CHECKS_ON)
         assertTrue(away.segments.isEmpty())
         assertTrue(away.metricsText == null) // no measured value passed
         // Hidden joints -> nothing drawn, with a reason
@@ -304,7 +304,7 @@ class VideoAnnotationAndFaultMomentTest {
         val r = run(LiftType.DEADLIFT, "DL-7", 1.9)
         val m = r.fault!!.momentTimestampMs!!
         fun build(id: String, view: com.example.formcoach.core.pose.CameraViewAngle) = RepAnnotationBuilder.build(
-            id, r.rep.frames, r.rep.phaseTimestamps, frameAt(r.rep, m), m, r.localized.nearSide, r.localized.scalePxPerCm, t,
+            id, r.rep.frames, r.rep.phaseTimestamps, frameAt(r.rep, m), m, r.localized.nearSide, r.localized.scalePxPerCm, PHONE_ALL_SQUAT_CHECKS_ON,
             cameraViewAngle = view
         )
         val angled = build("DL-7", com.example.formcoach.core.pose.CameraViewAngle.OBLIQUE)

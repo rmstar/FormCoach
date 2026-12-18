@@ -31,6 +31,8 @@ import com.example.formcoach.core.gemini.ValidatedIssue
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.SetRuleEvaluation
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatHeelsNotMeasured
+import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.RecordingTimeMapping
@@ -356,11 +358,17 @@ object RulesOnlyReportBuilder {
         }
 
         val allDetectedFaultIds = (groupedByFaultId.keys + ruleEvaluation.setLevelFaults.map { it.faultId }).toSet()
-        // DPT-4: squat depth is not praised when the phone did not measure it
-        val notMeasuredFaultIds = if (ruleEvaluation.repEvaluations.any { SquatDepthNotMeasured.appliesTo(it.notEvaluated) }) {
-            setOf(SquatDepthNotMeasured.FAULT_ID)
-        } else {
-            emptySet()
+        // DPT-4 / M_CUE2: squat depth, heels, and lockout are not praised when the phone did not measure them
+        val notMeasuredFaultIds = buildSet {
+            if (ruleEvaluation.repEvaluations.any { SquatDepthNotMeasured.appliesTo(it.notEvaluated) }) {
+                add(SquatDepthNotMeasured.FAULT_ID)
+            }
+            if (ruleEvaluation.repEvaluations.any { SquatHeelsNotMeasured.appliesTo(it.notEvaluated) }) {
+                add(SquatHeelsNotMeasured.FAULT_ID)
+            }
+            if (ruleEvaluation.repEvaluations.any { SquatLockoutNotMeasured.appliesTo(it.notEvaluated) }) {
+                add(SquatLockoutNotMeasured.FAULT_ID)
+            }
         }
         val positives = FaultDisplayNames.positiveHighlightsForSet(
             liftType = liftType,

@@ -158,6 +158,8 @@ import com.example.formcoach.core.rules.NextSetFocusItem
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatHeelsNotMeasured
+import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import com.example.formcoach.core.state.PhaseTimestamps
 import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.core.state.SegmentedRep
@@ -2930,13 +2932,17 @@ fun PostSetReviewScreen(
                 val lt = runCatching {
                     LiftType.valueOf(reviewState.setEntity?.lift ?: "DEADLIFT")
                 }.getOrDefault(LiftType.DEADLIFT)
-                // DPT-4: squat depth is not praised when the phone did not measure it on this set
-                val notMeasuredFaultIds = if (
-                    reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") }
-                ) {
-                    setOf(SquatDepthNotMeasured.FAULT_ID)
-                } else {
-                    emptySet()
+                // DPT-4 / M_CUE2: squat depth, heels, and lockout are not praised when the phone did not measure them
+                val notMeasuredFaultIds = buildSet {
+                    if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") }) {
+                        add(SquatDepthNotMeasured.FAULT_ID)
+                    }
+                    if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatHeelsNotMeasured.STORED_ENTRY}\"") }) {
+                        add(SquatHeelsNotMeasured.FAULT_ID)
+                    }
+                    if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatLockoutNotMeasured.STORED_ENTRY}\"") }) {
+                        add(SquatLockoutNotMeasured.FAULT_ID)
+                    }
                 }
                 FaultDisplayNames.positiveHighlightsForSet(lt, countedCount, measuredFaultIdsInSet, notMeasuredFaultIds)
             } else {
@@ -4804,12 +4810,16 @@ fun PostSetReviewScreen(
                             json.decodeFromString(ListSerializer(String.serializer()), rep.faultsSummaryJson)
                         }.getOrDefault(emptyList())
                         val humanFaultNames = faultIds.map { FaultDisplayNames.shortLabelForFaultId(it) }
-                        // DPT-2: a squat rep whose depth the phone did not measure says so and is not called clean
-                        val depthNotMeasured = rep.counted && SquatDepthNotMeasured.appliesToStored(
-                            runCatching {
-                                json.decodeFromString(ListSerializer(String.serializer()), rep.notEvaluatedJson)
-                            }.getOrDefault(emptyList())
-                        )
+                        // DPT-2 / M_CUE2: a squat rep whose depth, heels, or lockout the phone did not measure says so
+                        // and is not called clean.
+                        val storedNotEval = runCatching {
+                            json.decodeFromString(ListSerializer(String.serializer()), rep.notEvaluatedJson)
+                        }.getOrDefault(emptyList())
+                        val depthNotMeasured = rep.counted && SquatDepthNotMeasured.appliesToStored(storedNotEval)
+                        val heelsNotMeasured = rep.counted && SquatHeelsNotMeasured.appliesToStored(storedNotEval)
+                        val lockoutNotMeasured = rep.counted && SquatLockoutNotMeasured.appliesToStored(storedNotEval)
+                        val anyCheckNotMeasured = depthNotMeasured || heelsNotMeasured || lockoutNotMeasured
+                        val heelsAndLockoutLine = RepCardDepthTexts.heelsAndLockoutLine(heelsNotMeasured, lockoutNotMeasured)
                         // CUE-10: the rep card only quotes a cue that was actually spoken during the set
                         val matchingCue = reviewState.cueLogs.firstOrNull { log ->
                             log.spoken && (
@@ -4858,12 +4868,12 @@ fun PostSetReviewScreen(
                                 Text(
                                     text = when {
                                         humanFaultNames.isNotEmpty() -> "⚠ ${humanFaultNames.joinToString(", ")}"
-                                        depthNotMeasured -> RepCardDepthTexts.NO_FLAGS
+                                        anyCheckNotMeasured -> RepCardDepthTexts.NO_FLAGS
                                         else -> "✓ Clean rep"
                                     },
                                     color = when {
                                         humanFaultNames.isNotEmpty() -> Color(0xFFFFB300)
-                                        depthNotMeasured -> Color(0xFFCBD5E1)
+                                        anyCheckNotMeasured -> Color(0xFFCBD5E1)
                                         else -> Color(0xFF00E676)
                                     },
                                     fontSize = 13.sp,
@@ -4876,6 +4886,14 @@ fun PostSetReviewScreen(
                                         color = Color(0xFF94A3B8),
                                         fontSize = 12.sp,
                                         modifier = Modifier.testTag("rep_depth_not_measured_${rep.repIndex}")
+                                    )
+                                }
+                                if (heelsAndLockoutLine != null) {
+                                    Text(
+                                        text = heelsAndLockoutLine,
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.testTag("rep_checks_not_measured_${rep.repIndex}")
                                     )
                                 }
                                 if (rep.counted && bestRepSpeedForBars > 0.01) {
@@ -5857,6 +5875,7 @@ fun HistoryScreen(
                         totalMatchingSetsCount = filteredSets.size,
                         displayUnits = defaultUnits,
                         showSquatDepth = thresholds.phoneMeasuresSquatDepth,
+                        showSquatHeels = thresholds.phoneMeasuresSquatHeels,
                         onOpenSetReview = onSelectSet
                     )
                 }

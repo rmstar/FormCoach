@@ -739,7 +739,7 @@ object FaultDisplayNames {
                     if ("SQ-1" !in detectedFaultIds && "SQ-1" !in notMeasuredFaultIds) {
                         add("Hit solid, consistent squat depth across $repWord.")
                     }
-                    if ("SQ-4" !in detectedFaultIds) {
+                    if ("SQ-4" !in detectedFaultIds && "SQ-4" !in notMeasuredFaultIds) {
                         add("Kept your heels planted with stable balance through your feet.")
                     }
                     if ("SQ-2" !in detectedFaultIds) {

@@ -571,9 +571,9 @@ class LiveStartAndNoticesTest {
             "a clean deadlift rep is still called good: ${deadliftRun.spoken.map { it.text }}",
             deadliftRun.spoken.any { it.eventOrFaultId == "CLEAN_REP" && it.text == CueLibrary.CLEAN_REP_CUE }
         )
-        // With the depth reading switched on, a squat that reaches depth is called good as before
+        // With all three held squat readings switched on, a clean squat is called good as before
         val deepSquat = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, setupHoldSec = 1.5, interRepPauseSec = 1.5)
-        val withReading = run(app(LiftType.BACK_SQUAT, countAloud = false, thresholds = PHONE_DEPTH_ON), frames(deepSquat))
+        val withReading = run(app(LiftType.BACK_SQUAT, countAloud = false, thresholds = PHONE_ALL_SQUAT_CHECKS_ON), frames(deepSquat))
         assertTrue(
             "reading on, deep squat: ${withReading.summary.repCards.map { it.faultIds }} ${withReading.spoken.map { it.text }}",
             withReading.spoken.any { it.eventOrFaultId == "CLEAN_REP" }

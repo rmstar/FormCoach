@@ -128,4 +128,28 @@ object FormCueGate {
 
     private fun partsOf(landmarks: List<com.example.formcoach.core.pose.LandmarkIndex>): List<TrackedPart> =
         landmarks.mapNotNull { TrackedPart.forLandmark(it) }.distinct()
+
+    /** CUE-7 / FRM-9 (M_CUE2): logged when a rep's live form cue is suppressed because pose coverage dropped too low. */
+    const val LOW_REP_POSE_VISIBILITY_REASON = "low_rep_pose_visibility"
+
+    /**
+     * CUE-7 / FRM-9 (M_CUE2): share of raw camera frames inside `[startMs, endMs]` in which a pose was detected.
+     * Uses the raw recorded stream (not `rep.frames`, which drops `numPosesDetected == 0` frames). Returns `1.0`
+     * when no frames fall in the window so callers never divide by zero.
+     */
+    fun poseSeenFractionInWindow(
+        frames: List<PoseFrame>,
+        startMs: Long,
+        endMs: Long
+    ): Double {
+        var total = 0
+        var seen = 0
+        for (f in frames) {
+            if (f.timestampMs in startMs..endMs) {
+                total += 1
+                if (f.numPosesDetected > 0) seen += 1
+            }
+        }
+        return if (total == 0) 1.0 else seen.toDouble() / total.toDouble()
+    }
 }

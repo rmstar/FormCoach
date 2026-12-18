@@ -279,6 +279,12 @@ data class ReviewOverlayThresholds(
     /** TRK-6: the notice is said in its short form when the previous set got the same one within this many minutes. */
     val frmShortNoticeWindowMin: Double = 30.0,
     /**
+     * CUE-7 / FRM-9 (M_CUE2): minimum share of raw camera frames in a rep (or eccentric window) with a detected pose
+     * required to speak a live form cue for that rep (0.0 disables the per-rep gate). Matches FRG-2's poor line (0.80):
+     * on Dec 17 occluded side squats were 27%–67% pose coverage while clean sets were 99.7%–100%.
+     */
+    val liveCueMinRepPoseSeenFraction: Double = 0.80,
+    /**
      * FRM-2 / TRK-2: shoulder-to-shoulder horizontal spread divided by torso length above which a camera angle
      * is clearly straight-on (front/rear or head/foot end of a bench), even when feet/ankles are staggered.
      */
@@ -324,6 +330,19 @@ data class ReviewOverlayThresholds(
      * on the owner's twelve judged squat sets the phone flagged 37 of the 41 reps he found deep enough.
      */
     val sq1PhoneDepthEnabled: Double = 0.0,
+    /**
+     * SQ-4 / CUE-7 (M_CUE2, owner decision 2026-12-18): whether the phone measures squat heel lift (SQ-4) from its own
+     * body tracking. 0 (default) = not measured on the phone (records `SQ-4:heels_not_measured`, never spoken or drawn);
+     * 1 = phone reading active. Off because tracked foot points drift by several cm under rack occlusion even while
+     * flat shoes stay planted (17 of 162 standing checks crossed 2 cm on saved side-view sets).
+     */
+    val sq4PhoneHeelsEnabled: Double = 0.0,
+    /**
+     * SQ-6 / CUE-7 (M_CUE2, owner decision 2026-12-18): whether the phone measures squat top lockout (SQ-6) from its
+     * fixed 165° threshold. 0 (default) = not measured on the phone (records `SQ-6:lockout_not_measured`, never spoken
+     * or drawn); 1 = phone reading active. Off because normal standing starts fell under 165° on 41% of saved squat reps.
+     */
+    val sq6PhoneLockoutEnabled: Double = 0.0,
     /** PLT-4/PLT-8: 1.0 enables Gemini + barbell plate tracking as the primary post-set measurement. */
     val pltEnabled: Double = 1.0,
     /** PLT-3/PLT-8: IWF-standard bumper / 45 lb plate diameter in cm used for direct barbell scale. */
@@ -1005,6 +1024,7 @@ data class ThresholdConfig(
         "frmFormCueGateSettleSec" to frmFormCueGateSettleSec,
         "frmFormCueGateReopenSec" to frmFormCueGateReopenSec,
         "frmShortNoticeWindowMin" to frmShortNoticeWindowMin,
+        "liveCueMinRepPoseSeenFraction" to liveCueMinRepPoseSeenFraction,
         "frmBenchStraightOnMinShoulderTorsoRatio" to frmBenchStraightOnMinShoulderTorsoRatio,
         "frmBenchStraightOnMaxTorsoXRatio" to frmBenchStraightOnMaxTorsoXRatio,
         "gemAiRepCountMaxPlausibleReps" to gemAiRepCountMaxPlausibleReps,
@@ -1016,6 +1036,8 @@ data class ThresholdConfig(
         "frgLyingMaxTorsoRiseFraction" to frgLyingMaxTorsoRiseFraction,
         "frgLastSetMaxAgeMin" to frgLastSetMaxAgeMin,
         "sq1PhoneDepthEnabled" to sq1PhoneDepthEnabled,
+        "sq4PhoneHeelsEnabled" to sq4PhoneHeelsEnabled,
+        "sq6PhoneLockoutEnabled" to sq6PhoneLockoutEnabled,
         "pltEnabled" to pltEnabled,
         "pltStandardPlateDiameterCm" to pltStandardPlateDiameterCm,
         "pltMinTrackConfidence" to pltMinTrackConfidence,
@@ -1150,6 +1172,7 @@ data class ThresholdConfig(
     val frmFormCueGateSettleSec: Double get() = reviewOverlay.frmFormCueGateSettleSec
     val frmFormCueGateReopenSec: Double get() = reviewOverlay.frmFormCueGateReopenSec
     val frmShortNoticeWindowMin: Double get() = reviewOverlay.frmShortNoticeWindowMin
+    val liveCueMinRepPoseSeenFraction: Double get() = reviewOverlay.liveCueMinRepPoseSeenFraction
     val frmBenchStraightOnMinShoulderTorsoRatio: Double get() = reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio
     val frmBenchStraightOnMaxTorsoXRatio: Double get() = reviewOverlay.frmBenchStraightOnMaxTorsoXRatio
     val gemAiRepCountMaxPlausibleReps: Double get() = reviewOverlay.gemAiRepCountMaxPlausibleReps
@@ -1165,6 +1188,12 @@ data class ThresholdConfig(
     val sq1PhoneDepthEnabled: Double get() = reviewOverlay.sq1PhoneDepthEnabled
     /** DPT-1: true when the phone's own squat depth reading is in use ([sq1PhoneDepthEnabled] switched on). */
     val phoneMeasuresSquatDepth: Boolean get() = sq1PhoneDepthEnabled >= 0.5
+    val sq4PhoneHeelsEnabled: Double get() = reviewOverlay.sq4PhoneHeelsEnabled
+    /** SQ-4 / CUE-7 (M_CUE2): true when the phone's own heel-lift reading is in use ([sq4PhoneHeelsEnabled] on). */
+    val phoneMeasuresSquatHeels: Boolean get() = sq4PhoneHeelsEnabled >= 0.5
+    val sq6PhoneLockoutEnabled: Double get() = reviewOverlay.sq6PhoneLockoutEnabled
+    /** SQ-6 / CUE-7 (M_CUE2): true when the phone's own squat lockout reading is in use ([sq6PhoneLockoutEnabled] on). */
+    val phoneMeasuresSquatLockout: Boolean get() = sq6PhoneLockoutEnabled >= 0.5
     val pltEnabled: Double get() = reviewOverlay.pltEnabled
     val pltStandardPlateDiameterCm: Double get() = reviewOverlay.pltStandardPlateDiameterCm
     val pltMinTrackConfidence: Double get() = reviewOverlay.pltMinTrackConfidence
@@ -1442,6 +1471,7 @@ data class ThresholdConfig(
                     frmFormCueGateSettleSec = map["frmFormCueGateSettleSec"] ?: d.reviewOverlay.frmFormCueGateSettleSec,
                     frmFormCueGateReopenSec = map["frmFormCueGateReopenSec"] ?: d.reviewOverlay.frmFormCueGateReopenSec,
                     frmShortNoticeWindowMin = map["frmShortNoticeWindowMin"] ?: d.reviewOverlay.frmShortNoticeWindowMin,
+                    liveCueMinRepPoseSeenFraction = map["liveCueMinRepPoseSeenFraction"] ?: d.reviewOverlay.liveCueMinRepPoseSeenFraction,
                     frmBenchStraightOnMinShoulderTorsoRatio = map["frmBenchStraightOnMinShoulderTorsoRatio"] ?: d.reviewOverlay.frmBenchStraightOnMinShoulderTorsoRatio,
                     frmBenchStraightOnMaxTorsoXRatio = map["frmBenchStraightOnMaxTorsoXRatio"] ?: d.reviewOverlay.frmBenchStraightOnMaxTorsoXRatio,
                     gemAiRepCountMaxPlausibleReps = map["gemAiRepCountMaxPlausibleReps"] ?: d.reviewOverlay.gemAiRepCountMaxPlausibleReps,
@@ -1456,6 +1486,8 @@ data class ThresholdConfig(
                         ?: d.reviewOverlay.frgLyingMaxTorsoRiseFraction,
                     frgLastSetMaxAgeMin = map["frgLastSetMaxAgeMin"] ?: d.reviewOverlay.frgLastSetMaxAgeMin,
                     sq1PhoneDepthEnabled = map["sq1PhoneDepthEnabled"] ?: d.reviewOverlay.sq1PhoneDepthEnabled,
+                    sq4PhoneHeelsEnabled = map["sq4PhoneHeelsEnabled"] ?: d.reviewOverlay.sq4PhoneHeelsEnabled,
+                    sq6PhoneLockoutEnabled = map["sq6PhoneLockoutEnabled"] ?: d.reviewOverlay.sq6PhoneLockoutEnabled,
                     pltEnabled = map["pltEnabled"] ?: d.reviewOverlay.pltEnabled,
                     pltStandardPlateDiameterCm = map["pltStandardPlateDiameterCm"] ?: d.reviewOverlay.pltStandardPlateDiameterCm,
                     pltMinTrackConfidence = map["pltMinTrackConfidence"] ?: d.reviewOverlay.pltMinTrackConfidence,

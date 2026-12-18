@@ -146,7 +146,15 @@ class DepthNotMeasuredRobolectricTest {
         val request = gemini.recordedRequests.last()
         val payload = gemini.recordedRequestJsons.last()
         val text = userText(payload)
-        assertEquals(SquatDepthContext(SquatDepthMode.PARALLEL, measuredOnPhone = false), request.squatDepth)
+        assertEquals(
+            SquatDepthContext(
+                SquatDepthMode.PARALLEL,
+                measuredOnPhone = false,
+                heelsMeasuredOnPhone = false,
+                lockoutMeasuredOnPhone = false
+            ),
+            request.squatDepth
+        )
         assertFalse("no depth flag in the kinematic JSON", depthFlagInJson.containsMatchIn(text))
         assertFalse("no depth number in the kinematic JSON", depthNumberInJson.containsMatchIn(text))
         assertEquals("every rep lists depth as not evaluated", 3, Regex(Regex.escape(notMeasuredInJson)).findAll(text).count())
@@ -175,13 +183,21 @@ class DepthNotMeasuredRobolectricTest {
         // The reading switched on: the phone's flag and number are sent as before, with the standard stated
         record(pass, squat, "squat_reading_on", thresholds = PHONE_DEPTH_ON, depthMode = SquatDepthMode.COMPETITION)
         val measured = userText(gemini.recordedRequestJsons.last())
-        assertEquals(SquatDepthContext(SquatDepthMode.COMPETITION, measuredOnPhone = true), gemini.recordedRequests.last().squatDepth)
+        assertEquals(
+            SquatDepthContext(
+                SquatDepthMode.COMPETITION,
+                measuredOnPhone = true,
+                heelsMeasuredOnPhone = false,
+                lockoutMeasuredOnPhone = false
+            ),
+            gemini.recordedRequests.last().squatDepth
+        )
         assertEquals("every rep is flagged for depth", 3, depthFlagInJson.findAll(measured).count())
         assertEquals(3, depthNumberInJson.findAll(measured).count())
         assertFalse(measured.contains(notMeasuredInJson))
         assertTrue(measured.contains(GeminiDynamicPromptBuilder.SQUAT_DEPTH_HEADER))
         assertTrue(measured.contains(GeminiDynamicPromptBuilder.squatDepthStandardSentence(SquatDepthMode.COMPETITION)))
-        assertFalse(measured.contains("did NOT measure"))
+        assertFalse(measured.contains(GeminiDynamicPromptBuilder.SQUAT_DEPTH_NOT_MEASURED_LINE))
         assertFalse(measured.contains("Do not praise squat depth"))
 
         // Another lift: nothing about squat depth

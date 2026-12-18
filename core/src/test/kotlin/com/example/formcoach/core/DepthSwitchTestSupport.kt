@@ -9,3 +9,15 @@ import com.example.formcoach.core.config.ThresholdConfig
  */
 val PHONE_DEPTH_ON: ThresholdConfig =
     ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("sq1PhoneDepthEnabled" to 1.0))
+
+/**
+ * M_CUE2: thresholds with all three held phone squat checks (depth SQ-1, heels SQ-4, top lockout SQ-6) switched on.
+ * Used by tests that verify the underlying rule math and drawings while defaults keep all three off.
+ */
+val PHONE_ALL_SQUAT_CHECKS_ON: ThresholdConfig = ThresholdConfig.fromMap(
+    ThresholdConfig.DEFAULTS.toMap() + mapOf(
+        "sq1PhoneDepthEnabled" to 1.0,
+        "sq4PhoneHeelsEnabled" to 1.0,
+        "sq6PhoneLockoutEnabled" to 1.0
+    )
+)

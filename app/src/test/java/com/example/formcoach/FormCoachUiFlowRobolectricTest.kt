@@ -598,6 +598,29 @@ class FormCoachUiFlowRobolectricTest {
         assertEquals("the depth switch", on, controller.thresholdsState.value.phoneMeasuresSquatDepth)
     }
 
+    /** M_CUE2: toggles SQ-1, SQ-4, and SQ-6 switches together for pre-M_DEPTH2 saved-set fixtures. */
+    private fun setAllPhoneSquatChecks(on: Boolean) {
+        val value = if (on) 1.0 else 0.0
+        dsScope.launch {
+            controller.settingsRepository.updateThreshold(PHONE_DEPTH_SWITCH, value)
+            controller.settingsRepository.updateThreshold("sq4PhoneHeelsEnabled", value)
+            controller.settingsRepository.updateThreshold("sq6PhoneLockoutEnabled", value)
+        }
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (
+            (controller.thresholdsState.value.phoneMeasuresSquatDepth != on ||
+                controller.thresholdsState.value.phoneMeasuresSquatHeels != on ||
+                controller.thresholdsState.value.phoneMeasuresSquatLockout != on) &&
+            System.currentTimeMillis() < deadline
+        ) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20L)
+        }
+        assertEquals("depth switch", on, controller.thresholdsState.value.phoneMeasuresSquatDepth)
+        assertEquals("heels switch", on, controller.thresholdsState.value.phoneMeasuresSquatHeels)
+        assertEquals("lockout switch", on, controller.thresholdsState.value.phoneMeasuresSquatLockout)
+    }
+
     /** Records the simulated 3-rep squat (rep 2 a little high) from the home screen and waits for its review. */
     private fun recordSimulatedSquat(previousSetId: Long?): Long {
         composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
@@ -668,26 +691,28 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("btn_review_back").performClick()
         composeRule.waitForIdle()
 
-        // 2. With a review that names no strengths, the screen writes the phone's own: none of them is about depth
+        // 2. With a review that names no strengths, the screen writes the phone's own: none of them is about depth or heels
         val review = runBlocking { database.dao().getLatestReportForSet(newSetId) }!!
         runBlocking { database.dao().insertCoachReport(review.copy(id = 0L, positivesJson = "[]", createdAt = review.createdAt + 1_000L)) }
         openFromHistory(newSetId)
         composeRule.onNodeWithTag("card_what_went_well").performScrollTo().assertIsDisplayed()
-        assertTrue("the phone's own strengths are shown", !noTextOnScreen("heels planted"))
+        assertTrue("the phone's own strengths are shown", !noTextOnScreen("chest tall"))
         assertTrue("depth is not praised on the set", noTextOnScreen("squat depth"))
+        assertTrue("heels are not praised on the set", noTextOnScreen("heels planted"))
         composeRule.onNodeWithTag("btn_review_back").performClick()
         composeRule.waitForIdle()
 
-        // 3. Trends of the squat, this one set: depth is not written as a strength
+        // 3. Trends of the squat, this one set: depth and heels are not written as strengths
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
         composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
         composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
-        assertTrue("the squat's other strengths are written", !noTextOnScreen("heels planted"))
+        assertTrue("the squat's other strengths are written", !noTextOnScreen("chest tall"))
         assertTrue("depth is not praised in Trends", noTextOnScreen("squat depth"))
+        assertTrue("heels are not praised in Trends", noTextOnScreen("heels planted"))
 
-        // 4. A set as a build before M_DEPTH2 stored it: recorded with the phone's depth reading on, rep 2 flagged
-        setPhoneDepthReading(true)
+        // 4. A set as a build before M_DEPTH2 stored it: recorded with the phone's squat checks on, rep 2 flagged
+        setAllPhoneSquatChecks(true)
         composeRule.onNodeWithTag("nav_home").performClick()
         val savedSetId = recordSimulatedSquat(previousSetId = newSetId)
         assertTrue("fixture: the saved set has its depth flag", runBlocking { database.dao().getFaultsForSet(savedSetId) }.any { it.faultId == "SQ-1" })
@@ -696,7 +721,7 @@ class FormCoachUiFlowRobolectricTest {
         assertTrue("fixture: the depth picture's legend", !noTextOnScreen("dashed green parallel line"))
         composeRule.onNodeWithTag("btn_review_back").performClick()
         composeRule.waitForIdle()
-        setPhoneDepthReading(false)
+        setAllPhoneSquatChecks(false)
 
         // 5. Opened from History with the reading off: it keeps its depth flag and is not said to be "not measured"
         openFromHistory(savedSetId)

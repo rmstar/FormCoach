@@ -252,8 +252,10 @@ class LiveStartAndNoticesRobolectricTest {
 
     @Test
     fun `CUE-7 with the phone's depth reading switched on the depth cue is still held and the flag stays on the set`() {
-        // The second lock: the hold of M_DEPTH1 is in force whenever the reading is switched back on (DPT-1)
+        // The second lock: the hold of M_DEPTH1 is in force whenever the phone's squat checks are switched back on
         setThreshold(PHONE_DEPTH_SWITCH, 1.0)
+        setThreshold("sq4PhoneHeelsEnabled", 1.0)
+        setThreshold("sq6PhoneLockoutEnabled", 1.0)
         coachStartWithTheDistanceItemFailing()
         assertTrue(
             "FRM-9: the distance item does not turn form cues off (the clean first rep is praised): ${saidDuringSet()}",

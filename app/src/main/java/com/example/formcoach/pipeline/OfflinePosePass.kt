@@ -70,6 +70,8 @@ import com.example.formcoach.core.rules.RepRuleEvaluation
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SetRuleEvaluation
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatHeelsNotMeasured
+import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import com.example.formcoach.core.state.BenchClassificationResult
 import com.example.formcoach.core.state.BenchVariantClassifier
 import com.example.formcoach.core.state.CountOnlyRepEstimate
@@ -1595,19 +1597,22 @@ class OfflinePosePass(
             val storedReps = dao.getRepsForSet(setId)
             val existingMeasuredCount = storedReps.count { it.counted }
             val targetMeasuredCount = repReconciled.keptMeasuredReps.count { it.counted && !it.isFailedRep }
-            // DPT-1: a squat set reviewed again follows the depth rule now in force. Its reps are written again when
-            // they were stored under the other rule: flagged or passed for depth by the phone where depth is now
-            // not measured, or the reverse. A plate-measured set is left to the plate step below, which writes its
-            // reps again when it finds the plate.
-            val depthRuleChanged = liftType == LiftType.BACK_SQUAT &&
+            // DPT-1 / M_CUE2: a squat set reviewed again follows the squat phone-check switches now in force.
+            // Its reps are written again when any of depth (SQ-1), heels (SQ-4), or top lockout (SQ-6) was stored
+            // under the opposite switch state. A plate-measured set is left to the plate step below.
+            val squatRuleChanged = liftType == LiftType.BACK_SQUAT &&
                 setEntity.analysisSource != SetAnalysisSource.PLATE_TRACKED.name &&
-                storedReps.any {
-                    it.counted && it.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") == thresholds.phoneMeasuresSquatDepth
+                storedReps.any { rep ->
+                    rep.counted && (
+                        rep.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") == thresholds.phoneMeasuresSquatDepth ||
+                            rep.notEvaluatedJson.contains("\"${SquatHeelsNotMeasured.STORED_ENTRY}\"") == thresholds.phoneMeasuresSquatHeels ||
+                            rep.notEvaluatedJson.contains("\"${SquatLockoutNotMeasured.STORED_ENTRY}\"") == thresholds.phoneMeasuresSquatLockout
+                        )
                 }
             val shouldSyncReps = repReconciled.wasAdjusted ||
                 existingMeasuredCount != targetMeasuredCount ||
                 setEntity.countOnlyReps != repReconciled.countOnlyReps ||
-                depthRuleChanged
+                squatRuleChanged
 
             if (repReconciled.wasAdjusted) {
                 effectiveReps = repReconciled.keptMeasuredReps
@@ -3058,16 +3063,24 @@ class OfflinePosePass(
     }
 
     /**
-     * DPT-1 / DPT-2: what a counted rep stores as not evaluated. While the phone does not measure squat depth every
-     * counted squat rep carries [SquatDepthNotMeasured.STORED_ENTRY], also a rep only the plate found, for which
-     * the body tracking has no evaluation.
+     * DPT-1 / DPT-2 / M_CUE2: what a counted rep stores as not evaluated. While the phone does not measure squat depth
+     * (SQ-1), heels (SQ-4), or top lockout (SQ-6), every counted squat rep carries those entries — including a rep
+     * only the plate found, for which the body tracking has no evaluation.
      */
     private fun storedNotEvaluated(liftType: LiftType, eval: RepRuleEvaluation?, thresholds: ThresholdConfig): List<String> {
         val stored = eval?.notEvaluated?.map { "${it.faultId}:${it.reason}" } ?: emptyList()
-        return if (liftType == LiftType.BACK_SQUAT && !thresholds.phoneMeasuresSquatDepth && !SquatDepthNotMeasured.appliesToStored(stored)) {
-            stored + SquatDepthNotMeasured.STORED_ENTRY
-        } else {
-            stored
+        if (liftType != LiftType.BACK_SQUAT) return stored
+        return buildList {
+            addAll(stored)
+            if (!thresholds.phoneMeasuresSquatDepth && !SquatDepthNotMeasured.appliesToStored(stored)) {
+                add(SquatDepthNotMeasured.STORED_ENTRY)
+            }
+            if (!thresholds.phoneMeasuresSquatHeels && !SquatHeelsNotMeasured.appliesToStored(stored)) {
+                add(SquatHeelsNotMeasured.STORED_ENTRY)
+            }
+            if (!thresholds.phoneMeasuresSquatLockout && !SquatLockoutNotMeasured.appliesToStored(stored)) {
+                add(SquatLockoutNotMeasured.STORED_ENTRY)
+            }
         }
     }
 

@@ -808,12 +808,25 @@ data class SquatDepthContext(
     /** The lifter's depth standard, from Settings. */
     val standard: SquatDepthMode,
     /** False while the phone does not measure squat depth ([ThresholdConfig.phoneMeasuresSquatDepth] off). */
-    val measuredOnPhone: Boolean
+    val measuredOnPhone: Boolean,
+    /** False while the phone does not measure squat heel lift ([ThresholdConfig.phoneMeasuresSquatHeels] off, M_CUE2). */
+    val heelsMeasuredOnPhone: Boolean = true,
+    /** False while the phone does not measure squat top lockout ([ThresholdConfig.phoneMeasuresSquatLockout] off, M_CUE2). */
+    val lockoutMeasuredOnPhone: Boolean = true
 ) {
     companion object {
-        /** Null for every lift but the squat: nothing about depth is added to their requests. */
+        /** Null for every lift but the squat: nothing about squat phone checks is added to their requests. */
         fun forSet(liftType: LiftType, standard: SquatDepthMode, thresholds: ThresholdConfig): SquatDepthContext? =
-            if (liftType == LiftType.BACK_SQUAT) SquatDepthContext(standard, thresholds.phoneMeasuresSquatDepth) else null
+            if (liftType == LiftType.BACK_SQUAT) {
+                SquatDepthContext(
+                    standard = standard,
+                    measuredOnPhone = thresholds.phoneMeasuresSquatDepth,
+                    heelsMeasuredOnPhone = thresholds.phoneMeasuresSquatHeels,
+                    lockoutMeasuredOnPhone = thresholds.phoneMeasuresSquatLockout
+                )
+            } else {
+                null
+            }
     }
 }
 
@@ -918,38 +931,53 @@ object GeminiDynamicPromptBuilder {
                 "clearly below the top of the knee."
     }
 
+    /** SQ-4 / CUE-7 (M_CUE2): tells the review the phone did not measure heel lift on this set. */
+    const val SQUAT_HEELS_NOT_MEASURED_LINE =
+        "The phone did NOT measure heel lift (`SQ-4`) on this set (`SQ-4` is under `not_evaluated`). Judge heel lift " +
+            "from the video only and report `SQ-4` (`source` = `visual`) only when a heel clearly rises off the floor."
+
+    /** SQ-6 / CUE-7 (M_CUE2): tells the review the phone did not measure squat top lockout on this set. */
+    const val SQUAT_LOCKOUT_NOT_MEASURED_LINE =
+        "The phone did NOT measure squat top lockout (`SQ-6`) on this set (`SQ-6` is under `not_evaluated`). Do not infer " +
+            "`SQ-6` from the JSON hip/knee angles; report `SQ-6` (`source` = `visual`) only when the lifter clearly starts " +
+            "the next rep short of standing tall."
+
     /**
-     * DPT-3 / GEM-2: the depth section of a squat set's request. It always states the lifter's depth standard.
-     * While the phone does not measure depth it also says so, asks for depth to be judged from the video, limits
-     * a depth issue to reps that clearly miss the standard, and rules out depth praise. The wording for the
-     * Parallel standard is the one tested on the owner's sets on 2026-12-16 (depth test, prompt a1) with the
-     * box-squat and no-praise sentences added.
+     * DPT-3 / GEM-2 / M_CUE2: the squat checks section of a squat set's request. Always states the lifter's depth
+     * standard, and notes any squat check the phone did not measure (depth, heels, top lockout) so the review judges
+     * them visually from the video rather than inventing flags from pose angles.
      */
     fun squatDepthSection(depth: SquatDepthContext): String = buildString {
         appendLine(SQUAT_DEPTH_HEADER)
         if (depth.measuredOnPhone) {
             appendLine(squatDepthStandardSentence(depth.standard) + " On a box squat the box sets the depth instead.")
-            return@buildString
+        } else {
+            appendLine(SQUAT_DEPTH_NOT_MEASURED_LINE)
+            val reportOnlyFor = when (depth.standard) {
+                SquatDepthMode.PARALLEL -> "the hip crease clearly stays above the top of the knee"
+                SquatDepthMode.COMPETITION -> "the hip crease clearly does not get below the top of the knee"
+            }
+            appendLine(
+                squatDepthStandardSentence(depth.standard) +
+                    " Report `SQ-1` (with `source` = `visual`) only for reps where $reportOnlyFor, and list exactly those " +
+                    "rep numbers in `reps`. If every rep is deep enough, do not report `SQ-1`."
+            )
+            appendLine(
+                "On a box squat the box sets the depth instead: report `SQ-1` only for reps where the lifter clearly does not touch the box."
+            )
+            appendLine(
+                "If the hips or knees are hidden at the bottom of a rep so that its depth cannot be judged, do not report `SQ-1` " +
+                    "for that rep; name those reps in `disagreement_with_measurements` and say that depth could not be judged " +
+                    "from this camera position."
+            )
+            appendLine(SQUAT_DEPTH_NO_PRAISE_LINE)
         }
-        appendLine(SQUAT_DEPTH_NOT_MEASURED_LINE)
-        val reportOnlyFor = when (depth.standard) {
-            SquatDepthMode.PARALLEL -> "the hip crease clearly stays above the top of the knee"
-            SquatDepthMode.COMPETITION -> "the hip crease clearly does not get below the top of the knee"
+        if (!depth.heelsMeasuredOnPhone) {
+            appendLine(SQUAT_HEELS_NOT_MEASURED_LINE)
         }
-        appendLine(
-            squatDepthStandardSentence(depth.standard) +
-                " Report `SQ-1` (with `source` = `visual`) only for reps where $reportOnlyFor, and list exactly those " +
-                "rep numbers in `reps`. If every rep is deep enough, do not report `SQ-1`."
-        )
-        appendLine(
-            "On a box squat the box sets the depth instead: report `SQ-1` only for reps where the lifter clearly does not touch the box."
-        )
-        appendLine(
-            "If the hips or knees are hidden at the bottom of a rep so that its depth cannot be judged, do not report `SQ-1` " +
-                "for that rep; name those reps in `disagreement_with_measurements` and say that depth could not be judged " +
-                "from this camera position."
-        )
-        appendLine(SQUAT_DEPTH_NO_PRAISE_LINE)
+        if (!depth.lockoutMeasuredOnPhone) {
+            appendLine(SQUAT_LOCKOUT_NOT_MEASURED_LINE)
+        }
     }
 
     const val PREVIOUS_SET_HEADER = "=== PREVIOUS SET (same lift, variation and load, earlier in this workout) ==="

@@ -11,6 +11,7 @@ import com.example.formcoach.core.pose.SideLandmarkIndices
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
+import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import com.example.formcoach.core.state.PhaseTimestamps
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,6 +71,12 @@ object RepAnnotationBuilder {
     /** DPT-4: shown in place of the depth drawing while the phone does not measure squat depth. */
     const val DEPTH_NOT_MEASURED_REASON = "The phone does not measure squat depth, so nothing is drawn for this."
 
+    /** SQ-4 / CUE-7 (M_CUE2): shown in place of the heel drawing while the phone does not measure heels. */
+    const val HEELS_NOT_MEASURED_REASON = "The phone does not measure heel lift, so nothing is drawn for this."
+
+    /** SQ-6 / CUE-7 (M_CUE2): shown in place of the squat lockout drawing while the phone does not measure it. */
+    const val LOCKOUT_NOT_MEASURED_REASON = "The phone does not measure squat top lockout, so nothing is drawn for this."
+
     const val LEGEND_HIPS_RISE = "Red = what you did • green dashed = where you started (at lift-off)."
     const val LEGEND_VERTICAL = "Red = your torso • light dashed line = straight up (vertical)."
     const val LEGEND_DEPTH = "Light dashed line = knee level • red arrow = how far your hip is from it."
@@ -114,10 +121,13 @@ object RepAnnotationBuilder {
             isVisualOnly = id in RulesEngine.VISUAL_ONLY_FAULT_IDS
         )
         if (id !in DRAWN_FAULT_IDS || repFrames.isEmpty()) return base
-        // DPT-4: while the phone does not measure squat depth, nothing is drawn from its hip reading. A depth issue
-        // (one the AI review saw, or a flag an older build stored) keeps its title and cue.
+        // DPT-4 / M_CUE2: while the phone does not measure squat depth or top lockout, nothing is drawn from its
+        // pose reading. Issues from the AI review (or an older build) keep their title and cue.
         if (id == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth) {
             return base.copy(hiddenReason = DEPTH_NOT_MEASURED_REASON)
+        }
+        if (id == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout) {
+            return base.copy(hiddenReason = LOCKOUT_NOT_MEASURED_REASON)
         }
         // Same camera-angle routing as the rules: side-on comparisons are never drawn from angled / front views
         if (cameraViewAngle == CameraViewAngle.FRONT_REAR) return base.copy(hiddenReason = FRONT_VIEW_REASON)
