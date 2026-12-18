@@ -65,8 +65,8 @@ All eight gates run together with `--rerun-tasks` (`BUILD SUCCESSFUL in 2m 43s`,
 3. **Encoder `Status` delivery jitter:** `VideoRecordEvent.Status` is delivered on `MainExecutor`; if the main thread is briefly stalled when the first `Status` fires, the refined offset can be slightly overstated by that UI-thread stall (typically <16 ms, bounded by `camMaxVideoStartOffsetMs`).
 
 ### Not run (manual steps)
-1. **On-device verification on Pixel 9 (`M_START1` not yet installed; waits for owner approval):**
-   - After installing `scratch/m_start1/app-debug-m_start1.apk` (with before/after DB backup), leave the camera preview open for ~30 s before tapping **Start** (or saying `"Coach, start"`) and record one short set.
+1. **On-device live recording check on Pixel 9 (`M_START1` is installed; awaits next recorded gym set):**
+   - Leave the camera preview open for ~30 s before tapping **Start** (or saying `"Coach, start"`) and record one short set.
    - Verify in `logcat`: `M_START1: aligning live landmarks and cues by <N>ms to recorded video start` (expected ~150–350 ms on Pixel 9), verify the saved `landmarks_*.json` starts cleanly near `0 ms` with no 30 s stale first frame, and verify the skeleton overlay aligns tightly with the video playback on the Video tab.
 2. **`:app:connectedDebugAndroidTest`** — not run. Manual command when the Pixel 9 is connected and unlocked:
    ```bash
@@ -78,3 +78,12 @@ All eight gates run together with `--rerun-tasks` (`BUILD SUCCESSFUL in 2m 43s`,
 ## 5. Open PRD Section 19 items encountered
 
 - **Section 19 #1 (real-gym calibration & eval growth):** real-device verification of the `VideoRecordEvent.Status` offset accuracy on Pixel 9 awaits the next recorded gym set after install.
+
+---
+
+## 6. Pixel 9 install (2026-12-18)
+
+Owner approved installing `M_START1` on 2026-12-18 at 11:33 AM.
+
+- **Install:** `adb install --no-streaming -r scratch/m_start1/app-debug-m_start1.apk` (SHA-256 `d67cb3ae8d1cd9681481d5b231cdcb67ae4dc180deec75e9ffecfa9ce5042011`) onto Pixel 9 (`4B080DLAQ001CS`, `lastUpdateTime=2026-12-18 11:34:31`). Pre-install backup `scratch/m_start1/phone_before_install` (0 diffs vs `scratch/m_cnt1/phone_after_repairs`), cold launch for 8 s with 0 crash lines, force-stopped cleanly, post-install backup `scratch/m_start1/phone_after_install`.
+- **Post-install diff:** 134 sets, 279 reviews, 639 files in `files/sets` (0 added, 0 removed), DataStore settings byte-identical (`52,765` bytes). Only `set 139` (switched from `PLATE_TRACKED` → `MEASURED` earlier today) ran its one-time startup landmark check (`reconcileAndRepairRealWorkoutHistoryLocked`), keeping all 6 reps, speeds, ROMs, faults, `analysis_source = MEASURED`, and `analysis_reason = PLATE_COUNT_DIFFERS` identical (`trimmed_end` `28969 → 28900`). Live recording check awaits the next gym workout.
