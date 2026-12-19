@@ -21,3 +21,10 @@ val PHONE_ALL_SQUAT_CHECKS_ON: ThresholdConfig = ThresholdConfig.fromMap(
         "sq6PhoneLockoutEnabled" to 1.0
     )
 )
+
+/**
+ * M_VAR1: thresholds with the legacy on-device squat bar/box auto-classifier switched on (`sqPhoneVariantAutoDetectEnabled = 1.0`).
+ * Used by tests that verify the opt-in kinematic SSB/box detector while defaults keep phone auto-guessing off.
+ */
+val PHONE_SQUAT_VARIANT_AUTO_ON: ThresholdConfig =
+    ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("sqPhoneVariantAutoDetectEnabled" to 1.0))

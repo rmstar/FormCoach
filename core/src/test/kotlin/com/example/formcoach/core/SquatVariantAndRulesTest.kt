@@ -51,7 +51,8 @@ class SquatVariantAndRulesTest {
             completedReps = snap.completedReps,
             nearSide = spec.nearSide,
             scalePxPerCm = spec.scalePxPerCm,
-            fallbackVariant = fallback
+            fallbackVariant = fallback,
+            thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
         )
         return sm to cls
     }
@@ -528,8 +529,10 @@ class SquatVariantAndRulesTest {
         assertTrue(lowCovUserSsb.isSsbDetected)
         assertEquals(LiftVariant.SSB, lowCovUserSsb.detectedVariant)
 
-        // Lowering the named sqSsbMinPoseCoverage threshold enables detection on the same clip
-        val relaxedCov = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("sqSsbMinPoseCoverage" to 0.20))
+        // Lowering the named sqSsbMinPoseCoverage threshold enables detection on the same clip (with opt-in phone auto-detect on)
+        val relaxedCov = ThresholdConfig.fromMap(
+            PHONE_SQUAT_VARIANT_AUTO_ON.toMap() + ("sqSsbMinPoseCoverage" to 0.20)
+        )
         val relaxedCovRes = SquatVariantClassifier.classify(
             frames = occludedCoverageFrames,
             completedReps = emptyList(),
@@ -558,14 +561,15 @@ class SquatVariantAndRulesTest {
             frames = hiddenNearWristFrames,
             completedReps = emptyList(),
             nearSide = baseSpec.nearSide,
-            scalePxPerCm = baseSpec.scalePxPerCm
+            scalePxPerCm = baseSpec.scalePxPerCm,
+            thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
         )
         assertFalse("Occluded near-side wrist must not infer SSB", hiddenNearRes.isSsbDetected)
         assertEquals(LiftVariant.HIGH_BAR, hiddenNearRes.detectedVariant)
         assertEquals(null, hiddenNearRes.medianForwardHandOffsetCm)
 
         val relaxedWristVis = ThresholdConfig.fromMap(
-            ThresholdConfig.DEFAULTS.toMap() + ("sqSsbMinNearWristVisibleFraction" to 0.40)
+            PHONE_SQUAT_VARIANT_AUTO_ON.toMap() + ("sqSsbMinNearWristVisibleFraction" to 0.40)
         )
         assertTrue(
             SquatVariantClassifier.classify(
@@ -589,7 +593,8 @@ class SquatVariantAndRulesTest {
                 frames = partialRealSsbFrames,
                 completedReps = emptyList(),
                 nearSide = baseSpec.nearSide,
-                scalePxPerCm = baseSpec.scalePxPerCm
+                scalePxPerCm = baseSpec.scalePxPerCm,
+                thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
             ).isSsbDetected
         )
 
@@ -610,7 +615,8 @@ class SquatVariantAndRulesTest {
             frames = behindElbowFrames,
             completedReps = emptyList(),
             nearSide = baseSpec.nearSide,
-            scalePxPerCm = baseSpec.scalePxPerCm
+            scalePxPerCm = baseSpec.scalePxPerCm,
+            thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
         )
         assertNotNull(behindElbowRes.medianForwardHandOffsetCm)
         assertTrue(behindElbowRes.medianForwardHandOffsetCm!! >= ThresholdConfig.DEFAULTS.sqSsbMinForwardHandOffsetCm)
@@ -618,7 +624,7 @@ class SquatVariantAndRulesTest {
         assertEquals(LiftVariant.HIGH_BAR, behindElbowRes.detectedVariant)
 
         val relaxedElbow = ThresholdConfig.fromMap(
-            ThresholdConfig.DEFAULTS.toMap() + ("sqSsbMinElbowForwardOffsetCm" to -30.0)
+            PHONE_SQUAT_VARIANT_AUTO_ON.toMap() + ("sqSsbMinElbowForwardOffsetCm" to -30.0)
         )
         assertTrue(
             SquatVariantClassifier.classify(
@@ -647,7 +653,8 @@ class SquatVariantAndRulesTest {
                 frames = slightBackElbowFrames,
                 completedReps = emptyList(),
                 nearSide = baseSpec.nearSide,
-                scalePxPerCm = baseSpec.scalePxPerCm
+                scalePxPerCm = baseSpec.scalePxPerCm,
+                thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
             ).isSsbDetected
         )
 

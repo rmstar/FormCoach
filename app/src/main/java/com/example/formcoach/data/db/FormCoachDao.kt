@@ -64,8 +64,16 @@ interface FormCoachDao {
     @Query("UPDATE sets SET user_rpe = :rpe WHERE id = :setId")
     suspend fun updateSetRpe(setId: Long, rpe: Double?)
 
-    @Query("UPDATE sets SET variant = :variant, variant_user_selected = :userSelected WHERE id = :setId")
+    @Query("UPDATE sets SET variant = :variant, variant_user_selected = :userSelected, ai_suggested_variant = NULL WHERE id = :setId")
     suspend fun updateSetVariant(setId: Long, variant: String, userSelected: Boolean)
+
+    @Query("UPDATE sets SET variant = :variant, variant_user_selected = :userSelected, ai_suggested_variant = :suggestedVariant WHERE id = :setId")
+    suspend fun updateSetVariantAndSuggestion(
+        setId: Long,
+        variant: String,
+        userSelected: Boolean,
+        suggestedVariant: String?
+    )
 
     @Query("UPDATE sets SET video_uri = NULL, proxy_video_uri = NULL WHERE id = :setId")
     suspend fun clearSetVideoKeepMetrics(setId: Long)

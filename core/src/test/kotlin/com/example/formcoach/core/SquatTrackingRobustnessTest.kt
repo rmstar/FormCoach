@@ -225,10 +225,16 @@ class SquatTrackingRobustnessTest {
         // The lifter's own pick (passed in as the fallback) is kept from any angle.
         assertEquals(LiftVariant.SSB, classifyOblique(1.0, LiftVariant.SSB).detectedVariant)
 
-        // A side view still reads the safety bar from the hands.
+        // A side view still reads the safety bar from the hands when the opt-in phone classifier switch is on.
         val sideSsb = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.SSB, repCount = 3))
         val sideLoc = SetLocalizer.localizeAndSegment(sideSsb, LiftType.BACK_SQUAT)
-        val sideResult = SquatVariantClassifier.classify(sideLoc.smoothedFrames, sideLoc.stateMachineSnapshot.completedReps, sideLoc.nearSide, sideLoc.scalePxPerCm)
+        val sideResult = SquatVariantClassifier.classify(
+            sideLoc.smoothedFrames,
+            sideLoc.stateMachineSnapshot.completedReps,
+            sideLoc.nearSide,
+            sideLoc.scalePxPerCm,
+            thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
+        )
         assertEquals(CameraViewAngle.SIDE, sideResult.cameraViewAngle)
         assertTrue(sideResult.isSsbDetected)
 

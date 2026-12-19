@@ -534,6 +534,13 @@ class PipelineIntegrationTest {
     fun `M3 Squat auto-detects SSB Box Barbell Box SSB reconciles Gemini detected_variant and evaluates FRONT_REAR SQ-8 and SQ-11`() = runBlocking {
         val fakeGemini = FakeGeminiClient()
         val pass = OfflinePosePass(context = context, database = database, geminiClient = fakeGemini)
+        // M_VAR1: legacy opt-in phone squat auto-detect + immediate 1-set reconciliation path
+        val legacySquatAutoThresholds = ThresholdConfig.fromMap(
+            ThresholdConfig.DEFAULTS.toMap() + mapOf(
+                "sqPhoneVariantAutoDetectEnabled" to 1.0,
+                "sqAiVariantConfirmSets" to 1.0
+            )
+        )
 
         // 1. Auto-detect SSB, BOX_BARBELL, and BOX_SSB even when request starts at default HIGH_BAR (variantLockedByUser = false)
         for (targetVariant in listOf(LiftVariant.SSB, LiftVariant.BOX_BARBELL, LiftVariant.BOX_SSB)) {
@@ -552,7 +559,8 @@ class PipelineIntegrationTest {
                     variantLockedByUser = false,
                     rawVideoFile = rawVideo,
                     preRecordedFrames = frames,
-                    overrideScalePxPerCm = spec.scalePxPerCm
+                    overrideScalePxPerCm = spec.scalePxPerCm,
+                    thresholds = legacySquatAutoThresholds
                 )
             )
             val savedSet = database.dao().getSetById(bundle.setId)!!
@@ -577,7 +585,8 @@ class PipelineIntegrationTest {
                 variantLockedByUser = false,
                 rawVideoFile = unlockedBoxVideo,
                 preRecordedFrames = ssbFrames,
-                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm,
+                thresholds = legacySquatAutoThresholds
             )
         )
         assertEquals("BOX_SSB", database.dao().getSetById(reconciledBoxBundle.setId)?.variant)
@@ -591,7 +600,8 @@ class PipelineIntegrationTest {
                 variantLockedByUser = false,
                 rawVideoFile = unlockedStraightVideo,
                 preRecordedFrames = ssbFrames,
-                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm,
+                thresholds = legacySquatAutoThresholds
             )
         )
         assertEquals("HIGH_BAR", database.dao().getSetById(reconciledStraightBundle.setId)?.variant)
@@ -605,7 +615,8 @@ class PipelineIntegrationTest {
                 variantLockedByUser = false,
                 rawVideoFile = unlockedBoxBarbellVideo,
                 preRecordedFrames = ssbFrames,
-                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm,
+                thresholds = legacySquatAutoThresholds
             )
         )
         assertEquals("BOX_BARBELL", database.dao().getSetById(reconciledBundle.setId)?.variant)
@@ -618,7 +629,8 @@ class PipelineIntegrationTest {
                 variantLockedByUser = true,
                 rawVideoFile = lockedVideo,
                 preRecordedFrames = ssbFrames,
-                overrideScalePxPerCm = ssbSpec.scalePxPerCm
+                overrideScalePxPerCm = ssbSpec.scalePxPerCm,
+                thresholds = legacySquatAutoThresholds
             )
         )
         // User pin keeps the bar type (straight bar, not SSB); the box the AI visually sees is added on top

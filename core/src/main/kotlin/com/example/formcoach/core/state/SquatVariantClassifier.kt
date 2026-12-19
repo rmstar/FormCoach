@@ -51,6 +51,35 @@ object SquatVariantClassifier {
         val validFrames = frames.filter { it.numPosesDetected > 0 }
         val viewAngle = dominantViewAngle(validFrames, thresholds)
 
+        // VAR-1 / CUE-7 (M_VAR1): by default (`sqPhoneVariantAutoDetectEnabled = 0.0`), the phone does not
+        // auto-guess SSB or Box Squat from landmarks alone (on-device guesses mis-tagged occluded straight bars
+        // as SSB and free squats as Box Squats). Preserve the lifter's picked/fallback variation and still
+        // compute box height when the fallback itself is a box squat.
+        if (!thresholds.phoneAutoDetectsSquatVariant) {
+            val countedReps = completedReps.filter { it.counted && !it.isFailedRep }
+            val estimatedBoxDepth = if (baseFallback.isBoxSquat) {
+                val depths = countedReps.mapNotNull { rep ->
+                    val bottomTs = rep.phaseTimestamps.bottomMs ?: rep.phaseTimestamps.midPointMs
+                    val bottomFrame = rep.frames.minByOrNull { abs(it.timestampMs - bottomTs) }
+                        ?: rep.frames.maxByOrNull { it.imageLandmark(SideLandmarkIndices.hip(nearSide)).y }
+                        ?: return@mapNotNull null
+                    Geometry.squatHipBelowKneeCm(bottomFrame, nearSide, safeScale, thresholds)
+                }
+                medianOrNull(depths)
+            } else {
+                null
+            }
+            return SquatClassificationResult(
+                detectedVariant = baseFallback,
+                cameraViewAngle = viewAngle,
+                isSsbDetected = baseFallback.isSsb,
+                isBoxSquatDetected = baseFallback.isBoxSquat,
+                medianForwardHandOffsetCm = null,
+                medianBottomDwellSec = null,
+                estimatedBoxDepthBelowKneeCm = estimatedBoxDepth
+            )
+        }
+
         // 2. SSB vs Straight Barbell detection from sagittal forward hand-grip offset + tucked elbows.
         // Only a side view shows how far the hands sit in front of the shoulders. From an angled, front or rear
         // camera the sideways width of the grip dominates the same measurement (about 25 cm either way on a
@@ -262,6 +291,15 @@ object SquatVariantClassifier {
      */
     fun lowBarOnlyWhenPicked(variant: LiftVariant, userSelected: Boolean): LiftVariant =
         if (variant == LiftVariant.LOW_BAR && !userSelected) LiftVariant.HIGH_BAR else variant
+
+    /**
+     * VAR-3 (M_VAR1): parses the AI review's `detected_variant` for Back Squat and normalizes `LOW_BAR` to
+     * `HIGH_BAR` (Low Bar is lifter-pick-only). Returns null when blank or not a Back Squat variation.
+     */
+    fun normalizeAiSquatVariant(raw: String?): LiftVariant? {
+        val parsed = parseModelVariant(raw, LiftType.BACK_SQUAT) ?: return null
+        return lowBarOnlyWhenPicked(parsed, userSelected = false)
+    }
 
     /**
      * Starting point when a saved set is checked again. A stored variation the lifter did not pick is only an

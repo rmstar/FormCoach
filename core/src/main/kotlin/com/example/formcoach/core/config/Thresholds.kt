@@ -659,7 +659,23 @@ data class SegmentationRefinementThresholds(
      * VAR-1 / CUE-7 (M_SQV2): minimum median elbow forward offset relative to the shoulder (cm) for on-device
      * SSB detection, rejecting straight-bar squats whose elbows sit far behind the torso.
      */
-    val sqSsbMinElbowForwardOffsetCm: Double = -15.0
+    val sqSsbMinElbowForwardOffsetCm: Double = -15.0,
+    /**
+     * VAR-1 / VAR-3 / CUE-7 (M_VAR1): switch (`>= 0.5` = on, default `0.0` = off). While off, the phone does not
+     * auto-guess Squat bar type (`SSB`) or box (`BOX_BARBELL`/`BOX_SSB`) from landmarks alone.
+     */
+    val sqPhoneVariantAutoDetectEnabled: Double = 0.0,
+    /**
+     * VAR-3 (M_VAR1): number of consecutive squat sets in the same workout whose AI review reports the same
+     * non-Low-Bar variation before the app switches the tag automatically (default `2.0`). A single odd answer
+     * shows a one-tap suggestion instead. Setting `1.0` switches on the first review.
+     */
+    val sqAiVariantConfirmSets: Double = 2.0,
+    /**
+     * VAR-3 (M_VAR1): maximum time gap in minutes between two consecutive squat sets for them to count as the
+     * same workout when confirming an AI variation change (default `60.0` min).
+     */
+    val sqAiVariantSameWorkoutMaxGapMin: Double = 60.0
 )
 
 @Serializable
@@ -1139,6 +1155,9 @@ data class ThresholdConfig(
         "sqSsbMinPoseCoverage" to sqSsbMinPoseCoverage,
         "sqSsbMinNearWristVisibleFraction" to sqSsbMinNearWristVisibleFraction,
         "sqSsbMinElbowForwardOffsetCm" to sqSsbMinElbowForwardOffsetCm,
+        "sqPhoneVariantAutoDetectEnabled" to sqPhoneVariantAutoDetectEnabled,
+        "sqAiVariantConfirmSets" to sqAiVariantConfirmSets,
+        "sqAiVariantSameWorkoutMaxGapMin" to sqAiVariantSameWorkoutMaxGapMin,
         "gem13MaxDeliveryLatencySec" to gem13MaxDeliveryLatencySec,
         "gem14MinPauseDurationSec" to gem14MinPauseDurationSec,
         "nfr5MinFreeStorageGb" to nfr5MinFreeStorageGb
@@ -1304,6 +1323,11 @@ data class ThresholdConfig(
     val sqSsbMinPoseCoverage: Double get() = segRefinement.sqSsbMinPoseCoverage
     val sqSsbMinNearWristVisibleFraction: Double get() = segRefinement.sqSsbMinNearWristVisibleFraction
     val sqSsbMinElbowForwardOffsetCm: Double get() = segRefinement.sqSsbMinElbowForwardOffsetCm
+    val sqPhoneVariantAutoDetectEnabled: Double get() = segRefinement.sqPhoneVariantAutoDetectEnabled
+    val phoneAutoDetectsSquatVariant: Boolean get() = sqPhoneVariantAutoDetectEnabled >= 0.5
+    val sqAiVariantConfirmSets: Double get() = segRefinement.sqAiVariantConfirmSets
+    val aiSquatVariantConfirmSets: Int get() = kotlin.math.round(sqAiVariantConfirmSets).toInt().coerceAtLeast(1)
+    val sqAiVariantSameWorkoutMaxGapMin: Double get() = segRefinement.sqAiVariantSameWorkoutMaxGapMin
 
     /** Per-lift "significant slowdown" fraction (DL-13 / SQ-10 / BP-10 / OP-7). */
     fun velocityLossWarnFractionFor(liftType: LiftType): Double = when (liftType) {
@@ -1605,6 +1629,12 @@ data class ThresholdConfig(
                         ?: d.segRefinement.sqSsbMinNearWristVisibleFraction,
                     sqSsbMinElbowForwardOffsetCm = map["sqSsbMinElbowForwardOffsetCm"]
                         ?: d.segRefinement.sqSsbMinElbowForwardOffsetCm,
+                    sqPhoneVariantAutoDetectEnabled = map["sqPhoneVariantAutoDetectEnabled"]
+                        ?: d.segRefinement.sqPhoneVariantAutoDetectEnabled,
+                    sqAiVariantConfirmSets = map["sqAiVariantConfirmSets"]
+                        ?: d.segRefinement.sqAiVariantConfirmSets,
+                    sqAiVariantSameWorkoutMaxGapMin = map["sqAiVariantSameWorkoutMaxGapMin"]
+                        ?: d.segRefinement.sqAiVariantSameWorkoutMaxGapMin,
                 ),
                 vbtEffort = VbtEffortThresholds(
                     vbtLowFatigueSlowdownPct = map["vbtLowFatigueSlowdownPct"] ?: d.vbtEffort.vbtLowFatigueSlowdownPct,

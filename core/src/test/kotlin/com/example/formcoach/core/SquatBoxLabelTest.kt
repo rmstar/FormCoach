@@ -30,7 +30,13 @@ class SquatBoxLabelTest {
         )
         val loc = SetLocalizer.localizeAndSegment(frames, LiftType.BACK_SQUAT)
         val completed = loc.stateMachineSnapshot.completedReps
-        val result = SquatVariantClassifier.classify(loc.smoothedFrames, completed, loc.nearSide, loc.scalePxPerCm)
+        val result = SquatVariantClassifier.classify(
+            loc.smoothedFrames,
+            completed,
+            loc.nearSide,
+            loc.scalePxPerCm,
+            thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
+        )
         return completed.count { it.counted && !it.isFailedRep } to result
     }
 
@@ -93,12 +99,19 @@ class SquatBoxLabelTest {
         val threeOnBox = SyntheticLiftGenerator.generateStreamFile(
             SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, variant = LiftVariant.BOX_BARBELL, repCount = 3)
         )
-        // The same landmarks, with the lifter saying it was not a box squat: the eval calls it a false box label.
+        // The same landmarks, with the lifter saying it was not a box squat: when the opt-in phone box
+        // detector is enabled, the eval calls it a false box label (default off produces zero false boxes).
         val wrong = SavedSetEval.evaluateSet(
+            SavedSetGroundTruth(39L, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, performedReps = 3, confirmedByLifter = true),
+            threeOnBox,
+            thresholds = PHONE_SQUAT_VARIANT_AUTO_ON
+        )
+        assertEquals(true, wrong.falseBoxLabel)
+        val defaultSafe = SavedSetEval.evaluateSet(
             SavedSetGroundTruth(39L, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, performedReps = 3, confirmedByLifter = true),
             threeOnBox
         )
-        assertEquals(true, wrong.falseBoxLabel)
+        assertEquals(false, defaultSafe.falseBoxLabel)
         val realBox = SavedSetEval.evaluateSet(
             SavedSetGroundTruth(44L, LiftType.BACK_SQUAT, LiftVariant.BOX_BARBELL, performedReps = 3, confirmedByLifter = true),
             threeOnBox

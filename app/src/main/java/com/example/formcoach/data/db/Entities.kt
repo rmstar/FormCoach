@@ -109,7 +109,9 @@ data class SetEntity(
     /** FRG-1: how much of the set the camera followed (FollowScore JSON); null until the set is analyzed or re-checked. */
     @ColumnInfo(name = "follow_score_json") val followScoreJson: String? = null,
     /** PLT-1: single-frame Gemini barbell plate anchor box (PlateAnchorBox JSON) cached per set. */
-    @ColumnInfo(name = "ai_plate_box_json") val aiPlateBoxJson: String? = null
+    @ColumnInfo(name = "ai_plate_box_json") val aiPlateBoxJson: String? = null,
+    /** VAR-3 (M_VAR1): one-tap squat variation suggested by a single AI review before 2-set confirmation. */
+    @ColumnInfo(name = "ai_suggested_variant") val aiSuggestedVariant: String? = null
 )
 
 @Entity(

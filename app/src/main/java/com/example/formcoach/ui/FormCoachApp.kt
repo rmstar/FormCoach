@@ -721,6 +721,7 @@ fun FormCoachApp(
                         onSaveLoad = { load, units -> controller.updateCurrentSetLoad(load, units) },
                         onSaveRpe = { rpe -> controller.updateCurrentSetRpe(rpe) },
                         onChangeVariant = { v -> controller.updateCurrentSetVariant(v) },
+                onDismissVariantSuggestion = { controller.dismissCurrentSetVariantSuggestion() },
                         variantHistory = trendSetInputs.filter { it.variant.name == reviewState.setEntity?.variant },
                         displayUnits = appSettings.defaultUnits,
                         onSpeakSummary = { controller.speakCurrentReviewSummary() },
@@ -2849,6 +2850,7 @@ fun PostSetReviewScreen(
     onSaveLoad: (Double?, LoadUnits) -> Unit = { _, _ -> },
     onSaveRpe: (Double?) -> Unit = {},
     onChangeVariant: (LiftVariant) -> Unit = {},
+    onDismissVariantSuggestion: () -> Unit = {},
     variantHistory: List<TrendSetInput> = emptyList(),
     displayUnits: LoadUnits = LoadUnits.LB,
     onSpeakSummary: () -> Unit = {},
@@ -3523,6 +3525,18 @@ fun PostSetReviewScreen(
                 // The count card already says why nothing was measured.
                 showAnalysisSentence = countOnlyReps == 0
             )
+            // VAR-3 (M_VAR1): one-tap suggestion when a single AI review saw a different squat variation.
+            val variantSuggestion = remember(analyzedSet.variant, analyzedSet.variantUserSelected, analyzedSet.aiSuggestedVariant) {
+                SetAnalysisNotices.variantSuggestionNotice(analyzedSet)
+            }
+            if (variantSuggestion != null) {
+                VariantSuggestionCard(
+                    notice = variantSuggestion,
+                    onAccept = { onChangeVariant(variantSuggestion.suggestedVariant) },
+                    onDismiss = onDismissVariantSuggestion,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
         }
 
         // Simplified 3-tab IA: Coach (actionable) | Video | Details (rep stats + bar path for power users).

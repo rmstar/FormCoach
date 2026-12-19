@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.gemini.AiRepTime
 import com.example.formcoach.core.gemini.PlateCountAgreement
 import com.example.formcoach.core.gemini.SetAnalysisReason
@@ -257,6 +258,32 @@ object SetAnalysisNotices {
         } else {
             null
         }
+
+    /** VAR-3 (M_VAR1): one-tap variation suggestion shown when a single AI review saw a different squat variation. */
+    data class VariantSuggestionNotice(
+        val currentVariant: LiftVariant,
+        val suggestedVariant: LiftVariant,
+        val sentence: String,
+        val acceptLabel: String,
+        val keepLabel: String
+    )
+
+    fun variantSuggestionNotice(set: SetEntity?): VariantSuggestionNotice? {
+        if (set == null || set.variantUserSelected) return null
+        val raw = set.aiSuggestedVariant?.takeIf { it.isNotBlank() } ?: return null
+        val lift = runCatching { LiftType.valueOf(set.lift) }.getOrNull() ?: return null
+        if (lift != LiftType.BACK_SQUAT) return null
+        val current = runCatching { LiftVariant.valueOf(set.variant) }.getOrNull() ?: return null
+        val suggested = runCatching { LiftVariant.valueOf(raw) }.getOrNull() ?: return null
+        if (suggested.liftType != lift || suggested == current || suggested == LiftVariant.LOW_BAR) return null
+        return VariantSuggestionNotice(
+            currentVariant = current,
+            suggestedVariant = suggested,
+            sentence = "The AI review saw ${suggested.fullName}.",
+            acceptLabel = "Switch to ${suggested.fullName}",
+            keepLabel = "Keep ${current.fullName}"
+        )
+    }
 }
 
 /**
@@ -440,6 +467,55 @@ fun MeasureBarSpeedCard(
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("text_measure_plate_notice")
                 )
+            }
+        }
+    }
+}
+
+/**
+ * VAR-3 (M_VAR1): one-tap variation suggestion shown on the Review screen when a single unconfirmed AI review
+ * saw a different squat variation. Switching updates and pins the variation; keeping pins the current variation
+ * so future re-analyses never re-suggest or override it.
+ */
+@Composable
+fun VariantSuggestionCard(
+    notice: SetAnalysisNotices.VariantSuggestionNotice,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xFF102A3A),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth().testTag("review_variant_suggestion_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = notice.sentence,
+                color = Color(0xFFBAE6FD),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.testTag("text_variant_suggestion_sentence")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onAccept,
+                    modifier = Modifier.weight(1f).testTag("btn_accept_variant_suggestion")
+                ) {
+                    Text(notice.acceptLabel, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("btn_dismiss_variant_suggestion")
+                ) {
+                    Text(notice.keepLabel, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
             }
         }
     }

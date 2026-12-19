@@ -37,7 +37,7 @@ android {
         // Kept at least as high as the Room schema version (FormCoachDatabase.SCHEMA_VERSION), so that Android
         // refuses to install an older build over a newer one: builds made before 2026-12-11 erase the whole
         // database when they meet a newer format.
-        versionCode = 12
+        versionCode = 13
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

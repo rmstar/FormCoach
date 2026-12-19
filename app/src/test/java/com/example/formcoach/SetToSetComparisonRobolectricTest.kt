@@ -595,7 +595,7 @@ class SetToSetComparisonRobolectricTest {
         assertNull("a review made before the change was compared with no single set", oldReview.comparedWithSetId)
         assertEquals("Clear improvement.", PreviousSetComparison.sentenceOf(oldReview.rawJson))
         assertEquals(FormCoachDatabase.SCHEMA_VERSION, migrated.openHelper.readableDatabase.version)
-        assertEquals(12, FormCoachDatabase.SCHEMA_VERSION)
+        assertTrue(FormCoachDatabase.SCHEMA_VERSION >= 12)
         // New reviews can name the set they were compared with.
         val newId = migrated.dao().insertCoachReport(oldReview.copy(id = 0L, comparedWithSetId = setId, createdAt = at(20, 30)))
         assertEquals(setId, migrated.dao().getLatestAiReportForSet(setId)!!.comparedWithSetId)

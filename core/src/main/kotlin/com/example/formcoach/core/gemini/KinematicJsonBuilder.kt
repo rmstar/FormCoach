@@ -139,6 +139,12 @@ data class KinematicSetPayload(
  */
 object KinematicJsonBuilder {
 
+    /**
+     * VAR-4 (M_VAR1): sentinel emitted in `KinematicSetPayload.variant` when the lifter did not explicitly pick
+     * a Back Squat variation, so the AI review is never primed with an on-device guess (e.g., false `SSB`).
+     */
+    const val UNSPECIFIED_VARIANT_JSON = "UNSPECIFIED"
+
     private val jsonFormat = Json {
         prettyPrint = false
         encodeDefaults = true
@@ -157,7 +163,9 @@ object KinematicJsonBuilder {
         timeMapping: RecordingTimeMapping,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         /** FRG-4: the set's follow score; replaces the framing status colour, which is no longer sent (FRG-8). */
-        cameraFollow: FollowScore? = null
+        cameraFollow: FollowScore? = null,
+        /** VAR-4 (M_VAR1): when false on Back Squat, hides unpicked variation guess from Gemini payload. */
+        variantUserSelected: Boolean = true
     ): KinematicSetPayload {
         val countedReps = segmentedReps.filter { it.counted && !it.isFailedRep }
         val evalByRep = ruleEvaluation.repEvaluations.associateBy { it.repNumber }
@@ -178,9 +186,14 @@ object KinematicJsonBuilder {
         }
 
         val setDurationSec = round2(timeMapping.sentDurationMs / 1000.0)
+        val payloadVariant = if (liftType == LiftType.BACK_SQUAT && !variantUserSelected) {
+            UNSPECIFIED_VARIANT_JSON
+        } else {
+            variant.name
+        }
         return KinematicSetPayload(
             lift = liftType.name,
-            variant = variant.name,
+            variant = payloadVariant,
             load = load?.let { round2(it) },
             units = units.symbol,
             cameraSide = if (nearSide == BodySide.LEFT) "L" else "R",

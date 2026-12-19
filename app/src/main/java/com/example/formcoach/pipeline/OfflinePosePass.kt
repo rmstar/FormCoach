@@ -83,6 +83,9 @@ import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SquatClassificationResult
 import com.example.formcoach.core.state.SquatVariantClassifier
+import com.example.formcoach.core.state.SquatVariantDecision
+import com.example.formcoach.core.state.SquatVariantHistoryRef
+import com.example.formcoach.core.state.SquatVariantPolicy
 import com.example.formcoach.core.state.VariantReconciler
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.RecordingTimeMapping
@@ -451,7 +454,8 @@ class OfflinePosePass(
             segmentedReps = segmentedReps,
             ruleEvaluation = ruleEval,
             timeMapping = timeMapping,
-            thresholds = request.thresholds
+            thresholds = request.thresholds,
+            variantUserSelected = request.variantLockedByUser
         )
         val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
 
@@ -719,16 +723,32 @@ class OfflinePosePass(
             fallback
         }
 
+        var suggestedVariantName: String? = null
         if (usedGemini && !finalReportDto.detectedVariant.isNullOrBlank()) {
-            val reconciled = VariantReconciler.reconcile(
-                liftType = request.liftType,
-                currentVariant = effectiveVariant,
-                modelDetectedVariantRaw = finalReportDto.detectedVariant,
-                userPinnedVariant = request.variantLockedByUser,
-                squatClassification = squatClassification,
-                ohpClassification = ohpClassification,
-                benchClassification = benchClassification
-            )
+            val reconciled = if (request.liftType == LiftType.BACK_SQUAT) {
+                val decision = reconcileSquatVariantWithWorkoutHistory(
+                    currentSetId = setId,
+                    currentRecordedAtMs = nowMs,
+                    currentVariant = effectiveVariant,
+                    userPinnedVariant = request.variantLockedByUser,
+                    modelDetectedVariantRaw = finalReportDto.detectedVariant,
+                    currentRecordingKey = request.rawVideoFile.absolutePath,
+                    squatClassification = squatClassification,
+                    thresholds = request.thresholds
+                )
+                suggestedVariantName = decision.suggestedVariant?.name
+                decision.finalVariant
+            } else {
+                VariantReconciler.reconcile(
+                    liftType = request.liftType,
+                    currentVariant = effectiveVariant,
+                    modelDetectedVariantRaw = finalReportDto.detectedVariant,
+                    userPinnedVariant = request.variantLockedByUser,
+                    squatClassification = squatClassification,
+                    ohpClassification = ohpClassification,
+                    benchClassification = benchClassification
+                )
+            }
             if (reconciled != effectiveVariant) {
                 effectiveVariant = reconciled
                 runCatching {
@@ -785,7 +805,8 @@ class OfflinePosePass(
                     segmentedReps = effectiveReps,
                     ruleEvaluation = effectiveRuleEval,
                     timeMapping = timeMapping,
-                    thresholds = request.thresholds
+                    thresholds = request.thresholds,
+                    variantUserSelected = request.variantLockedByUser
                 )
                 effectiveKinematicJson = KinematicJsonBuilder.buildJsonString(effectiveKinematicPayload)
 
@@ -902,7 +923,8 @@ class OfflinePosePass(
                     videoUri = storedVideoPath,
                     proxyVideoUri = proxyPath,
                     countOnlyReps = effectiveCountOnlyReps,
-                    aiPlateBoxJson = plateAnchorJson ?: existing.aiPlateBoxJson
+                    aiPlateBoxJson = plateAnchorJson ?: existing.aiPlateBoxJson,
+                    aiSuggestedVariant = suggestedVariantName
                 )
             )
         }
@@ -1075,17 +1097,97 @@ class OfflinePosePass(
             .map { it.rawStartMs to it.rawEndMs }
     }
 
-    /** SQV-2: whether the set's latest AI review saw a box squat in the video. */
-    private suspend fun aiReviewSawBox(setId: Long): Boolean {
-        val raw = database.dao().getLatestAiReportForSet(setId)?.rawJson ?: return false
-        val detected = runCatching {
+    /** Reads the raw `detected_variant` string from the set's latest non-rules-only AI review, or null. */
+    private suspend fun aiDetectedVariantOf(setId: Long): String? {
+        val raw = database.dao().getLatestAiReportForSet(setId)?.rawJson ?: return null
+        return runCatching {
             (json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject)
                 ?.get("detected_variant")
                 ?.let { it as? kotlinx.serialization.json.JsonPrimitive }
                 ?.takeIf { it.isString }
                 ?.content
         }.getOrNull()
-        return SquatVariantClassifier.parseModelVariant(detected, LiftType.BACK_SQUAT)?.isBoxSquat == true
+    }
+
+    /** SQV-2: whether the set's latest AI review saw a box squat in the video. */
+    private suspend fun aiReviewSawBox(setId: Long): Boolean =
+        SquatVariantClassifier.parseModelVariant(aiDetectedVariantOf(setId), LiftType.BACK_SQUAT)?.isBoxSquat == true
+
+    /**
+     * VAR-3 (M_VAR1): applies [SquatVariantPolicy] against other saved Back Squat sets in the workout,
+     * backfilling any unpinned earlier/adjacent matching set in the same consecutive run when confirmed.
+     */
+    private suspend fun reconcileSquatVariantWithWorkoutHistory(
+        currentSetId: Long,
+        currentRecordedAtMs: Long,
+        currentVariant: LiftVariant,
+        userPinnedVariant: Boolean,
+        modelDetectedVariantRaw: String?,
+        currentRecordingKey: String?,
+        squatClassification: SquatClassificationResult?,
+        thresholds: ThresholdConfig
+    ): SquatVariantDecision {
+        // Opt-in compatibility when both legacy phone auto-detect and immediate 1-set AI confirm are enabled.
+        if (thresholds.phoneAutoDetectsSquatVariant && thresholds.aiSquatVariantConfirmSets <= 1) {
+            val legacy = VariantReconciler.reconcile(
+                liftType = LiftType.BACK_SQUAT,
+                currentVariant = currentVariant,
+                modelDetectedVariantRaw = modelDetectedVariantRaw,
+                userPinnedVariant = userPinnedVariant,
+                squatClassification = squatClassification
+            )
+            return SquatVariantDecision(
+                finalVariant = legacy,
+                suggestedVariant = null,
+                backfillSetIds = emptyList()
+            )
+        }
+        val dao = database.dao()
+        val otherSquatSets = dao.getSetsForLift(LiftType.BACK_SQUAT.name)
+            .filter { it.id != currentSetId }
+            .map { s ->
+                val storedVar = runCatching { LiftVariant.valueOf(s.variant) }
+                    .getOrDefault(LiftVariant.HIGH_BAR)
+                val aiNorm = SquatVariantClassifier.normalizeAiSquatVariant(aiDetectedVariantOf(s.id))
+                SquatVariantHistoryRef(
+                    setId = s.id,
+                    recordedAtMs = s.createdAt,
+                    storedVariant = storedVar,
+                    variantUserSelected = s.variantUserSelected,
+                    aiNormalizedVariant = aiNorm,
+                    recordingKey = s.videoUri
+                )
+            }
+        val decision = SquatVariantPolicy.decide(
+            currentSetId = currentSetId,
+            currentRecordedAtMs = currentRecordedAtMs,
+            currentVariant = currentVariant,
+            userPinnedVariant = userPinnedVariant,
+            modelDetectedVariantRaw = modelDetectedVariantRaw,
+            otherSquatSets = otherSquatSets,
+            currentRecordingKey = currentRecordingKey,
+            thresholds = thresholds
+        )
+        for (backfillId in decision.backfillSetIds) {
+            dao.updateSetVariantAndSuggestion(
+                setId = backfillId,
+                variant = decision.finalVariant.name,
+                userSelected = false,
+                suggestedVariant = null
+            )
+            val prevSet = dao.getSetById(backfillId)
+            val lmPath = prevSet?.landmarkFileUri
+            if (!lmPath.isNullOrBlank()) {
+                val lmFile = File(lmPath)
+                if (lmFile.exists()) {
+                    runCatching {
+                        val stream = LandmarkStreamFile.fromJsonString(lmFile.readText())
+                        lmFile.writeText(LandmarkStreamFile.toJsonString(stream.copy(variant = decision.finalVariant)))
+                    }
+                }
+            }
+        }
+        return decision
     }
 
     /** CUE-10: the set's cue log as the live session stored it. It says which fault rows a spoken cue belongs to. */
@@ -1451,7 +1553,8 @@ class OfflinePosePass(
             segmentedReps = segmentedReps,
             ruleEvaluation = ruleEval,
             timeMapping = timeMapping,
-            thresholds = thresholds
+            thresholds = thresholds,
+            variantUserSelected = setEntity.variantUserSelected
         )
         val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
 
@@ -1573,8 +1676,22 @@ class OfflinePosePass(
                 calibratedMultiplier = estimator.currentCalibrationMultiplier()
             )
             // A variation the lifter picked ("Change variation" or setup pin) is never overridden by the AI review
+            var reanalyzedSuggestion: String? = null
             val reanalyzedVariant = if (setEntity.variantUserSelected) {
                 variant
+            } else if (liftType == LiftType.BACK_SQUAT) {
+                val decision = reconcileSquatVariantWithWorkoutHistory(
+                    currentSetId = setId,
+                    currentRecordedAtMs = setEntity.createdAt,
+                    currentVariant = variant,
+                    userPinnedVariant = false,
+                    modelDetectedVariantRaw = resp.report.detectedVariant,
+                    currentRecordingKey = setEntity.videoUri,
+                    squatClassification = reanalyzeSquatCls,
+                    thresholds = thresholds
+                )
+                reanalyzedSuggestion = decision.suggestedVariant?.name
+                decision.finalVariant
             } else {
                 VariantReconciler.reconcile(
                     liftType = liftType,
@@ -1670,7 +1787,8 @@ class OfflinePosePass(
                             segmentedReps = effectiveReps,
                             ruleEvaluation = syncedRuleEval,
                             timeMapping = timeMapping,
-                            thresholds = thresholds
+                            thresholds = thresholds,
+                            variantUserSelected = setEntity.variantUserSelected
                         )
                     } else {
                         kinematicPayload
@@ -1742,7 +1860,8 @@ class OfflinePosePass(
                     status = "analyzed",
                     variant = reanalyzedVariant.name,
                     countOnlyReps = effectiveCountOnlyReps,
-                    aiPlateBoxJson = plateAnchorJson
+                    aiPlateBoxJson = plateAnchorJson,
+                    aiSuggestedVariant = reanalyzedSuggestion
                 )
             )
         }
@@ -2148,9 +2267,25 @@ class OfflinePosePass(
         val finalReps = repReconciled.keptMeasuredReps
         val finalCountOnlyReps = repReconciled.countOnlyReps
 
+        val inferredRecordedAt = setEntity.videoUri?.let { SetProcessingRequest.extractEpochMsFromFileName(File(it)) }
+            ?: setEntity.createdAt
+        var repairedSuggestedVariant: String? = null
         val effectiveVariant = if (userPickedVariant) {
             // The lifter's pick is final: repairs re-run the form checks for it but never relabel it
             variant
+        } else if (liftType == LiftType.BACK_SQUAT) {
+            val decision = reconcileSquatVariantWithWorkoutHistory(
+                currentSetId = setId,
+                currentRecordedAtMs = inferredRecordedAt,
+                currentVariant = kinematicRepairVariant,
+                userPinnedVariant = false,
+                modelDetectedVariantRaw = priorAiDetectedVariant,
+                currentRecordingKey = setEntity.videoUri,
+                squatClassification = repairSquatCls,
+                thresholds = thresholds
+            )
+            repairedSuggestedVariant = decision.suggestedVariant?.name
+            decision.finalVariant
         } else {
             VariantReconciler.reconcile(
                 liftType = liftType,
@@ -2224,8 +2359,6 @@ class OfflinePosePass(
             }
         }
 
-        val inferredRecordedAt = setEntity.videoUri?.let { SetProcessingRequest.extractEpochMsFromFileName(File(it)) }
-            ?: setEntity.createdAt
         dao.updateSet(
             setEntity.copy(
                 variant = effectiveVariant.name,
@@ -2237,7 +2370,8 @@ class OfflinePosePass(
                 trimmedEndMs = safeTrimEnd,
                 status = if (hasRealAiReport) "analyzed" else "rules_only",
                 createdAt = inferredRecordedAt,
-                countOnlyReps = if (preservePlateTracked) 0 else finalCountOnlyReps
+                countOnlyReps = if (preservePlateTracked) 0 else finalCountOnlyReps,
+                aiSuggestedVariant = repairedSuggestedVariant
             )
         )
 

@@ -1523,7 +1523,10 @@ class FakeGeminiClient(
             ruleEvaluation = request.ruleEvaluation,
             segmentedReps = request.segmentedReps,
             timeMapping = request.timeMapping,
-            detectedVariant = simulatedDetectedVariant ?: request.kinematicPayload.variant,
+            detectedVariant = simulatedDetectedVariant
+                ?: request.kinematicPayload.variant.takeUnless {
+                    it == com.example.formcoach.core.gemini.KinematicJsonBuilder.UNSPECIFIED_VARIANT_JSON
+                },
             countOnlyRepCount = request.countOnlyRepCount,
             countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
         ).copy(

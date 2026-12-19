@@ -507,12 +507,16 @@ class RemeasureFromPlateRobolectricTest {
             leadOutSec = 0.6,
             injectedFaults = listOf(FaultInjection("SQ-1", -5.5, setOf(3)))
         )
-        // DPT-1: the box's missed touch is the phone's depth reading, so this runs with the reading switched on
+        // DPT-1 / M_VAR1: the box's missed touch and phone box detection run with their opt-in switches on
         settingsRepo.updateThreshold(PHONE_DEPTH_SWITCH, 1.0)
+        settingsRepo.updateThreshold("sqPhoneVariantAutoDetectEnabled", 1.0)
+        val boxDepthThresholds = ThresholdConfig.fromMap(
+            PHONE_DEPTH_ON.toMap() + ("sqPhoneVariantAutoDetectEnabled" to 1.0)
+        )
         val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
         val pass = passFor(scene)
         val bundle = recordOffline(
-            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "box_squat.mp4", thresholds = PHONE_DEPTH_ON
+            pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "box_squat.mp4", thresholds = boxDepthThresholds
         )
         val dao = database.dao()
         val set = dao.getSetById(bundle.setId)!!

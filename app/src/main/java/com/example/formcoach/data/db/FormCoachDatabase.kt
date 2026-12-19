@@ -45,7 +45,7 @@ abstract class FormCoachDatabase : RoomDatabase() {
          * with it: Android then refuses to install an older build over this one, and builds made before
          * 2026-12-11 erase the whole database when they meet a newer format.
          */
-        const val SCHEMA_VERSION = 12
+        const val SCHEMA_VERSION = 13
 
         const val DATABASE_NAME = "formcoach.db"
 
@@ -238,10 +238,25 @@ abstract class FormCoachDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v13 (VAR-3, M_VAR1): one-tap squat variation suggested when a single AI review differs from the
+         * stored variation; existing sets default to null.
+         */
+        val MIGRATION_12_13: Migration = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var present = false
+                db.query("PRAGMA table_info(`sets`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) if (c.getString(nameIdx) == "ai_suggested_variant") present = true
+                }
+                if (!present) db.execSQL("ALTER TABLE sets ADD COLUMN ai_suggested_variant TEXT")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration>
             get() = arrayOf(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-                MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
+                MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
             )
 
         /**

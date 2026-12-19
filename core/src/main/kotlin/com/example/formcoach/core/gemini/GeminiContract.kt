@@ -667,8 +667,8 @@ object GeminiContract {
             1. Visually Identify Squat Variation (`detected_variant`):
                - Always inspect the video and phase stills to set `detected_variant` to one of `"HIGH_BAR"`, `"LOW_BAR"`, `"SSB"`, `"BOX_BARBELL"`, or `"BOX_SSB"` (or for deadlift: `"CONVENTIONAL"`, `"SUMO"`, `"STRAIGHT_LEG"`):
                  * Straight Barbell (`HIGH_BAR` / `LOW_BAR`): judge `HIGH_BAR` vs `LOW_BAR` strictly by where the barbell sits on the lifter's back at standing setup — `HIGH_BAR` rests high on the upper traps at the base of the neck, whereas `LOW_BAR` sits noticeably lower (~2–3 in down) across the rear deltoids/scapular spine with a wider grip. NEVER label a squat `LOW_BAR` merely because the lifter's torso pitches forward during the rep (forward pitch on a High Bar squat is a form issue, not Low Bar placement); when bar shelf height is high or ambiguous, use `"HIGH_BAR"`.
-                 * Safety Squat Bar (`SSB` / `BOX_SSB`): padded yoke around the neck/upper traps, cambered sleeves, and two handles projecting in front of the chest held by the lifter's hands near sternum/clavicle level. Never mistake SSB front handle positions for forward bar drift!
-                 * Box Squat (`BOX_BARBELL` / `BOX_SSB`): lifter descends onto a plyo box, bench, or plate stack behind them (including brief touch-box or full sit-and-pause box squats). On Box Squats, box height sets target depth — only flag `SQ-1` if the lifter stops short of touching the box on a rep!
+                 * Safety Squat Bar (`SSB` / `BOX_SSB`): ONLY use `SSB` or `BOX_SSB` when you clearly see a padded yoke around the neck/upper traps with cambered sleeves or handles extending forward in front of the shoulders. Do NOT guess `SSB` when plates or the rack hide the shoulders and hands — when bar type is unclear or looks like a straight barbell, use `"HIGH_BAR"`. Never mistake SSB front handle positions for forward bar drift!
+                 * Box Squat (`BOX_BARBELL` / `BOX_SSB`): ONLY use a Box label when you clearly see the lifter's glutes/hamstrings actually touch or sit onto a plyo box, bench, or plate stack positioned directly underneath them at the bottom of the reps. NEVER label a squat as a box squat because of rack attachments, safeties, spotter arms, benches, or equipment visible behind or beside the lifter that they do not sit onto. On real Box Squats, box height sets target depth — only flag `SQ-1` if the lifter stops short of touching the box on a rep!
             2. Eccentric & Bottom Position (`SQ-1`, `SQ-4`, `SQ-5`, `SQ-8`, `SQ-9`, `SQ-11`, `SQ-12`):
                - Controlled descent duration should be >= 0.6 seconds (`SQ-5`) so the lifter maintains muscular tension into the bottom or onto the box (never crashing onto a box).
                - Depth criterion (`SQ-1`): On free squats in competition standard, the hip crease descends at least 2 cm below the top of the knee; in parallel mode, hip reaches knee level. On Box Squats, verify clean, consistent contact with the box across all reps.
@@ -857,12 +857,20 @@ object GeminiDynamicPromptBuilder {
     /** The band name (FollowBand.POOR) for which the AI is asked for camera feedback (FRG-4). */
     const val CAMERA_FOLLOW_POOR = "POOR"
 
+    /** VAR-4 (M_VAR1): prompt wording when the lifter did not explicitly pick a squat variation. */
+    const val UNSPECIFIED_VARIANT_PROMPT = "not specified — judge from video"
+
     /**
      * GEM-2 & GEM-3: Builds the dynamic per-set context prompt ordered AFTER the static coaching prefix (GEM-19).
      */
     fun buildUserContextText(params: GeminiDynamicPromptParams): String = buildString {
         appendLine("=== CURRENT SET CONTEXT ===")
-        appendLine("Lift: ${params.liftDisplayName} (${params.variantDisplayName})")
+        val headerVariant = if (params.variantDisplayName == KinematicJsonBuilder.UNSPECIFIED_VARIANT_JSON) {
+            UNSPECIFIED_VARIANT_PROMPT
+        } else {
+            params.variantDisplayName
+        }
+        appendLine("Lift: ${params.liftDisplayName} ($headerVariant)")
         val loadStr = params.loadValue?.let { "$it ${params.loadUnitsSymbol}" } ?: "unloaded / unspecified"
         appendLine("Load: $loadStr | Target reps: ${params.targetReps ?: "unspecified"}")
         appendLine("Lifter profile: height=${params.lifterHeightCm} cm, experience=${params.experienceLevel}")

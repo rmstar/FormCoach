@@ -1237,7 +1237,7 @@ class FormCoachController(
         val current = _reviewDetailState.value.setEntity ?: return
         if (variant.liftType.name != current.lift) return
         _reviewDetailState.value = _reviewDetailState.value.copy(
-            setEntity = current.copy(variant = variant.name, variantUserSelected = true),
+            setEntity = current.copy(variant = variant.name, variantUserSelected = true, aiSuggestedVariant = null),
             // PLT-19: the sets of the old variation are no comparison for the new one. Until the set has been loaded
             // again (below) there is nothing to compare it with, so no bar-travel warning is shown.
             otherPlateSetsTravelCm = emptyList()
@@ -1253,6 +1253,25 @@ class FormCoachController(
                 clock = clock
             )
             runCatching { pass.repairSetSegmentationFromLandmarks(current.id, allowAiReanalysis = false) }
+            if (_reviewDetailState.value.setEntity?.id == current.id) {
+                loadSetReview(current.id)
+            }
+        }
+    }
+
+    /** VAR-3 (M_VAR1): dismisses a one-tap squat variation suggestion and pins the current variation. */
+    fun dismissCurrentSetVariantSuggestion() {
+        val current = _reviewDetailState.value.setEntity ?: return
+        _reviewDetailState.value = _reviewDetailState.value.copy(
+            setEntity = current.copy(variantUserSelected = true, aiSuggestedVariant = null)
+        )
+        scope.launch(Dispatchers.IO) {
+            database.dao().updateSetVariantAndSuggestion(
+                setId = current.id,
+                variant = current.variant,
+                userSelected = true,
+                suggestedVariant = null
+            )
             if (_reviewDetailState.value.setEntity?.id == current.id) {
                 loadSetReview(current.id)
             }
