@@ -37,11 +37,17 @@ Targeted mutation check: **14/14 caught by JUnit assertions**, original bytes re
 | `:app:checkNoAgplDependencies` | Pass |
 | `:app:checkNoRealMediaInRepo` | Pass |
 
+## Pixel 9 installation — Dec 19, 2026, 12:10:56 PM Pacific
+
+Owner-approved install of `5192b02`, `versionCode=13`. With no active camera, stopped the app, backed up the database including its WAL, Settings, repair preferences and file listings, and verified integrity, zero pending uploads/unclaimed recordings, and the five repaired Dec 18 11:02 PM rep rows before installing with `adb install --no-streaming -r`. The installed base APK SHA-256 matched the artifact above. Cold start returned `Status: ok` in 1,136 ms. The process stayed alive through verification, with no crash or database error markers in the checked 6,788 log lines.
+
+After stopping the app, all 16 SQLite tables including sequences matched the pre-install snapshot (136 sets and 284 reviews); foreign-key and integrity checks passed. Settings (53,778 bytes), repair markers, and the names and sizes of 638 regular workout files were unchanged. No paid re-review or history rewrite. Dec 18 10:55 PM (144) still holds four counted body reps in History; the new fifth count was verified by replay, not by overwriting the recording. Dec 18 11:02 PM (145) retains all five plate reps, identical to the original backup. App left stopped and safe to open. Local backups: `scratch/m_sq6b/phone_before_install` and `phone_after_install`, outside git.
+
 ## Not run and manual preflight
 
 - No live Gemini smoke or paid review. With a separate budget and the test key supplied via `FORMCOACH_GEMINI_API_KEY`, run `./gradlew :app:testDebugUnitTest --tests '*GeminiContractIntegrationTest.*Opt-in Live Gemini smoke test*' --rerun-tasks` and check `app/build/reports/live_gemini_smoke_report.json`. No new live token, cost or model latency measurements. Study and tests used $0 of paid calls.
 - Emulator UI: local emulator previously reported unauthorized. Authorize a test emulator, disconnect personal devices, verify only the emulator is listed as `device`, and run `./gradlew :app:connectedDebugAndroidTest`.
-- No Pixel installation, historical set rewrite or hardware acceptance in this build step. With a backed-up device and an authorized installation, install the verified debug APK with `adb -s <serial> install --no-streaming -r <apk>`. Run Settings → Self-Test → Run Full 8-Point Self-Test (its key check makes an API request). Record the binding path and sustained pose fps over 60 s (target ≥25), verify the audio count against a complete squat set, compare History with the video, and check the cue log and recording timestamps. No hardware fps, thermal or audio latency result is inferred from replay.
+- Physical workout and hardware acceptance not run. Run Settings → Self-Test → Run Full 8-Point Self-Test (its key check makes an API request). Record the binding path and sustained pose fps over 60 s (target ≥25), verify the audio count against a complete squat set, compare History with the video, and check the cue log and recording timestamps. No hardware fps, thermal or audio latency result is inferred from replay.
 
 ## Limits and Section 19
 
