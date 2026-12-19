@@ -1690,11 +1690,14 @@ class FormCoachController(
             clock = clock
         )
 
+        // PLT-7 / GEM-1: startup repairs are local. Leave queued rows to drainQueuedSetsIfEligible;
+        // re-segmenting them here could replace their queued status or race the network callback.
         // 2a. Low Bar is only kept when the lifter picked it: relabel earlier auto-detected Low Bar squats as High Bar
         // and re-run their on-device form checks (idempotent; no AI call).
         // Also restore any unpinned INCLINE_BENCH set whose Gemini report explicitly detected FLAT_BENCH
         // (foot-end perspective bug fixed in BenchVariantClassifier).
         for (s in dao.getAllSets()) {
+            if (s.status == "queued") continue
             // NFR-8: never re-check saved sets while a set is being filmed.
             com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             if (s.lift == LiftType.BACK_SQUAT.name && s.variant == LiftVariant.LOW_BAR.name && !s.variantUserSelected) {
@@ -1719,6 +1722,7 @@ class FormCoachController(
         )
         val repairPrefs = context.getSharedPreferences(HISTORY_REPAIR_PREFS, android.content.Context.MODE_PRIVATE)
         for (s in remainingSets) {
+            if (s.status == "queued") continue
             // NFR-8: never re-check saved sets while a set is being filmed.
             com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
             val reps = dao.getRepsForSet(s.id)
@@ -1784,19 +1788,6 @@ class FormCoachController(
             }
             if (needsCountOnlyCheck) {
                 repairPrefs.edit().putBoolean(countOnlyCheckedKey, true).apply()
-            }
-        }
-
-        // Upgrade the 2 most recent sets to Gemini Carbon video coaching if an API key is configured and they are still rules-only
-        if (settingsRepository.apiKeyStore.getApiKey().isNotBlank()) {
-            val recentRulesOnly = dao.getAllSets().take(2).filter { s ->
-                val rep = dao.getLatestReportForSet(s.id)
-                val vf = s.videoUri?.let(::File)
-                vf != null && vf.exists() && vf.length() > 32_768L &&
-                    (rep == null || rep.mode == "rules_only")
-            }
-            for (s in recentRulesOnly) {
-                runCatching { pass.reanalyzeExistingSet(setId = s.id, mode = DebriefMode.DEEP, trigger = AiReviewTrigger.APP_START_RECENT_SETS) }
             }
         }
 

@@ -196,7 +196,6 @@ private const val OVERWRITTEN_RAW_FRACTION: Double = 0.90
 object AiReviewTrigger {
     const val SET_END = "set_end"
     const val BUTTON = "button"
-    const val APP_START_RECENT_SETS = "app_start_recent_sets"
     const val QUEUED_UPLOAD = "queued_upload"
     const val RECHECK = "recheck"
     const val LIFT_CORRECTED = "lift_corrected"
@@ -1593,18 +1592,17 @@ class OfflinePosePass(
             .map { it.repNumber to it.phaseTimestamps }
         // GEM-3 / DPT-6 (M_DEPTH3): on plate-tracked sets (e.g. side squats occluded behind a 45 cm plate),
         // use the stored plate rep timestamps when body tracking missed reps so every rep gets a sharp bottom still.
-        val repTimestamps = if (setEntity.analysisSource == SetAnalysisSource.PLATE_TRACKED.name) {
-            val storedPlateTimestamps = dao.getRepsForSet(setId)
-                .filter { it.counted }
-                .mapNotNull { rep ->
-                    runCatching {
-                        rep.repIndex to json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
-                    }.getOrNull()
-                }
-            if (storedPlateTimestamps.size > bodyRepTimestamps.size) storedPlateTimestamps else bodyRepTimestamps
-        } else {
-            bodyRepTimestamps
+        val savedPlateReps = if (setEntity.analysisSource == SetAnalysisSource.PLATE_TRACKED.name) {
+            dao.getRepsForSet(setId).filter { it.counted }
+        } else emptyList()
+        val storedPlateTimestamps = savedPlateReps.mapNotNull { rep ->
+            runCatching {
+                rep.repIndex to json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
+            }.getOrNull()
         }
+        val repTimestamps = if (storedPlateTimestamps.size > bodyRepTimestamps.size) {
+            storedPlateTimestamps
+        } else bodyRepTimestamps
         val phaseStills = VideoProcessor.extractPhaseStillsForReps(
             videoFile = setEntity.videoUri?.let(::File),
             repTimestamps = repTimestamps,
@@ -1668,7 +1666,8 @@ class OfflinePosePass(
             countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
             countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
             filesApiMinFileMb = thresholds.gemFilesApiMinFileMb,
-            maxPhaseStills = thresholds.maxPhaseStills
+            maxPhaseStills = thresholds.maxPhaseStills,
+            deferRulesOnlySummary = savedPlateReps.isNotEmpty()
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)
@@ -1884,7 +1883,9 @@ class OfflinePosePass(
                     // PLT-21: the plate's count is held against the body's reps and the AI review's count
                     aiObservedRepCount = effectiveReport.observedRepCount
                 )
-                plateTracked = attempt.succeeded
+                // Even a successful AI review may fail to find the plate again. If neither pass
+                // replaced the stored rows, they still represent the original plate measurement.
+                plateTracked = attempt.succeeded || (!shouldSyncReps && savedPlateReps.isNotEmpty())
                 plateAnchorJson = attempt.anchorJson ?: plateAnchorJson
                 // PLT-21: the set says so only when the reps it now holds are the body's: they were written again
                 // above, or the set was not plate-measured before. A plate-measured set whose stored count equals
@@ -1905,6 +1906,16 @@ class OfflinePosePass(
                     aiSuggestedVariant = reanalyzedSuggestion
                 )
             )
+        }
+
+        // PLT-7 / GEM-4: a failed review has no new measurements. The client's fallback only
+        // knows the body count; use the saved plate count for both speech and the stored report.
+        if (!resp.usedGemini && savedPlateReps.isNotEmpty()) {
+            effectiveReport = RulesOnlyReportBuilder.withPlateMeasurement(
+                effectiveReport, liftType, savedPlateReps.size, bodyRepTimestamps.size
+            )
+            effectiveRawJson = json.encodeToString(CoachReportDto.serializer(), effectiveReport)
+            onStreamingSummary(effectiveReport.summary)
         }
 
         val newReport = CoachReportEntity(
@@ -1933,17 +1944,21 @@ class OfflinePosePass(
             comparedWithSetId = if (resp.usedGemini) previousSet?.setId else null
         )
         val reportId = dao.insertCoachReport(newReport)
-        recordAnalysisOutcome(
-            setId = setId,
-            onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
-            onDeviceLifterLost = localized.countOnlyReps != null,
-            sizeUnknown = localized.countOnlyReps?.sizeNotJudged == true,
-            lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
-            timeMapping = timeMapping,
-            followScore = followScore,
-            plateTracked = plateTracked,
-            plateCountStoodAlone = plateCountStoodAlone
-        )
+        // Keep the previous source and PLT-21 verdict on failure. A saved box alone does not
+        // prove that the plate was accepted, and a failed request never ran a fresh plate vote.
+        if (resp.usedGemini) {
+            recordAnalysisOutcome(
+                setId = setId,
+                onDeviceMeasuredReps = localized.stateMachineSnapshot.completedReps.count { it.counted && !it.isFailedRep },
+                onDeviceLifterLost = localized.countOnlyReps != null,
+                sizeUnknown = localized.countOnlyReps?.sizeNotJudged == true,
+                lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
+                timeMapping = timeMapping,
+                followScore = followScore,
+                plateTracked = plateTracked,
+                plateCountStoodAlone = plateCountStoodAlone
+            )
+        }
         cutAndPersistIssueSnippets(
             reportId = reportId,
             validatedIssues = effectiveValidatedIssues,
@@ -2383,9 +2398,10 @@ class OfflinePosePass(
         )
 
         // PLT-7: Landmark-only repairs never call Gemini and must preserve existing PLATE_TRACKED measurements
-        val preservePlateTracked = setEntity.analysisSource == SetAnalysisSource.PLATE_TRACKED.name &&
-            dao.getRepsForSet(setId).any { it.counted }
-        val plateTracked = preservePlateTracked
+        val savedPlateCount = if (setEntity.analysisSource == SetAnalysisSource.PLATE_TRACKED.name) {
+            dao.getRepsForSet(setId).count { it.counted }
+        } else 0
+        val preservePlateTracked = savedPlateCount > 0
         if (!preservePlateTracked) {
             dao.deleteRepsForSet(setId)
             if (finalReps.isNotEmpty()) {
@@ -2417,7 +2433,7 @@ class OfflinePosePass(
         )
 
         if (!hasRealAiReport) {
-            val fallback = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            val bodyReport = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
                 liftType = liftType,
                 ruleEvaluation = ruleEval,
                 segmentedReps = finalReps,
@@ -2425,6 +2441,11 @@ class OfflinePosePass(
                 countOnlyRepCount = finalCountOnlyReps,
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction
             )
+            val fallback = if (preservePlateTracked) {
+                RulesOnlyReportBuilder.withPlateMeasurement(
+                    bodyReport, liftType, savedPlateCount, finalReps.count { it.counted && !it.isFailedRep }
+                )
+            } else bodyReport
             val rawReportJson = json.encodeToString(CoachReportDto.serializer(), fallback)
             val validatedIssues = GeminiContract.validateAndParseReport(rawReportJson, timeMapping).validatedIssues
             val reportId = dao.insertCoachReport(
@@ -2435,8 +2456,7 @@ class OfflinePosePass(
                     requestTokenEstimate = 0,
                     latencyMs = 0L,
                     rawJson = rawReportJson,
-                    // GEM-4: a re-check must not hide that the AI review of this set failed (the retry notice
-                    // and the retry on next launch both read this from the newest report).
+                    // GEM-4: keep the manual retry notice visible after a local re-check.
                     schemaFailedRawOutput = dao.getUnresolvedAiReviewFailureForSet(setId),
                     summary = fallback.summary,
                     issuesJson = json.encodeToString(ListSerializer(CoachReportIssueDto.serializer()), fallback.issues),
@@ -2506,7 +2526,7 @@ class OfflinePosePass(
             lifterSeen = localized.smoothedFrames.any { it.numPosesDetected > 0 },
             timeMapping = timeMapping,
             followScore = followScore,
-            plateTracked = plateTracked
+            plateTracked = preservePlateTracked
         )
         true
     }

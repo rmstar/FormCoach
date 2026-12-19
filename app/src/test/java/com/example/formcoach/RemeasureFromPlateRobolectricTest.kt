@@ -650,6 +650,8 @@ class RemeasureFromPlateRobolectricTest {
         scene.finderAnswer = { _, _, _ -> null }
         assertNotNull(pass.reanalyzeExistingSet(setId = bundle.setId, mode = DebriefMode.DEEP))
         assertEquals("the stored reps are untouched", savedReps, dao.getRepsForSet(bundle.setId))
+        assertEquals("an unsuccessful plate search cannot relabel retained plate rows",
+            SetAnalysisSource.PLATE_TRACKED.name, dao.getSetById(bundle.setId)!!.analysisSource)
         assertEquals(saved, flagsOf(bundle.setId))
 
         // The review runs again and the plate is found: the reps are written again, by the rule now in force
@@ -1057,6 +1059,96 @@ class RemeasureFromPlateRobolectricTest {
         return scene to frames.mapIndexed { index, frame ->
             if (hidden.any { abs(index - it) <= 44 }) frame.copy(numPosesDetected = 0) else frame
         }
+    }
+
+    @Test
+    fun `PLT-7 GEM-4 failed re-review preserves five plate reps through a landmark repair`() = runBlocking {
+        // Dec 18 11:02 PM: the pose tracker counted three without measurements, the plate measured five.
+        val (scene, frames) = occludedSquat()
+        val client = FakeGeminiClient(FakeGeminiBehavior.ALWAYS_INVALID_SCHEMA_FALLBACK_RULES)
+        val pass = passFor(scene, client)
+        val id = recordOffline(pass, frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5,
+            "live_set_occluded_plate_back_squat.mp4").setId
+        val dao = database.dao()
+        val saved = dao.getSetById(id)!!
+        val rows = dao.getRepsForSet(id)
+        assertEquals(5, rows.count { it.counted })
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, saved.analysisSource)
+        assertNotNull(saved.aiPlateBoxJson)
+        val spoken = mutableListOf<String>()
+        val failed = pass.reanalyzeExistingSet(id, DebriefMode.DEEP, onStreamingSummary = { spoken += it })!!
+        assertEquals(3, client.recordedRequests.single().countOnlyRepCount)
+        assertEquals("rules_only", failed.mode)
+        assertTrue(failed.schemaFailedRawOutput.orEmpty().contains("broken_schema"))
+        assertEquals(saved, dao.getSetById(id))
+        assertEquals(rows, dao.getRepsForSet(id))
+        assertEquals(listOf(failed.summary), spoken)
+        assertTrue(failed.summary, failed.summary.startsWith("Measured 5 back squat reps from the barbell plate."))
+        assertTrue(failed.rawJson.contains(failed.summary))
+        assertTrue(failed.cameraFeedback.orEmpty().contains("losing sight"))
+        assertEquals(1, scene.trackCalls)
+        assertEquals(0, client.plateLocatorCallCount)
+
+        assertTrue(pass.repairSetSegmentationFromLandmarks(id, allowAiReanalysis = false))
+        assertEquals(rows, dao.getRepsForSet(id))
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, dao.getSetById(id)!!.analysisSource)
+        val repaired = dao.getLatestReportForSet(id)!!
+        assertEquals(failed.summary, repaired.summary)
+        assertEquals(failed.schemaFailedRawOutput, repaired.schemaFailedRawOutput)
+        assertEquals(1, client.callCount)
+    }
+
+    @Test
+    fun `PLT-7 GEM-4 timeout retains plate provenance without an anchor and preserves faults and cues`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadOutSec = 0.6,
+            injectedFaults = listOf(hipsShotUp))
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::wristY)
+        val timeout = RealGeminiClient(
+            apiKeyProvider = { "test-only" }, baseUrl = "https://example.invalid/v1beta",
+            httpClient = OkHttpClient.Builder().addInterceptor { throw SocketTimeoutException("timeout") }.build()
+        )
+        val pass = passFor(scene, timeout)
+        val id = recordOffline(pass, scene.poseFrames, spec.liftType, spec.variant, spec.scalePxPerCm,
+            "deadlift_plate_timeout.mp4", liveCueLogs = liveCueLog(scene.timeOf(scene.firstTurnFrame))).setId
+        val dao = database.dao()
+        val set = dao.getSetById(id)!!.copy(aiPlateBoxJson = null)
+        dao.updateSet(set)
+        val reps = dao.getRepsForSet(id)
+        val faults = dao.getFaultsForSet(id)
+        val cues = dao.getCueLogsForSet(id)
+        assertTrue(faults.any { it.cueSpoken })
+        val spoken = mutableListOf<String>()
+        val failed = pass.reanalyzeExistingSet(id, DebriefMode.DEEP, onStreamingSummary = { spoken += it })!!
+        assertTrue(failed.schemaFailedRawOutput.orEmpty().contains("SocketTimeoutException"))
+        assertEquals(listOf(failed.summary), spoken)
+        assertTrue(failed.summary.startsWith("Measured 3"))
+        assertEquals(set, dao.getSetById(id))
+        assertEquals(reps, dao.getRepsForSet(id))
+        assertEquals(faults, dao.getFaultsForSet(id))
+        assertEquals(cues, dao.getCueLogsForSet(id))
+        assertEquals(1, scene.trackCalls)
+    }
+
+    @Test
+    fun `PLT-21 failed re-review does not promote a rejected pick or clear the disagreement`() = runBlocking {
+        val (scene, windows) = squat4PlateCounts3Scene()
+        val client = FakeGeminiClient(simulatedObservedRepCount = 4).apply { simulatedRepTimes = windows }
+        val pass = passFor(scene, client)
+        val id = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5,
+            "disagrees.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY).setId
+        val dao = database.dao()
+        val prior = dao.getSetById(id)!!
+        assertNotNull(prior.aiPlateBoxJson)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, prior.analysisReason)
+        val reps = dao.getRepsForSet(id)
+        client.behavior = FakeGeminiBehavior.HTTP_500_FALLBACK_RULES
+        val spoken = mutableListOf<String>()
+        val failed = pass.reanalyzeExistingSet(id, DebriefMode.DEEP, onStreamingSummary = { spoken += it })!!
+        assertEquals(prior, dao.getSetById(id))
+        assertEquals(reps, dao.getRepsForSet(id))
+        assertEquals(listOf(failed.summary), spoken)
+        assertFalse(failed.summary.contains("from the barbell plate"))
+        assertEquals(1, scene.trackCalls)
     }
 
     @Test

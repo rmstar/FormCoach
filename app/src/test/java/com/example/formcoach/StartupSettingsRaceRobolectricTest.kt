@@ -26,6 +26,7 @@ import com.example.formcoach.gemini.FakeNetworkStatusProvider
 import com.example.formcoach.gemini.NetworkStatusSnapshot
 import com.example.formcoach.pipeline.OfflinePosePass
 import com.example.formcoach.pipeline.SetProcessingRequest
+import com.example.formcoach.pipeline.VideoProcessor
 import com.example.formcoach.ui.FormCoachController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -292,6 +293,84 @@ class StartupSettingsRaceRobolectricTest {
             "Low-storage warning must use persisted nfr5MinFreeStorageGb (1_000_000 GB), not default 2.0 GB",
             storageStatus.isLowStorageWarning
         )
+    }
+
+    // M_PLT8B: use a stored video above the old startup backfill cutoff, a configured key,
+    // and live recording names so the real history-repair path also runs.
+    private suspend fun savedSquat(repo: SettingsRepository, queued: Boolean, sequence: Int): Long {
+        val created = NOW_MS - HOUR_MS + sequence
+        val video = File(tempDir, "live_set_${created}_back_squat.mp4")
+        VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
+        val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3)
+        val bundle = OfflinePosePass(context = context, database = database, settingsRepository = repo,
+            clock = FakeClock(created)).processRecordedSet(
+            SetProcessingRequest(
+                liftType = spec.liftType, rawVideoFile = video,
+                preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(spec),
+                queueForGeminiIfDeferred = queued, runGeminiDebrief = false,
+                appSettings = ModelAndAppSettings(uploadPolicy = UploadPolicy.WIFI_ONLY)
+            )
+        )
+        val set = database.dao().getSetById(bundle.setId)!!
+        File(set.videoUri!!).appendBytes(ByteArray(48_000))
+        assertEquals(if (queued) "queued" else "rules_only", set.status)
+        return bundle.setId
+    }
+
+    @Test
+    fun `PLT-7 GEM-1 startup never backfills recent local or failed reports even with a key on wifi`() = runBlocking {
+        val repo = openFreshSettingsRepository(File(tempDir, "recent.preferences_pb"))
+        val local = savedSquat(repo, queued = false, sequence = 1)
+        val failed = savedSquat(repo, queued = false, sequence = 2)
+        val dao = database.dao()
+        val reason = "SocketTimeoutException: timeout"
+        dao.insertCoachReport(dao.getLatestReportForSet(failed)!!.copy(id = 0L,
+            createdAt = NOW_MS - 1, schemaFailedRawOutput = reason))
+        val client = FakeGeminiClient()
+        val controller = FormCoachController(context, database, repo, geminiClient = client,
+            networkStatusProvider = FakeNetworkStatusProvider(), clock = FakeClock(NOW_MS), scope = newColdStartScope())
+        repeat(2) { controller.reconcileAndRepairRealWorkoutHistory() }
+        assertEquals(0, client.callCount)
+        assertEquals(0, client.plateLocatorCallCount)
+        assertEquals(reason, dao.getUnresolvedAiReviewFailureForSet(failed))
+        assertEquals("rules_only", dao.getSetById(local)!!.status)
+        assertTrue(dao.getQueuedSets().isEmpty())
+        assertEquals(0, controller.drainQueuedSetsIfEligible())
+        // Explicit user retry remains available, and resolves the failure.
+        val pass = OfflinePosePass(context = context, database = database, geminiClient = client,
+            settingsRepository = repo, clock = FakeClock(NOW_MS + 1))
+        assertEquals("deep", pass.reanalyzeExistingSet(failed, DebriefMode.DEEP)!!.mode)
+        assertEquals(listOf(failed), client.recordedRequests.map { it.setId })
+        assertNull(dao.getUnresolvedAiReviewFailureForSet(failed))
+    }
+
+    @Test
+    fun `GEM-1 PRIV-1 startup repair keeps actual queue until eligible and drains it only once`() = runBlocking {
+        val repo = openFreshSettingsRepository(File(tempDir, "queue.preferences_pb"))
+        repo.updateAppSettings { it.copy(uploadPolicy = UploadPolicy.WIFI_ONLY) }
+        val queued = savedSquat(repo, queued = true, sequence = 1)
+        val local = savedSquat(repo, queued = false, sequence = 2)
+        val client = FakeGeminiClient()
+        val network = FakeNetworkStatusProvider(NetworkStatusSnapshot(hasInternet = true, isUnmeteredWifi = false))
+        val controller = FormCoachController(context, database, repo, geminiClient = client,
+            networkStatusProvider = network, clock = FakeClock(NOW_MS), scope = newColdStartScope())
+        val dao = database.dao()
+        // An old unpinned label exercises the startup variation-repair pass as well as re-segmentation.
+        dao.updateSetVariant(queued, LiftVariant.LOW_BAR.name, userSelected = false)
+        val before = dao.getRepsForSet(queued)
+        controller.reconcileAndRepairRealWorkoutHistory()
+        assertEquals(LiftVariant.LOW_BAR.name, dao.getSetById(queued)!!.variant)
+        assertEquals(listOf(queued), dao.getQueuedSets().map { it.id })
+        assertEquals(before, dao.getRepsForSet(queued))
+        assertEquals(0, controller.drainQueuedSetsIfEligible())
+        assertEquals(0, client.callCount)
+        network.update(hasInternet = true, isUnmeteredWifi = true)
+        assertEquals(1, controller.drainQueuedSetsIfEligible())
+        assertEquals(0, controller.drainQueuedSetsIfEligible())
+        controller.reconcileAndRepairRealWorkoutHistory()
+        assertEquals(listOf(queued), client.recordedRequests.map { it.setId })
+        assertEquals("analyzed", dao.getSetById(queued)!!.status)
+        assertEquals("rules_only", dao.getSetById(local)!!.status)
     }
 
     @Test
