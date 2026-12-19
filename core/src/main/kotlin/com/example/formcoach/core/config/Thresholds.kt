@@ -409,6 +409,8 @@ data class ReviewOverlayThresholds(
      * nor the AI review shares is not taken when those two agree with each other; the body's reps stay.
      */
     val pltCountNeedsSecondCounter: Double = 1.0,
+    /** PLT-16: try the phone's plate tracker before preparing the initial review's keyframes. */
+    val pltTrackBeforeDebrief: Double = 1.0,
     /**
      * PLT-20 (M_CNT1): a switch, on at 0.5 or more. While on (default), the plate tracker reads a video's frames by
      * the colour range and matrix the video declares. While off it reads every video as it did before M_CNT1
@@ -1098,6 +1100,7 @@ data class ThresholdConfig(
         "pltTravelCheckMinOtherSets" to pltTravelCheckMinOtherSets,
         "pltTravelCheckMaxDeviationPct" to pltTravelCheckMaxDeviationPct,
         "pltCountNeedsSecondCounter" to pltCountNeedsSecondCounter,
+        "pltTrackBeforeDebrief" to pltTrackBeforeDebrief,
         "pltReadDeclaredVideoColours" to pltReadDeclaredVideoColours,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemMaxPhaseStills" to gemMaxPhaseStills,
@@ -1262,6 +1265,8 @@ data class ThresholdConfig(
     val pltCountNeedsSecondCounter: Double get() = reviewOverlay.pltCountNeedsSecondCounter
     /** PLT-21: true while a plate count that stands alone against body tracking and the AI review is not taken. */
     val plateCountNeedsSecondCounter: Boolean get() = pltCountNeedsSecondCounter >= 0.5
+    val pltTrackBeforeDebrief: Double get() = reviewOverlay.pltTrackBeforeDebrief
+    val trackPlateBeforeDebrief: Boolean get() = pltTrackBeforeDebrief >= 0.5
     val pltReadDeclaredVideoColours: Double get() = reviewOverlay.pltReadDeclaredVideoColours
     /** PLT-20: true while the plate tracker reads a video's frames by the colour range and matrix the video declares. */
     val plateFramesReadAsDeclared: Boolean get() = pltReadDeclaredVideoColours >= 0.5
@@ -1567,6 +1572,7 @@ data class ThresholdConfig(
                     pltTravelCheckMaxDeviationPct = map["pltTravelCheckMaxDeviationPct"]
                         ?: d.reviewOverlay.pltTravelCheckMaxDeviationPct,
                     pltCountNeedsSecondCounter = map["pltCountNeedsSecondCounter"] ?: d.reviewOverlay.pltCountNeedsSecondCounter,
+                    pltTrackBeforeDebrief = map["pltTrackBeforeDebrief"] ?: d.reviewOverlay.pltTrackBeforeDebrief,
                     pltReadDeclaredVideoColours = map["pltReadDeclaredVideoColours"]
                         ?: d.reviewOverlay.pltReadDeclaredVideoColours,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,

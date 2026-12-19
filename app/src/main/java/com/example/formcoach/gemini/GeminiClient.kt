@@ -109,7 +109,9 @@ data class DebriefRequest(
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload first. */
     val filesApiMinFileMb: Double = ThresholdConfig.DEFAULTS.gemFilesApiMinFileMb,
     /** GEM-3 (M_DEPTH3): max extracted phase stills attached to the request (`gemMaxPhaseStills`). */
-    val maxPhaseStills: Int = ThresholdConfig.DEFAULTS.maxPhaseStills
+    val maxPhaseStills: Int = ThresholdConfig.DEFAULTS.maxPhaseStills,
+    /** At set end the pipeline announces the local fallback after the final plate count is known. */
+    val deferRulesOnlySummary: Boolean = false
 )
 
 data class GeminiDebriefResponse(
@@ -214,6 +216,33 @@ interface GeminiClient {
 }
 
 object RulesOnlyReportBuilder {
+    /** PLT-16: plate tracking measures travel and speed, not joint angles or quality of form. */
+    fun withPlateMeasurement(
+        report: CoachReportDto,
+        liftType: LiftType,
+        plateRepCount: Int,
+        bodyRepCount: Int
+    ): CoachReportDto {
+        val unit = if (plateRepCount == 1) "rep" else "reps"
+        val measurement = "Measured $plateRepCount ${liftType.displayName.lowercase()} $unit from the barbell plate."
+        val detail = when {
+            bodyRepCount == 0 -> " Body tracking couldn't check your form."
+            bodyRepCount < plateRepCount -> " Body tracking couldn't check every rep."
+            else -> report.issues.firstOrNull()?.let { " Correction cue: ${it.correctionCue}" }.orEmpty()
+        }
+        return report.copy(
+            summary = (measurement + detail).take(240),
+            // Review infers form praise when this list is empty. Give it only a verifiable fact
+            // when the plate and pose counts differ, not credit for unmeasured form.
+            positives = if (bodyRepCount == plateRepCount) report.positives else listOf(
+                "Bar speed was measured for $plateRepCount $unit."
+            ),
+            nextSetFocus = if (bodyRepCount == 0 && report.cameraFeedback.isNullOrBlank()) {
+                "Keep your full body in view for form checks."
+            } else report.nextSetFocus
+        )
+    }
+
     /**
      * SEG-2 count-only fallback: the reps were counted, but nothing about them was measured. The report says
      * so plainly and tells the lifter how to film the next set; it never praises or criticises form.
@@ -618,6 +647,18 @@ object GeminiRequestPayloadBuilder {
         }
     }
 
+    /** GEM-8: count the JPEGs selected for the planned upload, not every still decoded. */
+    fun plannedStillCount(
+        video: File,
+        stills: List<ExtractedPhaseStill>,
+        filesApiMinFileMb: Double,
+        maxPhaseStills: Int
+    ): Int {
+        val bytes = video.length()
+        val usesFilesApi = filesApiMinFileMb > 0.0 && bytes >= (filesApiMinFileMb * 1024.0 * 1024.0).toLong()
+        return PhaseStillSelector.selectIndices(stills, { it.phaseLabel }, bytes, usesFilesApi, maxPhaseStills).size
+    }
+
     fun buildRedactedInspectorPreview(request: DebriefRequest): Pair<String, String> {
         val clipDurationSec = (request.timeMapping.sentDurationMs / 1000.0)
             .coerceIn(1.0, ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC)
@@ -653,16 +694,9 @@ object GeminiRequestPayloadBuilder {
                     put("videoMediaResolution", request.videoMediaResolution.apiValue)
                 }
             )
-            val previewVideoLen = if (request.trimmedVideoFile.exists()) request.trimmedVideoFile.length() else 0L
-            val previewUsesFilesApi = request.filesApiMinFileMb > 0.0 &&
-                previewVideoLen >= (request.filesApiMinFileMb * 1024.0 * 1024.0).toLong()
-            val previewStillsCount = PhaseStillSelector.selectIndices(
-                items = request.phaseStills,
-                phaseLabelOf = { it.phaseLabel },
-                videoByteLen = previewVideoLen,
-                usesFilesApi = previewUsesFilesApi,
-                maxPhaseStills = request.maxPhaseStills
-            ).size
+            val previewStillsCount = plannedStillCount(
+                request.trimmedVideoFile, request.phaseStills, request.filesApiMinFileMb, request.maxPhaseStills
+            )
             put("thinkingLevel", request.thinkingLevel.apiValue)
             put("cacheControlMode", GeminiContract.CACHE_CONTROL_MODE_OFF)
             put("keyframesCount", previewStillsCount)
@@ -714,7 +748,7 @@ class RealGeminiClient(
                 countOnlyRepCount = request.countOnlyRepCount,
                 countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
             )
-            onSummaryReady(fallback.summary)
+            if (!request.deferRulesOnlySummary) onSummaryReady(fallback.summary)
             val validated = GeminiContract.validateAndParseReport(
                 json.encodeToString(CoachReportDto.serializer(), fallback),
                 request.timeMapping
@@ -925,7 +959,7 @@ class RealGeminiClient(
             countOnlyRepCount = request.countOnlyRepCount,
             countOnlyLostTrackingFraction = request.countOnlyLostTrackingFraction
         )
-        if (summaryEmittedAtMs == null) {
+        if (summaryEmittedAtMs == null && !request.deferRulesOnlySummary) {
             onSummaryReady(fallback.summary)
         }
         val fallbackJson = json.encodeToString(CoachReportDto.serializer(), fallback)
@@ -1699,7 +1733,7 @@ class FakeGeminiClient(
             FakeGeminiBehavior.ALWAYS_INVALID_SCHEMA_FALLBACK_RULES,
             FakeGeminiBehavior.HTTP_500_FALLBACK_RULES,
             FakeGeminiBehavior.TIMEOUT_FALLBACK_RULES -> {
-                onSummaryReady(baseReport.summary)
+                if (!request.deferRulesOnlySummary) onSummaryReady(baseReport.summary)
                 val raw = json.encodeToString(CoachReportDto.serializer(), baseReport)
                 val validated = GeminiContract.validateAndParseReport(raw, request.timeMapping)
                 val failedRaw = if (behavior == FakeGeminiBehavior.ALWAYS_INVALID_SCHEMA_FALLBACK_RULES) {

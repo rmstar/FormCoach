@@ -33,6 +33,8 @@ import com.example.formcoach.core.pose.RawPlateDetection
 import com.example.formcoach.core.pose.RgbFrame
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.BaselineStartAngles
+import com.example.formcoach.core.state.PhaseTimestamps
+import com.example.formcoach.core.state.RepKeyframe
 import com.example.formcoach.core.time.FakeClock
 import com.example.formcoach.core.time.RecordingTimeMapping
 import com.example.formcoach.data.db.BaselineEntity
@@ -41,8 +43,10 @@ import com.example.formcoach.data.db.LifterProfileEntity
 import com.example.formcoach.data.settings.InMemoryApiKeyStore
 import com.example.formcoach.data.settings.SettingsRepository
 import com.example.formcoach.gemini.DebriefMode
+import com.example.formcoach.gemini.FakeGeminiBehavior
 import com.example.formcoach.gemini.FakeGeminiClient
 import com.example.formcoach.gemini.GeminiClient
+import com.example.formcoach.gemini.RealGeminiClient
 import com.example.formcoach.pipeline.OfflinePlateDetector
 import com.example.formcoach.pipeline.OfflinePosePass
 import com.example.formcoach.pipeline.PlateTrackRunner
@@ -50,6 +54,8 @@ import com.example.formcoach.pipeline.ProcessedSetBundle
 import com.example.formcoach.pipeline.SetProcessingRequest
 import com.example.formcoach.pipeline.VideoProcessor
 import java.io.File
+import java.net.SocketTimeoutException
+import okhttp3.OkHttpClient
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
@@ -150,6 +156,8 @@ class RemeasureFromPlateRobolectricTest {
         var motionFrame: Int
 
         var detectCalls = 0
+        var trackCalls = 0
+        var motionScans = 0
         val candidatesSeen = mutableListOf<List<Long>>()
 
         /** What the plate finder answers; null = it finds nothing. */
@@ -242,7 +250,7 @@ class RemeasureFromPlateRobolectricTest {
         val runner = object : PlateTrackRunner {
             override fun extractAnchorJpegBytes(videoFile: File, anchorTimestampRawMs: Long, clipOriginRawMs: Long): ByteArray = ByteArray(64) { 0x42 }
             override fun findPeakMotionAnchorRawMs(videoFile: File, clipOriginRawMs: Long): Pair<Long, Long> =
-                timeOf(0) to timeOf(motionFrame)
+                (timeOf(0) to timeOf(motionFrame)).also { motionScans++ }
             override fun videoAspectWOverH(videoFile: File): Double = w.toDouble() / h.toDouble()
             override fun trackPlate(
                 videoFile: File,
@@ -256,6 +264,7 @@ class RemeasureFromPlateRobolectricTest {
                 poseSizeReliable: Boolean,
                 preferWaveSegmentation: Boolean
             ): PlateTrackedSetResult {
+                trackCalls++
                 // The drawn frames go through the REAL BarbellPlateTracker (never mocked).
                 val (samples, plateH) = BarbellPlateTracker.trackBatch(rgbFrames, anchorBox, thresholds)
                 return BarbellPlateTracker.extractReps(
@@ -321,7 +330,10 @@ class RemeasureFromPlateRobolectricTest {
         /** NEVER keeps the set offline (no AI review at set end); any other policy lets the stand-in review run. */
         uploadPolicy: UploadPolicy = UploadPolicy.NEVER,
         /** The limits the recording is analysed with (a re-measure reads them from Settings). */
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        mode: PlateDetectionMode = PlateDetectionMode.OFFLINE_FIRST,
+        queued: Boolean = false,
+        onSummary: (String) -> Unit = {}
     ): ProcessedSetBundle {
         val video = File(tempDir, fileName)
         VideoProcessor.writeSyntheticTestMp4IfNeeded(video)
@@ -337,12 +349,14 @@ class RemeasureFromPlateRobolectricTest {
                 overrideScalePxPerCm = scalePxPerCm,
                 liveCueLogs = liveCueLogs,
                 thresholds = thresholds,
+                queueForGeminiIfDeferred = queued,
                 appSettings = ModelAndAppSettings(
                     uploadPolicy = uploadPolicy,
-                    plateDetectionMode = PlateDetectionMode.OFFLINE_FIRST,
+                    plateDetectionMode = mode,
                     retainUntrimmedRecordingHours = 24
                 )
-            )
+            ),
+            onStreamingSummary = onSummary
         )
     }
 
@@ -970,7 +984,7 @@ class RemeasureFromPlateRobolectricTest {
     }
 
     @Test
-    fun `PLT-16 at the end of a set the plate search looks at the moment of most movement first and at the AI review's first rep after it`() = runBlocking {
+    fun `PLT-16 with early tracking off the set-end search still tries motion first then the AI moment`() = runBlocking {
         val scene = squatScene()
         assertEquals(3, scene.turnFrames.size)
         // The moment of most movement lies in the third rep; the AI review's first rep is the first rep.
@@ -984,7 +998,8 @@ class RemeasureFromPlateRobolectricTest {
 
         val bundle = recordOffline(
             pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "squat_set_end_with_review.mp4",
-            uploadPolicy = UploadPolicy.WIFI_ONLY
+            uploadPolicy = UploadPolicy.WIFI_ONLY,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("pltTrackBeforeDebrief", 0.0)
         )
 
         val dao = database.dao()
@@ -1029,6 +1044,220 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals("the moment of most movement first, the AI review's first rep after it", listOf(motionMoment, aiMoment), scene.candidatesSeen[1])
         assertEquals("the pick comes from that search", scene.timeOf(scene.turnFrames[2]), savedPick(bundle.setId).timestampMs)
         assertEquals("the cloud locator was not asked", 0, fakeGemini.plateLocatorCallCount)
+    }
+
+    // M_PLT8: the plate moves through five squats. The pose tracker loses the lifter on reps 2 and 4,
+    // leaving only a partial count (like Dec 18, 11:02 PM). The plate tracker sees every drawn frame.
+    private fun occludedSquat(): Pair<PlateScene, List<PoseFrame>> {
+        val frames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 5, leadInSec = 4.0)
+        )
+        val scene = PlateScene(frames, ::shoulderY)
+        val hidden = listOf(scene.turnFrames[1], scene.turnFrames[3])
+        return scene to frames.mapIndexed { index, frame ->
+            if (hidden.any { abs(index - it) <= 44 }) frame.copy(numPosesDetected = 0) else frame
+        }
+    }
+
+    @Test
+    fun `PLT-16 GEM-3 GEM-8 first review gets exact plate stills without invented body measurements`() = runBlocking {
+        val (scene, frames) = occludedSquat()
+        val client = FakeGeminiClient(simulatedObservedRepCount = 5)
+        val callbacks = mutableListOf<String>()
+        val bundle = recordOffline(
+            passFor(scene, client), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "first_review.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("gemMaxPhaseStills", 5.0),
+            onSummary = { callbacks += it }
+        )
+        val request = client.recordedRequests.single()
+        assertTrue(bundle.usedGemini)
+        assertEquals(listOf(bundle.coachReport.summary), callbacks)
+        assertEquals(3, request.countOnlyRepCount)
+        assertEquals(0, request.kinematicPayload.repCount)
+        assertTrue(request.kinematicPayload.reps.isEmpty())
+        assertEquals(20, request.phaseStills.size)
+        assertTrue(request.phaseStills.all { it.retrieverOptionUsed == MediaMetadataRetriever.OPTION_CLOSEST })
+        val rows = database.dao().getRepsForSet(bundle.setId).sortedBy { it.repIndex }
+        assertEquals(5, rows.size)
+        assertEquals(rows.map { json.decodeFromString(PhaseTimestamps.serializer(), it.phaseTimestampsJson).bottomMs },
+            request.phaseStills.filter { it.phaseLabel == RepKeyframe.MID_POINT_OR_BOTTOM }.map { it.rawTimestampMs })
+        assertEquals(5, bundle.costEstimate.keyframeCount)
+        assertEquals(5 * request.keyframeMediaResolution.imageTokens, bundle.costEstimate.keyframeInputTokens)
+        assertEquals(bundle.costEstimate.totalInputTokens, database.dao().getLatestReportForSet(bundle.setId)!!.requestTokenEstimate)
+        assertEquals(1, scene.trackCalls)
+        assertEquals(0, client.plateLocatorCallCount)
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, database.dao().getSetById(bundle.setId)!!.analysisSource)
+    }
+
+    @Test
+    fun `PLT-16 GEM-4 offline queued and timed out reviews announce only the final plate count and keep camera feedback`() = runBlocking {
+        val (scene, frames) = occludedSquat()
+        val dao = database.dao()
+        val fake = FakeGeminiClient()
+        var httpCalls = 0
+        // Exercise the real client's timeout and fallback callbacks without any network traffic.
+        val timeout = RealGeminiClient(
+            apiKeyProvider = { "test-only" }, baseUrl = "https://example.invalid/v1beta",
+            httpClient = OkHttpClient.Builder().addInterceptor {
+                httpCalls++
+                throw SocketTimeoutException("timeout")
+            }.build()
+        )
+        for (case in listOf("never", "queued", "timeout", "schema")) {
+            val summaries = mutableListOf<String>()
+            val client = when (case) {
+                "timeout" -> timeout
+                "schema" -> FakeGeminiClient(FakeGeminiBehavior.ALWAYS_INVALID_SCHEMA_FALLBACK_RULES)
+                else -> fake
+            }
+            val bundle = recordOffline(
+                passFor(scene, client), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, 3.5, "plate_$case.mp4",
+                uploadPolicy = if (case == "never") UploadPolicy.NEVER else UploadPolicy.WIFI_ONLY,
+                queued = case == "queued", onSummary = { summaries += it }
+            )
+            assertFalse(bundle.usedGemini)
+            val set = dao.getSetById(bundle.setId)!!
+            assertEquals(if (case == "queued") "queued" else "rules_only", set.status)
+            assertEquals(0, set.countOnlyReps)
+            assertEquals(5, dao.getRepsForSet(set.id).count { it.counted })
+            val saved = dao.getLatestReportForSet(set.id)!!
+            assertEquals(case, listOf(saved.summary), summaries)
+            assertTrue(saved.summary, saved.summary.startsWith("Measured 5 back squat reps from the barbell plate"))
+            assertFalse(saved.summary.contains("Bar speed and form checks weren't possible"))
+            assertEquals(saved.summary, bundle.coachReport.summary)
+            assertTrue(saved.rawJson.contains(saved.summary))
+            assertTrue(saved.cameraFeedback.orEmpty().contains("lost", ignoreCase = true) ||
+                saved.cameraFeedback.orEmpty().contains("losing sight", ignoreCase = true))
+            assertEquals(listOf("Bar speed was measured for 5 reps."), bundle.coachReport.positives)
+            assertEquals(0.0, saved.actualCostUsd, 0.0)
+            if (case == "timeout") assertTrue(saved.schemaFailedRawOutput.orEmpty().contains("SocketTimeoutException"))
+            if (case == "schema") assertTrue(saved.schemaFailedRawOutput.orEmpty().contains("broken_schema"))
+        }
+        assertTrue(httpCalls > 0)
+        assertEquals(0, fake.callCount)
+        assertEquals(0, fake.plateLocatorCallCount)
+        assertEquals(4, scene.trackCalls)
+    }
+
+    @Test
+    fun `PLT-16 FB-4 wrong lift discards the early measurement and retains body reps for correction`() = runBlocking {
+        val (scene, _) = squat4PlateCounts3Scene()
+        val client = FakeGeminiClient().apply { simulatedDetectedLift = "DEADLIFT" }
+        val bundle = recordOffline(passFor(scene, client), scene.poseFrames, LiftType.BACK_SQUAT,
+            LiftVariant.HIGH_BAR, 3.5, "wrong_lift.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY)
+        val set = database.dao().getSetById(bundle.setId)!!
+        assertEquals("DEADLIFT", set.aiDetectedLift)
+        assertEquals(1, scene.trackCalls)
+        assertNull(set.aiPlateBoxJson)
+        assertNotEquals(SetAnalysisSource.PLATE_TRACKED.name, set.analysisSource)
+        assertEquals(4, database.dao().getRepsForSet(set.id).count { it.counted })
+        assertEquals(0, client.plateLocatorCallCount)
+    }
+
+    @Test
+    fun `PLT-16 an offline miss never asks the cloud or repeats the search and a disabled tracker does no work`() = runBlocking {
+        for (enabled in listOf(true, false)) {
+            val scene = squatScene().apply { finderAnswer = { _, _, _ -> null } }
+            val client = FakeGeminiClient()
+            val spoken = mutableListOf<String>()
+            val thresholds = ThresholdConfig.DEFAULTS.withOverride("pltEnabled", if (enabled) 1.0 else 0.0)
+            val result = recordOffline(passFor(scene, client), scene.poseFrames, LiftType.BACK_SQUAT,
+                LiftVariant.HIGH_BAR, 3.5, "offline_$enabled.mp4", thresholds = thresholds, onSummary = { spoken += it })
+            assertEquals(0, client.callCount)
+            assertEquals(0, client.plateLocatorCallCount)
+            assertEquals(if (enabled) 1 else 0, scene.motionScans)
+            assertEquals(if (enabled) 1 else 0, scene.detectCalls)
+            assertEquals(listOf(result.coachReport.summary), spoken)
+            assertFalse(result.coachReport.summary.contains("barbell plate"))
+            assertEquals(3, result.kinematicPayload.repCount)
+        }
+    }
+
+    @Test
+    fun `PLT-16 GEM-3 equal counts keep body times and a good track is not repeated for AI windows`() = runBlocking {
+        val scene = squatScene()
+        val client = FakeGeminiClient(simulatedObservedRepCount = 3).apply { simulatedRepTimes = aiRepWindows(scene) }
+        val bundle = recordOffline(passFor(scene, client), scene.poseFrames, LiftType.BACK_SQUAT,
+            LiftVariant.HIGH_BAR, 3.5, "tie.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY)
+        val request = client.recordedRequests.single()
+        val body = request.segmentedReps.filter { it.counted }.flatMap { it.phaseTimestamps.keyframes() }
+        assertEquals(12, body.size)
+        assertEquals(body.map { it.timestampMs }, request.phaseStills.map { it.rawTimestampMs })
+        assertEquals(12, bundle.costEstimate.keyframeCount)
+        assertEquals(1, scene.trackCalls)
+        assertEquals(1, scene.motionScans)
+        assertEquals(1, scene.detectCalls)
+        assertEquals(0, client.plateLocatorCallCount)
+    }
+
+    @Test
+    fun `PLT-16 a miss tries only the new AI moment and never repeats a motion scan`() = runBlocking {
+        val scene = squatScene()
+        scene.motionFrame = scene.turnFrames.last()
+        val client = FakeGeminiClient(simulatedObservedRepCount = 3).apply { simulatedRepTimes = aiRepWindows(scene) }
+        scene.finderAnswer = { scale, reliable, thresholds ->
+            if (client.callCount == 0) null else scene.plateAt(scene.firstTurnFrame, scale, reliable, thresholds)
+        }
+        val bundle = recordOffline(passFor(scene, client), scene.poseFrames, LiftType.BACK_SQUAT,
+            LiftVariant.HIGH_BAR, 3.5, "hint.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY, mode = PlateDetectionMode.OFFLINE_ONLY)
+        assertEquals(listOf(listOf(scene.timeOf(scene.motionFrame)), listOf(aiFirstRepMoment(bundle.setId, LiftType.BACK_SQUAT))), scene.candidatesSeen)
+        assertEquals(1, scene.motionScans)
+        assertEquals(1, scene.trackCalls)
+        assertEquals(0, client.plateLocatorCallCount)
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, database.dao().getSetById(bundle.setId)!!.analysisSource)
+    }
+
+    @Test
+    fun `PLT-16 a miss can use cloud after review only and Gemini first bypasses the prepass`() = runBlocking {
+        for (mode in PlateDetectionMode.entries) {
+            val (scene, frames) = occludedSquat()
+            val client = FakeGeminiClient(simulatedObservedRepCount = 5).apply {
+                simulatedPlateAnchor = scene.plateAt(scene.motionFrame, null, false, ThresholdConfig.DEFAULTS)
+            }
+            scene.finderAnswer = { _, _, _ -> null }
+            val bundle = recordOffline(passFor(scene, client), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR,
+                3.5, "cloud_$mode.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY, mode = mode)
+            assertTrue(client.recordedRequests.single().phaseStills.isEmpty())
+            assertEquals(if (mode == PlateDetectionMode.GEMINI_FIRST) 0 else 1, scene.detectCalls)
+            assertEquals(if (mode == PlateDetectionMode.OFFLINE_ONLY) 0 else 1, client.plateLocatorCallCount)
+            assertEquals(1, scene.motionScans)
+            if (mode != PlateDetectionMode.OFFLINE_ONLY) {
+                assertEquals(SetAnalysisSource.PLATE_TRACKED.name, database.dao().getSetById(bundle.setId)!!.analysisSource)
+            }
+        }
+    }
+
+    @Test
+    fun `PLT-21 vote uses the corrected count and keeps spoken marks on the retained body reps`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 4, leadOutSec = 0.6,
+            injectedFaults = listOf(hipsShotUp))
+        val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::wristY)
+        val client = FakeGeminiClient(simulatedObservedRepCount = 3, simulatedFalseRepIndices = listOf(4))
+        val bundle = recordOffline(passFor(scene, client), scene.poseFrames, LiftType.DEADLIFT,
+            LiftVariant.CONVENTIONAL, spec.scalePxPerCm, "vote.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY,
+            liveCueLogs = liveCueLog(scene.timeOf(scene.firstTurnFrame) + 2_000L))
+        val dao = database.dao()
+        val saved = dao.getSetById(bundle.setId)!!
+        assertEquals(4, client.recordedRequests.single().kinematicPayload.repCount)
+        assertEquals(3, bundle.kinematicPayload.repCount)
+        assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, saved.analysisReason)
+        assertEquals(3, dao.getRepsForSet(bundle.setId).count { it.counted })
+        assertNotNull(saved.aiPlateBoxJson)
+        assertEquals(2, dao.getCueLogsForSet(bundle.setId).size)
+        assertCueMarkKept(flagsOf(bundle.setId), "after the plate vote")
+    }
+
+    @Test
+    fun `PLT-21 after AI false rep removal uses reconciled body count without losing the plate result`() = runBlocking {
+        val (scene, _) = squat4PlateCounts3Scene()
+        val client = FakeGeminiClient(simulatedObservedRepCount = 3, simulatedFalseRepIndices = listOf(2))
+        val bundle = recordOffline(passFor(scene, client), scene.poseFrames, LiftType.BACK_SQUAT,
+            LiftVariant.HIGH_BAR, 3.5, "false_rep.mp4", uploadPolicy = UploadPolicy.WIFI_ONLY)
+        assertEquals(3, bundle.kinematicPayload.repCount)
+        assertEquals(1, scene.trackCalls)
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, database.dao().getSetById(bundle.setId)!!.analysisSource)
+        assertEquals(3, database.dao().getRepsForSet(bundle.setId).count { it.counted })
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -1086,6 +1315,8 @@ class RemeasureFromPlateRobolectricTest {
         val set = dao.getSetById(bundle.setId)!!
         val counted = dao.getRepsForSet(bundle.setId).count { it.counted }
         assertTrue("AI review ran at set end", bundle.usedGemini)
+        assertEquals(1, scene.trackCalls)
+        assertEquals("no AI hint in the successful first pass", listOf(scene.timeOf(scene.motionFrame)), scene.candidatesSeen.single())
         assertEquals("body tracking's 4 reps are kept", 4, counted)
         assertEquals(SetAnalysisSource.MEASURED.name, set.analysisSource)
         assertEquals(SetAnalysisReason.PLATE_COUNT_DIFFERS.name, set.analysisReason)

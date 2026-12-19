@@ -17,6 +17,20 @@ import org.junit.Test
  */
 class PlateCountAgreementTest {
 
+    @Test
+    fun `PLT-16 pre-review tracking defaults on and round trips through the plate settings`() {
+        val key = "pltTrackBeforeDebrief"
+        val defaults = ThresholdConfig.DEFAULTS
+        assertTrue(defaults.trackPlateBeforeDebrief)
+        assertEquals(1.0, defaults.toMap().getValue(key), 0.0)
+        assertEquals("Plate Tracking", ThresholdConfig.DESCRIPTORS.single { it.key == key }.section)
+        assertTrue(defaults.withOverride(key, 0.5).trackPlateBeforeDebrief)
+        assertFalse(defaults.withOverride(key, 0.49).trackPlateBeforeDebrief)
+        val saved = defaults.withOverride(key, 0.0).toMap()
+        assertFalse(ThresholdConfig.fromMap(saved).trackPlateBeforeDebrief)
+        assertTrue(ThresholdConfig.fromMap(saved - key).trackPlateBeforeDebrief)
+    }
+
     private fun decide(plate: Int, body: Int, ai: Int?, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS) =
         PlateCountAgreement.decide(plateRepCount = plate, bodyRepCount = body, aiObservedRepCount = ai, thresholds = thresholds)
 
