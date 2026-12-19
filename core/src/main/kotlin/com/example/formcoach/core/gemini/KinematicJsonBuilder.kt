@@ -168,7 +168,11 @@ object KinematicJsonBuilder {
         variantUserSelected: Boolean = true
     ): KinematicSetPayload {
         val countedReps = segmentedReps.filter { it.counted && !it.isFailedRep }
-        val evalByRep = ruleEvaluation.repEvaluations.associateBy { it.repNumber }
+        // Section 9.4 (M_DEPTH3): only map counted non-failed rep evaluations so a missed attempt sharing a
+        // repNumber never overwrites the real counted rep's faults or notEvaluated reasons in the Gemini JSON.
+        val evalByRep = ruleEvaluation.repEvaluations
+            .filter { it.counted && !it.isFailedRep }
+            .associateBy { it.repNumber }
 
         val repPayloads = countedReps.map { rep ->
             val eval = evalByRep[rep.repNumber]

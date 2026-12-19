@@ -639,7 +639,8 @@ class OfflinePosePass(
                 squatDepth = SquatDepthContext.forSet(request.liftType, request.appSettings.squatDepthMode, request.thresholds),
                 countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
-                filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb
+                filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb,
+                maxPhaseStills = request.thresholds.maxPhaseStills
             )
             AiReviewGuard.tryStart(setId)
             val resp = try {
@@ -1564,12 +1565,27 @@ class OfflinePosePass(
                 VideoProcessor.writeSyntheticTestMp4IfNeeded(it)
             }
 
-        val repTimestamps = segmentedReps.filter { it.counted && !it.isFailedRep }
+        val bodyRepTimestamps = segmentedReps.filter { it.counted && !it.isFailedRep }
             .map { it.repNumber to it.phaseTimestamps }
+        // GEM-3 / DPT-6 (M_DEPTH3): on plate-tracked sets (e.g. side squats occluded behind a 45 cm plate),
+        // use the stored plate rep timestamps when body tracking missed reps so every rep gets a sharp bottom still.
+        val repTimestamps = if (setEntity.analysisSource == SetAnalysisSource.PLATE_TRACKED.name) {
+            val storedPlateTimestamps = dao.getRepsForSet(setId)
+                .filter { it.counted }
+                .mapNotNull { rep ->
+                    runCatching {
+                        rep.repIndex to json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson)
+                    }.getOrNull()
+                }
+            if (storedPlateTimestamps.size > bodyRepTimestamps.size) storedPlateTimestamps else bodyRepTimestamps
+        } else {
+            bodyRepTimestamps
+        }
         val phaseStills = VideoProcessor.extractPhaseStillsForReps(
             videoFile = setEntity.videoUri?.let(::File),
             repTimestamps = repTimestamps,
-            poseFrames = localized.smoothedFrames
+            poseFrames = localized.smoothedFrames,
+            clipOriginRawMs = setEntity.trimmedStartMs.coerceAtLeast(0L)
         )
 
         val activeSec = (timeMapping.sentDurationMs / 1000.0).coerceIn(1.0, ThresholdConfig.DEFAULT_MAX_UPLOAD_CLIP_SEC)
@@ -1627,7 +1643,8 @@ class OfflinePosePass(
             squatDepth = SquatDepthContext.forSet(liftType, settings.squatDepthMode, thresholds),
             countOnlyRepCount = localized.countOnlyReps?.repCount ?: 0,
             countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
-            filesApiMinFileMb = thresholds.gemFilesApiMinFileMb
+            filesApiMinFileMb = thresholds.gemFilesApiMinFileMb,
+            maxPhaseStills = thresholds.maxPhaseStills
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)

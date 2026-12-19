@@ -162,7 +162,9 @@ object VideoProcessor {
         videoFile: File?,
         repTimestamps: List<Pair<Int, PhaseTimestamps>>,
         poseFrames: List<PoseFrame>,
-        maxLongEdgePx: Int = MAX_PHASE_STILL_LONG_EDGE_PX
+        maxLongEdgePx: Int = MAX_PHASE_STILL_LONG_EDGE_PX,
+        /** REC-5 (M_DEPTH3): start time of [videoFile] in raw recording time (0 for untrimmed, `trimmedStartMs` for trimmed clips). */
+        clipOriginRawMs: Long = 0L
     ): List<ExtractedPhaseStill> = withContext(Dispatchers.IO) {
         val results = mutableListOf<ExtractedPhaseStill>()
         val retriever = MediaMetadataRetriever()
@@ -180,11 +182,12 @@ object VideoProcessor {
                 // not with its place in the list: on a lift with a bottom the two differ.
                 for ((phaseIdx, keyframe) in ts.keyframes().withIndex()) {
                     val rawTsMs = keyframe.timestampMs
+                    val clipSeekMs = (rawTsMs - clipOriginRawMs).coerceAtLeast(0L)
                     val phaseLabel = keyframe.label
                     val rawBitmap = if (retrieverReady) {
                         // GEM-3 / AGENTS.md Rule 6: MUST use OPTION_CLOSEST, never OPTION_CLOSEST_SYNC
                         runCatching {
-                            retriever.getFrameAtTime(rawTsMs * 1000L, PHASE_STILL_RETRIEVER_OPTION)
+                            retriever.getFrameAtTime(clipSeekMs * 1000L, PHASE_STILL_RETRIEVER_OPTION)
                         }.getOrNull()
                     } else {
                         null

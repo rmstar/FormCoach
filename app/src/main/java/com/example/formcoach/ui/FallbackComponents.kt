@@ -24,9 +24,12 @@ import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.gemini.AiRepTime
+import com.example.formcoach.core.gemini.CoachReportIssueDto
+import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.gemini.PlateCountAgreement
 import com.example.formcoach.core.gemini.SetAnalysisReason
 import com.example.formcoach.core.gemini.SetAnalysisSource
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.SetEntity
@@ -37,6 +40,10 @@ import kotlinx.serialization.json.Json
 /** DPT-2 / M_CUE2: what the rep card says for squat checks the phone did not measure. */
 object RepCardDepthTexts {
     const val DEPTH_NOT_MEASURED = "Depth: not measured"
+    /** DPT-6 (M_DEPTH3): shown on a side/oblique squat rep card when the AI video review flagged shallow depth (`SQ-1`). */
+    const val DEPTH_HIGH_AI_REVIEW = "Depth: high (AI review)"
+    /** DPT-6 (M_DEPTH3): shown on a front/rear squat review screen where depth cannot be judged visually. */
+    const val REAR_VIEW_DEPTH_NOTE = "Depth can't be judged from this camera angle — film from the side for a depth check."
     const val HEELS_NOT_MEASURED = "Heels: not measured"
     const val LOCKOUT_NOT_MEASURED = "Stand tall: not measured"
     const val HEELS_AND_LOCKOUT_NOT_MEASURED = "Heels & stand tall: not measured"
@@ -49,6 +56,55 @@ object RepCardDepthTexts {
         heelsNotMeasured -> HEELS_NOT_MEASURED
         lockoutNotMeasured -> LOCKOUT_NOT_MEASURED
         else -> null
+    }
+
+    /**
+     * DPT-6 (M_DEPTH3): extracts 1-based rep indices where a real AI video review (never rules-only) reported
+     * `SQ-1`. Legacy `source = MEASURED` issues that only echoed old phone depth numbers are ignored.
+     */
+    fun aiHighDepthRepIndices(reportMode: String?, issues: List<CoachReportIssueDto>): Set<Int> {
+        if (reportMode.isNullOrBlank() || reportMode == "rules_only") return emptySet()
+        return issues
+            .filter { it.id.equals("SQ-1", ignoreCase = true) && it.source != IssueSource.MEASURED }
+            .flatMap { it.reps }
+            .toSet()
+    }
+
+    /**
+     * DPT-6 (M_DEPTH3): rep-card depth line when the phone did not measure squat depth. On side/oblique views
+     * where the AI review flagged `SQ-1` on [repIndex], surfaces [DEPTH_HIGH_AI_REVIEW]; otherwise stays
+     * [DEPTH_NOT_MEASURED] (never praises depth).
+     */
+    fun depthLineForRep(
+        depthNotMeasuredOnPhone: Boolean,
+        repIndex: Int,
+        aiDepthHighRepIndices: Set<Int>,
+        isFrontOrRearView: Boolean
+    ): String? {
+        if (!depthNotMeasuredOnPhone) return null
+        return if (!isFrontOrRearView && repIndex in aiDepthHighRepIndices) {
+            DEPTH_HIGH_AI_REVIEW
+        } else {
+            DEPTH_NOT_MEASURED
+        }
+    }
+
+    /**
+     * DPT-6 (M_DEPTH3): plain-English camera-angle note for Back Squat sets filmed from the front or behind,
+     * where neither the phone nor the AI review can reliably judge depth.
+     */
+    fun rearViewDepthNote(
+        liftType: LiftType,
+        cameraViewAngle: CameraViewAngle?,
+        phoneMeasuresDepth: Boolean
+    ): String? = if (
+        liftType == LiftType.BACK_SQUAT &&
+        !phoneMeasuresDepth &&
+        cameraViewAngle == CameraViewAngle.FRONT_REAR
+    ) {
+        REAR_VIEW_DEPTH_NOTE
+    } else {
+        null
     }
 }
 

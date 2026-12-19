@@ -5,6 +5,7 @@ import com.example.formcoach.core.config.SquatDepthMode
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.cues.CueLibrary
 import com.example.formcoach.core.rules.RulesEngine
+import com.example.formcoach.core.state.RepKeyframe
 import com.example.formcoach.core.time.RecordingTimeMapping
 import com.example.formcoach.core.time.ValidatedTimestampRange
 import kotlinx.serialization.SerialName
@@ -852,6 +853,66 @@ data class GeminiDynamicPromptParams(
     /** DPT-3 / GEM-2: the depth standard and whether the phone measured depth; null for every lift but the squat. */
     val squatDepth: SquatDepthContext? = null
 )
+
+/**
+ * GEM-3 (M_DEPTH3): selects which extracted phase-still keyframes to attach to a Gemini debrief request.
+ *
+ * - On Gemini Files API uploads (`usesFilesApi = true`), the JSON body does not carry inline base64 video, so
+ *   the legacy 6 MB / 12 MB inline byte-size cutoffs do not apply. All stills up to [maxPhaseStills]
+ *   (`gemMaxPhaseStills`, default 24) are sent; when there are more stills than the cap, every rep's
+ *   [RepKeyframe.MID_POINT_OR_BOTTOM] still is prioritized first so even long sets always deliver a sharp
+ *   exact-frame bottom still for every rep.
+ * - On inline base64 video uploads (`usesFilesApi = false`), preserves inline payload safety: videos over 12 MB
+ *   omit stills, and videos over 6 MB cap stills at 12 (again prioritizing bottom stills first).
+ */
+object PhaseStillSelector {
+    const val INLINE_DROP_STILLS_BYTES: Long = 12L * 1024L * 1024L
+    const val INLINE_TRIM_STILLS_BYTES: Long = 6L * 1024L * 1024L
+    const val INLINE_MEDIUM_MAX_STILLS: Int = 12
+
+    fun <T> selectIndices(
+        items: List<T>,
+        phaseLabelOf: (T) -> String,
+        videoByteLen: Long,
+        usesFilesApi: Boolean,
+        maxPhaseStills: Int = ThresholdConfig.DEFAULTS.maxPhaseStills
+    ): List<Int> {
+        if (items.isEmpty() || maxPhaseStills <= 0) return emptyList()
+        val cap = if (usesFilesApi) {
+            maxPhaseStills
+        } else {
+            when {
+                videoByteLen > INLINE_DROP_STILLS_BYTES -> return emptyList()
+                videoByteLen > INLINE_TRIM_STILLS_BYTES -> minOf(maxPhaseStills, INLINE_MEDIUM_MAX_STILLS)
+                else -> maxPhaseStills
+            }
+        }
+        if (items.size <= cap) return items.indices.toList()
+
+        val selected = LinkedHashSet<Int>(cap)
+        // Priority 1: keep every rep's bottom / mid-point still first (critical for squat depth, deadlift hinge, etc.)
+        for (i in items.indices) {
+            if (selected.size >= cap) break
+            if (phaseLabelOf(items[i]) == RepKeyframe.MID_POINT_OR_BOTTOM) {
+                selected += i
+            }
+        }
+        // Priority 2: fill remaining budget evenly across the set from non-bottom stills
+        if (selected.size < cap) {
+            val remaining = items.indices.filter { it !in selected }
+            val need = cap - selected.size
+            if (remaining.size <= need) {
+                selected.addAll(remaining)
+            } else {
+                for (slot in 0 until need) {
+                    val idx = ((slot.toLong() * remaining.size) / need).toInt().coerceIn(0, remaining.lastIndex)
+                    selected += remaining[idx]
+                }
+            }
+        }
+        return selected.sorted()
+    }
+}
 
 object GeminiDynamicPromptBuilder {
     /** The band name (FollowBand.POOR) for which the AI is asked for camera feedback (FRG-4). */

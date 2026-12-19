@@ -16,6 +16,7 @@ import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.KinematicSetPayload
 import com.example.formcoach.core.gemini.OverallQuality
+import com.example.formcoach.core.gemini.PhaseStillSelector
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.gemini.PlateLocatorRequest
@@ -106,7 +107,9 @@ data class DebriefRequest(
     /** Set for a poorly tracked set: fraction of the set in which the lifter was not tracked. */
     val countOnlyLostTrackingFraction: Double? = null,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload first. */
-    val filesApiMinFileMb: Double = ThresholdConfig.DEFAULTS.gemFilesApiMinFileMb
+    val filesApiMinFileMb: Double = ThresholdConfig.DEFAULTS.gemFilesApiMinFileMb,
+    /** GEM-3 (M_DEPTH3): max extracted phase stills attached to the request (`gemMaxPhaseStills`). */
+    val maxPhaseStills: Int = ThresholdConfig.DEFAULTS.maxPhaseStills
 )
 
 data class GeminiDebriefResponse(
@@ -416,19 +419,16 @@ object GeminiRequestPayloadBuilder {
         uploadedVideoFileUri: String? = null
     ): JsonObject {
         val videoByteLen = if (request.trimmedVideoFile.exists()) request.trimmedVideoFile.length() else 0L
-        val effectiveStills = when {
-            videoByteLen > 12L * 1024L * 1024L -> emptyList()
-            videoByteLen > 6L * 1024L * 1024L && request.phaseStills.size > 12 -> {
-                // Keep first rep (4), mid-set rep (4), and last rep (4) stills on medium-large sets
-                val first4 = request.phaseStills.take(4)
-                val midStart = ((request.phaseStills.size / 2) / 4) * 4
-                val mid4 = request.phaseStills.drop(midStart).take(4)
-                val last4 = request.phaseStills.takeLast(4)
-                (first4 + mid4 + last4).distinct()
-            }
-            else -> request.phaseStills
-        }
         val cleanUploadedUri = uploadedVideoFileUri?.trim()?.takeIf { it.isNotEmpty() }
+        // GEM-3 (M_DEPTH3): on Files API uploads the JSON body carries no inline video bytes, so never drop
+        // phase stills at 12 MB; select up to maxPhaseStills prioritizing every rep's bottom still first.
+        val effectiveStills = PhaseStillSelector.selectIndices(
+            items = request.phaseStills,
+            phaseLabelOf = { it.phaseLabel },
+            videoByteLen = videoByteLen,
+            usesFilesApi = cleanUploadedUri != null,
+            maxPhaseStills = request.maxPhaseStills
+        ).map { request.phaseStills[it] }
         val videoBase64 = if (cleanUploadedUri != null) {
             ""
         } else {
@@ -653,9 +653,19 @@ object GeminiRequestPayloadBuilder {
                     put("videoMediaResolution", request.videoMediaResolution.apiValue)
                 }
             )
+            val previewVideoLen = if (request.trimmedVideoFile.exists()) request.trimmedVideoFile.length() else 0L
+            val previewUsesFilesApi = request.filesApiMinFileMb > 0.0 &&
+                previewVideoLen >= (request.filesApiMinFileMb * 1024.0 * 1024.0).toLong()
+            val previewStillsCount = PhaseStillSelector.selectIndices(
+                items = request.phaseStills,
+                phaseLabelOf = { it.phaseLabel },
+                videoByteLen = previewVideoLen,
+                usesFilesApi = previewUsesFilesApi,
+                maxPhaseStills = request.maxPhaseStills
+            ).size
             put("thinkingLevel", request.thinkingLevel.apiValue)
             put("cacheControlMode", GeminiContract.CACHE_CONTROL_MODE_OFF)
-            put("keyframesCount", request.phaseStills.size)
+            put("keyframesCount", previewStillsCount)
             put("staticCoachingPrefixChars", GeminiContract.buildStaticCoachingPrefix().length)
         }.toString()
         return promptText to previewJson

@@ -423,6 +423,12 @@ data class ReviewOverlayThresholds(
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0,
     /**
+     * GEM-3 (M_DEPTH3): maximum number of extracted phase-still keyframes attached to a Gemini review request
+     * (`0` disables stills). On Files API uploads the inline 12 MB video cap does not apply; when a set has more
+     * stills than this cap, every rep's bottom/mid-point still is prioritized first.
+     */
+    val gemMaxPhaseStills: Double = 24.0,
+    /**
      * S2S-1: a set is compared with the set before it (same lift, variation and load, same day) only when that set
      * was recorded at most this many minutes earlier.
      */
@@ -1094,6 +1100,7 @@ data class ThresholdConfig(
         "pltCountNeedsSecondCounter" to pltCountNeedsSecondCounter,
         "pltReadDeclaredVideoColours" to pltReadDeclaredVideoColours,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
+        "gemMaxPhaseStills" to gemMaxPhaseStills,
         "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
         "camMaxVideoStartOffsetMs" to camMaxVideoStartOffsetMs,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
@@ -1259,6 +1266,8 @@ data class ThresholdConfig(
     /** PLT-20: true while the plate tracker reads a video's frames by the colour range and matrix the video declares. */
     val plateFramesReadAsDeclared: Boolean get() = pltReadDeclaredVideoColours >= 0.5
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
+    val gemMaxPhaseStills: Double get() = reviewOverlay.gemMaxPhaseStills
+    val maxPhaseStills: Int get() = kotlin.math.round(gemMaxPhaseStills).toInt().coerceAtLeast(0)
     val gemPreviousSetMaxGapMin: Double get() = reviewOverlay.gemPreviousSetMaxGapMin
     val camMaxVideoStartOffsetMs: Double get() = reviewOverlay.camMaxVideoStartOffsetMs
 
@@ -1561,6 +1570,7 @@ data class ThresholdConfig(
                     pltReadDeclaredVideoColours = map["pltReadDeclaredVideoColours"]
                         ?: d.reviewOverlay.pltReadDeclaredVideoColours,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
+                    gemMaxPhaseStills = map["gemMaxPhaseStills"] ?: d.reviewOverlay.gemMaxPhaseStills,
                     gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,
                     camMaxVideoStartOffsetMs = map["camMaxVideoStartOffsetMs"] ?: d.reviewOverlay.camMaxVideoStartOffsetMs,
                 ),

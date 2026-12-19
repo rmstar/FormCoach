@@ -149,6 +149,7 @@ import com.example.formcoach.core.pose.TrackingCheck
 import com.example.formcoach.core.overlay.FilmingCueCalculator
 import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
+import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.rules.BaselineCalculator
@@ -2901,6 +2902,14 @@ fun PostSetReviewScreen(
             }.getOrDefault(emptyList())
         }
     }
+    // DPT-6 (M_DEPTH3): camera angle of the reviewed set and reps flagged high by a real AI review.
+    val reviewCameraViewAngle: CameraViewAngle? = remember(reviewState.setEntity?.id, reviewState.smoothedFrames, thresholds) {
+        val validFrames = reviewState.smoothedFrames.filter { it.numPosesDetected > 0 }
+        if (validFrames.isNotEmpty()) SquatVariantClassifier.dominantViewAngle(validFrames, thresholds) else null
+    }
+    val aiDepthHighRepIndices: Set<Int> = remember(reviewState.report?.mode, issues) {
+        RepCardDepthTexts.aiHighDepthRepIndices(reviewState.report?.mode, issues)
+    }
 
     val measuredFaultIdsInSet: Set<String> = remember(reviewState.reps) {
         reviewState.reps.flatMap { rep ->
@@ -3536,6 +3545,27 @@ fun PostSetReviewScreen(
                     onDismiss = onDismissVariantSuggestion,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
+            }
+            // DPT-6 (M_DEPTH3): tell the lifter plainly when a front/rear squat camera angle prevents depth judgment.
+            val rearDepthNote = remember(reviewLiftType, reviewCameraViewAngle, thresholds) {
+                RepCardDepthTexts.rearViewDepthNote(reviewLiftType, reviewCameraViewAngle, thresholds.phoneMeasuresSquatDepth)
+            }
+            if (rearDepthNote != null) {
+                Surface(
+                    color = Color(0xFF0E2936),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = rearDepthNote,
+                        color = Color(0xFFBAE6FD),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("review_rear_view_depth_note")
+                    )
+                }
             }
         }
 
@@ -4898,12 +4928,22 @@ fun PostSetReviewScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.testTag("rep_flags_${rep.repIndex}")
                                 )
-                                if (depthNotMeasured) {
+                                val repDepthLine = RepCardDepthTexts.depthLineForRep(
+                                    depthNotMeasuredOnPhone = depthNotMeasured,
+                                    repIndex = rep.repIndex,
+                                    aiDepthHighRepIndices = aiDepthHighRepIndices,
+                                    isFrontOrRearView = reviewCameraViewAngle == CameraViewAngle.FRONT_REAR
+                                )
+                                if (repDepthLine != null) {
+                                    val isAiHigh = repDepthLine == RepCardDepthTexts.DEPTH_HIGH_AI_REVIEW
                                     Text(
-                                        text = RepCardDepthTexts.DEPTH_NOT_MEASURED,
-                                        color = Color(0xFF94A3B8),
+                                        text = repDepthLine,
+                                        color = if (isAiHigh) Color(0xFFFFB300) else Color(0xFF94A3B8),
                                         fontSize = 12.sp,
-                                        modifier = Modifier.testTag("rep_depth_not_measured_${rep.repIndex}")
+                                        fontWeight = if (isAiHigh) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.testTag(
+                                            if (isAiHigh) "rep_depth_ai_high_${rep.repIndex}" else "rep_depth_not_measured_${rep.repIndex}"
+                                        )
                                     )
                                 }
                                 if (heelsAndLockoutLine != null) {
