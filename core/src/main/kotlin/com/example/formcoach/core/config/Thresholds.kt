@@ -528,6 +528,14 @@ data class SegmentationRefinementThresholds(
     val segTopReversalMinTopSec: Double = 0.15,
     /** Squat touch-and-go: and in at least this many frames in a row. */
     val segTopReversalMinTopFrames: Double = 3.0,
+    /** SEG-2: Max time before squat descent detection to check for missed travel (0 disables). */
+    val segSquatRomLookbackMs: Double = 250.0,
+    /** SEG-2: consecutive earlier observations; the three-point median requires at least three. */
+    val segSquatRomMinLeadFrames: Double = 3.0,
+    /** SEG-2: Maximum interval between consecutive samples of the buffered descent. */
+    val segSquatRomMaxGapMs: Double = 120.0,
+    /** SEG-2: Maximum shoulder speed in the buffered descent; reject tracking jumps. */
+    val segSquatRomMaxSpeedCmPerS: Double = 120.0,
     /**
      * Squat lockout: after the lifter was lost and found again, a "standing still" reading is only trusted once
      * they have been tracked for this long (the first speeds after a gap read too low).
@@ -1129,6 +1137,10 @@ data class ThresholdConfig(
         "segMissedPullMinElbowDeg" to segMissedPullMinElbowDeg,
         "segTopReversalMinTopSec" to segTopReversalMinTopSec,
         "segTopReversalMinTopFrames" to segTopReversalMinTopFrames,
+        "segSquatRomLookbackMs" to segSquatRomLookbackMs,
+        "segSquatRomMinLeadFrames" to segSquatRomMinLeadFrames,
+        "segSquatRomMaxGapMs" to segSquatRomMaxGapMs,
+        "segSquatRomMaxSpeedCmPerS" to segSquatRomMaxSpeedCmPerS,
         "segSpeedSettleAfterLossSec" to segSpeedSettleAfterLossSec,
         "segPoorTrackingLostFraction" to segPoorTrackingLostFraction,
         "segPoorTrackingMaxGapSec" to segPoorTrackingMaxGapSec,
@@ -1299,6 +1311,10 @@ data class ThresholdConfig(
     val segMissedPullMinElbowDeg: Double get() = segRefinement.segMissedPullMinElbowDeg
     val segTopReversalMinTopSec: Double get() = segRefinement.segTopReversalMinTopSec
     val segTopReversalMinTopFrames: Double get() = segRefinement.segTopReversalMinTopFrames
+    val segSquatRomLookbackMs: Double get() = segRefinement.segSquatRomLookbackMs
+    val segSquatRomMinLeadFrames: Double get() = segRefinement.segSquatRomMinLeadFrames
+    val segSquatRomMaxGapMs: Double get() = segRefinement.segSquatRomMaxGapMs
+    val segSquatRomMaxSpeedCmPerS: Double get() = segRefinement.segSquatRomMaxSpeedCmPerS
     val segSpeedSettleAfterLossSec: Double get() = segRefinement.segSpeedSettleAfterLossSec
     val segPoorTrackingLostFraction: Double get() = segRefinement.segPoorTrackingLostFraction
     val segPoorTrackingMaxGapSec: Double get() = segRefinement.segPoorTrackingMaxGapSec
@@ -1607,6 +1623,10 @@ data class ThresholdConfig(
                         ?: d.segRefinement.segMissedPullMinElbowDeg,
                     segTopReversalMinTopSec = map["segTopReversalMinTopSec"] ?: d.segRefinement.segTopReversalMinTopSec,
                     segTopReversalMinTopFrames = map["segTopReversalMinTopFrames"] ?: d.segRefinement.segTopReversalMinTopFrames,
+                    segSquatRomLookbackMs = map["segSquatRomLookbackMs"] ?: d.segRefinement.segSquatRomLookbackMs,
+                    segSquatRomMinLeadFrames = map["segSquatRomMinLeadFrames"] ?: d.segRefinement.segSquatRomMinLeadFrames,
+                    segSquatRomMaxGapMs = map["segSquatRomMaxGapMs"] ?: d.segRefinement.segSquatRomMaxGapMs,
+                    segSquatRomMaxSpeedCmPerS = map["segSquatRomMaxSpeedCmPerS"] ?: d.segRefinement.segSquatRomMaxSpeedCmPerS,
                     segSpeedSettleAfterLossSec = map["segSpeedSettleAfterLossSec"] ?: d.segRefinement.segSpeedSettleAfterLossSec,
                     segPoorTrackingLostFraction = map["segPoorTrackingLostFraction"] ?: d.segRefinement.segPoorTrackingLostFraction,
                     segPoorTrackingMaxGapSec = map["segPoorTrackingMaxGapSec"] ?: d.segRefinement.segPoorTrackingMaxGapSec,

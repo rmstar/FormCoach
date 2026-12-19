@@ -128,6 +128,33 @@ data class StateMachineSnapshot(
 )
 
 /**
+ * SEG-2: a delayed descent trigger can omit the highest part of a squat. Walk backwards from
+ * that trigger only through a continuous descent. Use the middle of the earliest three
+ * supported heights, never a single high reading. Heights are in cm, positive upwards.
+ */
+internal fun bufferedSquatTopCm(
+    lead: List<Pair<Long, Double>>,
+    trigger: Pair<Long, Double>,
+    limits: ThresholdConfig
+): Double? {
+    var next = trigger
+    val descending = mutableListOf<Double>()
+    for (sample in lead.asReversed()) {
+        val gap = next.first - sample.first
+        val drop = sample.second - next.second
+        if (trigger.first - sample.first > limits.segSquatRomLookbackMs ||
+            gap <= 0 || gap > limits.segSquatRomMaxGapMs || !drop.isFinite() || drop <= 0.0 ||
+            drop * 1000.0 > limits.segSquatRomMaxSpeedCmPerS * gap
+        ) break
+        descending += sample.second
+        next = sample
+    }
+    // Newest first, strictly increasing: the penultimate value is the median of the last triple.
+    val required = limits.segSquatRomMinLeadFrames.roundToInt().coerceAtLeast(3)
+    return if (descending.size >= required) descending[descending.lastIndex - 1] else null
+}
+
+/**
  * Deterministic lift state machine and rep segmenter (PRD Section 6: SEG-1..7).
  * Operates identically on live frames and offline pose pass streams.
  */
@@ -380,7 +407,7 @@ class LiftStateMachine(
                 if (savedBaseline != null && repRom < savedBaseline * thresholds.minRomFraction) {
                     dynamicBaselineRomCm = repRom
                 }
-                recordCompletedOrFailedRep(endFrame, isLockoutAchieved = true)
+                recordCompletedOrFailedRep(endFrame, isLockoutAchieved = true, atStreamCutoff = true)
                 dynamicBaselineRomCm = savedBaseline ?: dynamicBaselineRomCm
             }
         }
@@ -1325,22 +1352,27 @@ class LiftStateMachine(
         }
     }
 
-    private fun computeCleanSquatBarRomCm(lockoutTs: Long, fallbackHipRomCm: Double): Double {
+    private fun computeCleanSquatBarRomCm(
+        lockoutTs: Long,
+        fallbackHipRomCm: Double,
+        requiredTravelCm: Double?
+    ): Double {
         if (scalePxPerCm <= 0.0) return fallbackHipRomCm
         val activeFrames = currentRepFrames.filter {
             it.numPosesDetected > 0 && it.timestampMs in eccentricStartMs..max(eccentricStartMs, lockoutTs)
         }.ifEmpty { currentRepFrames.filter { it.numPosesDetected > 0 } }
 
-        val rawSamples = activeFrames.mapNotNull { f ->
+        fun shoulderHeight(f: PoseFrame): Pair<Long, Double>? {
             val pt = Geometry.squatLoadProxy(
                 frame = f,
                 nearSide = nearSide,
                 variant = LiftVariant.HIGH_BAR,
                 scalePxPerCm = scalePxPerCm,
                 thresholds = thresholds
-            ) ?: return@mapNotNull null
-            f.timestampMs to ((f.frameHeightPx - pt.pointPx.y) / scalePxPerCm)
+            ) ?: return null
+            return f.timestampMs to ((f.frameHeightPx - pt.pointPx.y) / scalePxPerCm)
         }
+        val rawSamples = activeFrames.mapNotNull(::shoulderHeight)
         val cleanHeights = mutableListOf<Pair<Long, Double>>()
         for (sample in rawSamples) {
             val prev = cleanHeights.lastOrNull()
@@ -1361,8 +1393,26 @@ class LiftStateMachine(
             val c = cleanHeights[minOf(cleanHeights.lastIndex, idx + 1)].second
             listOf(a, b, c).sorted()[1]
         }
-        val cleanBarRom = (medHeights.maxOrNull() ?: 0.0) - (medHeights.minOrNull() ?: 0.0)
-        return if (cleanBarRom >= 10.0) cleanBarRom else fallbackHipRomCm
+        val bottom = medHeights.minOrNull() ?: return fallbackHipRomCm
+        val cleanBarRom = (medHeights.maxOrNull() ?: 0.0) - bottom
+        if (!cleanBarRom.isFinite() || cleanBarRom < 10.0) return fallbackHipRomCm
+        if (requiredTravelCm == null || cleanBarRom >= requiredTravelCm || thresholds.segSquatRomLookbackMs <= 0.0) {
+            return cleanBarRom
+        }
+
+        // Only recover a short measurement. Do not change the bottom, the phase times, or an
+        // already accepted rep. beginRep retains the last setup frames, including the trigger.
+        val trigger = rawSamples.first()
+        if (trigger.first != eccentricStartMs || activeFrames.first().numPosesDetected != 1) return cleanBarRom
+        val lead = currentRepFrames.takeWhile { it.timestampMs < eccentricStartMs }
+            .filter { it.timestampMs >= repStartMs && it.timestampMs > (lastRepEndTimestampMs ?: Long.MIN_VALUE) }
+            .map { frame ->
+                if (frame.numPosesDetected != 1) return cleanBarRom
+                shoulderHeight(frame) ?: return cleanBarRom
+            }
+        val supportedTop = bufferedSquatTopCm(lead, trigger, thresholds) ?: return cleanBarRom
+        val recovered = supportedTop - bottom
+        return if (recovered >= requiredTravelCm) recovered else cleanBarRom
     }
 
     private fun isPostSetDeadliftWalkAway(
@@ -1460,7 +1510,11 @@ class LiftStateMachine(
         return framesToLockout
     }
 
-    private fun recordCompletedOrFailedRep(requestedEndFrame: PoseFrame, isLockoutAchieved: Boolean) {
+    private fun recordCompletedOrFailedRep(
+        requestedEndFrame: PoseFrame,
+        isLockoutAchieved: Boolean,
+        atStreamCutoff: Boolean = false
+    ) {
         var endFrame = requestedEndFrame
         var setEndsWithThisRep = false
         if (isPostSetDeadliftWalkAway(endFrame)) {
@@ -1485,19 +1539,15 @@ class LiftStateMachine(
         val lockoutTs = lockoutReachedMs ?: endFrame.timestampMs
         val barRomCm = max(0.0, maxBarHeightDuringRepCm - minBarHeightDuringRepCm)
         val hipRomCm = max(0.0, maxHipHeightDuringRepCm - minHipHeightDuringRepCm)
+        val requiredTravelCm = dynamicBaselineRomCm?.times(thresholds.minRomFraction)
+        val squatFlexionValid = liftType != LiftType.BACK_SQUAT || minFlexionAngleDuringRepDeg <= 135.0
         val repRomCm = if (liftType == LiftType.BACK_SQUAT) {
-            computeCleanSquatBarRomCm(lockoutTs, hipRomCm)
+            val canRecheck = isLockoutAchieved && squatFlexionValid && !atStreamCutoff
+            computeCleanSquatBarRomCm(lockoutTs, hipRomCm, requiredTravelCm.takeIf { canRecheck })
         } else {
             barRomCm
         }
-        val expectedRom = dynamicBaselineRomCm
-        val meetsRomThreshold = if (expectedRom == null) {
-            repRomCm >= 12.0
-        } else {
-            repRomCm >= expectedRom * thresholds.minRomFraction
-        }
-
-        val squatFlexionValid = liftType != LiftType.BACK_SQUAT || minFlexionAngleDuringRepDeg <= 135.0
+        val meetsRomThreshold = repRomCm >= (requiredTravelCm ?: 12.0)
         val counted = isLockoutAchieved && meetsRomThreshold && squatFlexionValid
         val isFailed = !counted
 
