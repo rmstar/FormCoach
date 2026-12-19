@@ -90,3 +90,18 @@ All eight gates run together with `--rerun-tasks --no-daemon` (`BUILD SUCCESSFUL
 ## 6. Open PRD Section 19 items encountered
 
 - **Section 19 #1 (real-gym calibration & eval growth):** `segGlitchMaxTorsoInvertSin = 0.55` was calibrated on 92 non-bench saved sets of one lifter (`max real sin = 0.48`, `glitch sin = 0.73–1.00`); verify on future recordings from steeper overhead/low camera angles.
+
+---
+
+## 7. Pixel 9 install & Dec 17 9:29 PM RDL repair (2026-12-18)
+
+Owner approved installing `M_RDL2` and repairing Dec 17 9:29 PM RDL (`set 136`) on 2026-12-18 at 6:13 PM.
+
+- **Install:** `adb install --no-streaming -r scratch/m_rdl2/app-debug-m_rdl2.apk` (SHA-256 `3d1070737fc893f20b61e5e9ed10e89d9b8521166c5226c36d83beaa82daeb79`) onto Pixel 9 (`4B080DLAQ001CS`, `lastUpdateTime=2026-12-18 18:39:15`). Pre-install backup `scratch/m_rdl2/phone_before_install` (0 diffs vs `scratch/m_cue2/phone_after_install`), cold launch for 8 s with 0 crashes (`scratch/m_rdl2/logcat_install.txt`), force-stopped cleanly, post-install backup `scratch/m_rdl2/phone_after_install`: **0 diffs** across all 15 SQLite tables (`134` sets, `279` reviews, integrity `ok`), **0 files added/removed** (`639` in `files/sets`), DataStore byte-identical (`52,765` bytes).
+- **Dec 17 9:29 PM RDL (`set 136`) repair:** Restored the unmodified `REC-6` full recording (`live_set_1797571751464_deadlift.mp4`, `8,121,254` bytes, `24.53 s`) onto `live_set_1797571751464_deadlift_trimmed.mp4`, updated `sets` row `136` trim bounds (`6234..20501 -> 0..24568` ms), and ran **Re-measure from Barbell Plate** in the app UI (`PlateTrack(set=136, lift=DEADLIFT): usable=true reps=6 lock=1.0 scale=1.69 (standard_45cm)`, `FULL BT709`).
+- **Post-repair diff (`scratch/m_rdl2/phone_after_repair` vs `phone_before_install`):**
+  - Only `set 136` changed across all 15 tables (`134` sets, `279` reviews, `639` files, byte-identical Settings `52,765` bytes, integrity `ok`).
+  - `reps`: old 5 reps (`5583..5587`) replaced by **6 `PLATE_TRACKED` reps** (`5702..5707`), all carrying `["DL:counted_from_top"]`; 2 old floor-deadlift faults (`11032, 11033`) removed.
+  - Per-rep measurements: reps 1–5 ROM `36.3–38.5 cm`, mean `0.53–0.64 m/s`, peak `0.66–0.77 m/s`; rep 6 peak `0.82 m/s`, ROM `43.6 cm`, mean `0.17 m/s` (note: plate-wave peak ran to `21.13 s` where the bar was lifted slightly onto the rack J-cups after standing up at `19.0 s`, inflating rep 6's concentric duration and slowdown to `73%`; stored AI report `279` still holds its earlier 5-rep summary without spending an AI call).
+  - App left force-stopped cleanly after verification. Live gym RDL recording check awaits the next workout.
+
