@@ -1,6 +1,6 @@
 # M_PLT8 — Plate timing for the first review and an accurate offline summary
 
-Approved Dec 18, 2026, 11:52 PM. Built Dec 19 on top of `fec6d9e`. No schema change, model switch, extra review request or history rewrite. **Not installed on the Pixel 9.**
+Approved Dec 18, 2026, 11:52 PM. Built Dec 19 on top of `fec6d9e`. No schema change, model switch, extra review request or history rewrite. Installed together with [M_TRK8](M_TRK8.md) on the Pixel 9 on Dec 19 at 00:27:32 Pacific. Package and data verified without opening the app; live check deferred due to a pre-existing saved-set issue.
 
 ## What changed
 

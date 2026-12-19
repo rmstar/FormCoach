@@ -964,13 +964,12 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("tracking_check_result").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(
-            listOf(com.example.formcoach.core.pose.TrackingCheck.GOOD_MESSAGE),
-            fakeCuePlayer.playedCues.map { it.text }
-        )
-        assertTrue(
-            composeRule.onAllNodesWithText(com.example.formcoach.core.pose.TrackingCheck.GOOD_MESSAGE).fetchSemanticsNodes().isNotEmpty()
-        )
+        // The file-source preview shows a standing side squat. Speak and display the same caution once.
+        val expectedCheck = "I can see you standing. From the side, the plates may hide you as you squat. " +
+            "Check that your hips and knees stay visible at the bottom."
+        assertEquals(listOf(expectedCheck), fakeCuePlayer.playedCues.map { it.text })
+        composeRule.onNodeWithText(expectedCheck).assertIsDisplayed()
+        composeRule.onNodeWithText("Tracking looks good.").assertDoesNotExist()
         assertTrue("the check does not start the set", composeRule.onAllNodesWithTag("hud_rep_counter").fetchSemanticsNodes().isEmpty())
 
         assertEquals(

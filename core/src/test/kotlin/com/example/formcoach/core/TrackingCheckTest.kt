@@ -6,6 +6,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.pose.CameraViewAngle
+import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.TrackedPart
@@ -52,12 +53,82 @@ class TrackingCheckTest {
 
     // ---- Before the set (TRK-1..3) ----
 
+    private val sideSquatMessage = "I can see you standing. From the side, the plates may hide you as you squat. " +
+        "Check that your hips and knees stay visible at the bottom."
+
     @Test
-    fun beforeSet_everythingInView_saysTrackingLooksGood() {
+    fun `TRK-3 a visible side squat gets a caveat without failing the camera check`() {
+        val lift = LiftType.BACK_SQUAT
+        val rear = startPosition(lift, viewAngle = CameraViewAngle.FRONT_REAR)
+        // The generator has no oblique squat preset. Use the staggered feet of the rear-oblique fixture.
+        val oblique = rear.map { frame ->
+            frame.copy(imageLandmarks = frame.imageLandmarks.mapIndexed { index, lm ->
+                if (index == LandmarkIndex.RIGHT_ANKLE.index) lm.copy(y = (lm.y + 0.06).coerceAtMost(0.95)) else lm
+            })
+        }
+        val side = startPosition(lift)
+        val flickering = side.take(24) + oblique.slice(24..37)
+        assertEquals(sideSquatMessage, TrackingCheck.evaluateBeforeSet(flickering, lift).message)
+        val views = mapOf(
+            CameraViewAngle.SIDE to side,
+            CameraViewAngle.FRONT_REAR to rear,
+            CameraViewAngle.OBLIQUE to oblique
+        )
+        for ((angle, frames) in views) {
+            assertEquals(angle, FramingEvaluator.classifyViewAngle(frames.first()))
+            val result = TrackingCheck.evaluateBeforeSet(frames, lift)
+            assertEquals(angle.name, TrackingCheckVerdict.GOOD, result.verdict)
+            val expected = if (angle == CameraViewAngle.SIDE) sideSquatMessage else "Tracking looks good."
+            assertEquals(angle.name, expected, result.message)
+        }
+    }
+
+    @Test
+    fun `TRK-2 FRM-2 side squat advice uses only recent tracked frames and the configured share`() {
+        val lift = LiftType.BACK_SQUAT
+        val side = startPosition(lift)
+        val rear = startPosition(lift, viewAngle = CameraViewAngle.FRONT_REAR)
+        fun check(frames: List<PoseFrame>, limits: ThresholdConfig = ThresholdConfig.DEFAULTS) =
+            TrackingCheck.evaluateBeforeSet(frames, lift, limits).message
+
+        // The last frame alone cannot decide the view (Dec 17 9:51 PM: 24/38 side frames).
+        assertEquals(sideSquatMessage, check(side.take(24) + rear.slice(24..37)))
+        assertEquals("Tracking looks good.", check(rear.take(24) + side.slice(24..37)))
+        // With the nose hidden the standing check is unavailable, but all required squat parts are visible.
+        val mixed = side.take(8) + side.slice(8..9).map { it.hiding(LandmarkIndex.NOSE) }
+        assertEquals(sideSquatMessage, check(mixed))
+        val strict = ThresholdConfig.DEFAULTS.withOverride("frmTrackingCheckMinSeenFraction", 0.81)
+        assertEquals("Tracking looks good.", check(mixed, strict))
+        // One missing pose is not evidence against standing: still 8/10 tracked frames upright.
+        assertEquals(sideSquatMessage, check(mixed + side[10].noPose()))
+        val turned = rear.take(70) + side.drop(70)
+        assertEquals("Tracking looks good.", check(turned))
+        assertEquals(sideSquatMessage, check(turned, ThresholdConfig.DEFAULTS.withOverride("frmTrackingCheckWindowSec", 0.5)))
+    }
+
+    @Test
+    fun `TRK-3 do not claim to see a standing lifter during a crouch`() {
+        val lift = LiftType.BACK_SQUAT
+        val crouching = startPosition(lift).map { frame ->
+            frame.copy(imageLandmarks = frame.imageLandmarks.mapIndexed { i, lm ->
+                when (i) {
+                    LandmarkIndex.LEFT_HIP.index -> lm.copy(y = frame.imageLandmark(LandmarkIndex.LEFT_KNEE).y)
+                    LandmarkIndex.RIGHT_HIP.index -> lm.copy(y = frame.imageLandmark(LandmarkIndex.RIGHT_KNEE).y)
+                    else -> lm
+                }
+            })
+        }
+        val result = TrackingCheck.evaluateBeforeSet(crouching, lift)
+        assertEquals(TrackingCheckVerdict.GOOD, result.verdict)
+        assertEquals("Tracking looks good.", result.message)
+    }
+
+    @Test
+    fun beforeSet_everythingInView_confirmsVisibilityForEachLift() {
         for (lift in LiftType.values()) {
             val result = TrackingCheck.evaluateBeforeSet(startPosition(lift), lift)
             assertEquals("$lift", TrackingCheckVerdict.GOOD, result.verdict)
-            assertEquals("Tracking looks good.", result.message)
+            assertEquals(if (lift == LiftType.BACK_SQUAT) sideSquatMessage else "Tracking looks good.", result.message)
             assertTrue(result.hiddenParts.isEmpty())
             assertEquals(TrackingCheck.requiredParts(lift).toSet(), result.seenFraction.keys)
             assertTrue(result.seenFraction.values.all { it == 1.0 })

@@ -2,6 +2,7 @@ package com.example.formcoach.core.pose
 
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.state.SquatVariantClassifier
 import kotlin.math.roundToInt
 
 /** A body part the rep counting and form checks of a lift depend on, named the way it is spoken. */
@@ -63,6 +64,9 @@ data class TrackingCheckResult(
 object TrackingCheck {
 
     const val GOOD_MESSAGE = "Tracking looks good."
+    const val SQUAT_SIDE_ON_MESSAGE =
+        "I can see you standing. From the side, the plates may hide you as you squat. " +
+            "Check that your hips and knees stay visible at the bottom."
     const val BENCH_STRAIGHT_ON_MESSAGE =
         "Camera is straight on. Move it to a 45 degree angle toward your feet so knees and plates stay out of the way."
     const val BENCH_SIDE_ON_MESSAGE =
@@ -119,6 +123,19 @@ object TrackingCheck {
                 seen,
                 partsHiddenMessage(hidden)
             )
+        }
+        // TRK-3: seeing a standing lifter from the side does not guarantee visibility at depth.
+        // This is still a usable view. Never replace a warning about a part already hidden.
+        if (liftType == LiftType.BACK_SQUAT) {
+            val tracked = window.filter { it.numPosesDetected > 0 }
+            // Use the same dominant view as Review: the angle may flicker even when the lifter
+            // is clearly visible. The visibility threshold is for standing, not angle unanimity.
+            val upright = tracked.filter { StandingSize.uprightStandingHeightPx(it, thresholds) != null }
+            if (upright.isNotEmpty() && upright.size.toDouble() / tracked.size >= minSeen &&
+                SquatVariantClassifier.dominantViewAngle(upright, thresholds) == CameraViewAngle.SIDE
+            ) {
+                return TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, SQUAT_SIDE_ON_MESSAGE)
+            }
         }
         // Bench press straight-on head/foot view causes foreground knees to corrupt wrist tracking, while
         // pure 90° side allows 45–55 lb plates to hide the arms and shoulders mid-rep; warn before the set
