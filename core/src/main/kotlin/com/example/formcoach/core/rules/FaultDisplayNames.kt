@@ -720,19 +720,23 @@ object FaultDisplayNames {
         return buildList {
             when (liftType) {
                 LiftType.DEADLIFT -> {
-                    if ("DL-7" !in detectedFaultIds) {
-                        add("Drove smoothly off the floor with your chest and hips rising together.")
-                    }
-                    if ("DL-9" !in detectedFaultIds && "DL-10" !in detectedFaultIds) {
-                        add("Finished tall and balanced at the top of $repWord without over-leaning back.")
-                    } else if ("DL-10" !in detectedFaultIds) {
-                        add("Kept a controlled top position without leaning your lower back past vertical.")
-                    }
-                    if ("DL-6" !in detectedFaultIds) {
-                        add("Kept your arms long and straight for clean tension off the floor.")
-                    }
-                    if ("DL-13" !in detectedFaultIds && repCount >= 2) {
-                        add("Maintained steady bar speed and controlled lowering across $repWord.")
+                    // SEG-8 (M_RDL2): reps counted from the top (RDLs) skip floor-deadlift checks; never praise
+                    // "off the floor" mechanics when those checks were not run.
+                    if (RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID !in notMeasuredFaultIds) {
+                        if ("DL-7" !in detectedFaultIds) {
+                            add("Drove smoothly off the floor with your chest and hips rising together.")
+                        }
+                        if ("DL-9" !in detectedFaultIds && "DL-10" !in detectedFaultIds) {
+                            add("Finished tall and balanced at the top of $repWord without over-leaning back.")
+                        } else if ("DL-10" !in detectedFaultIds) {
+                            add("Kept a controlled top position without leaning your lower back past vertical.")
+                        }
+                        if ("DL-6" !in detectedFaultIds) {
+                            add("Kept your arms long and straight for clean tension off the floor.")
+                        }
+                        if ("DL-13" !in detectedFaultIds && repCount >= 2) {
+                            add("Maintained steady bar speed and controlled lowering across $repWord.")
+                        }
                     }
                 }
                 LiftType.BACK_SQUAT -> {

@@ -22,6 +22,7 @@ import com.example.formcoach.core.pose.Geometry
 import com.example.formcoach.core.pose.NearSideSelector
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.pose.PoseGlitchFilter
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import com.example.formcoach.core.pose.TrackingCheck
 import com.example.formcoach.core.rules.DetectedFault
@@ -282,7 +283,10 @@ class LiveCoachingSession(
     }
 
     fun processFrame(rawFrame: PoseFrame, currentPoseFps: Double = 30.0): LiveFrameOutcome {
-        val smoothed = smoother.smooth(rawFrame)
+        // POSE-13 / SEG-8 (M_RDL2): drop upside-down skeleton glitch frames on standing lifts before One-Euro smoothing,
+        // while keeping the untouched rawFrame in recordedFrames (REC-4).
+        val frameForSmoothing = PoseGlitchFilter.dropInvertedStandingTorso(rawFrame, liftType, thresholds)
+        val smoothed = smoother.smooth(frameForSmoothing)
         if (firstFrameMs == null) {
             firstFrameMs = smoothed.timestampMs
             // The app says "Recording." as the first frame arrives; a notice waits for it (TRK-6/TRK-7)

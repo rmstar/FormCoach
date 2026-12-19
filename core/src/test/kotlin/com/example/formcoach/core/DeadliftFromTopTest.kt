@@ -12,6 +12,8 @@ import com.example.formcoach.core.live.LiveCompletedSetSummary
 import com.example.formcoach.core.live.LiveFrameOutcome
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.PoseGlitchFilter
+import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.LiftStateMachine
 import com.example.formcoach.core.state.SetLocalizer
@@ -703,25 +705,145 @@ class DeadliftFromTopTest {
         assertTrue(allowed.notices.isEmpty())
     }
 
-    // ---- Only the live coach ----
+    // ---- After-set RDL from the top (M_RDL2) ----
 
     @Test
-    fun `SEG-8 the pass after the set does not count from the top`() {
-        val frames = rdl(reps = 3, depth = 0.9)
-        assertFalse("off unless asked for", LiftStateMachine(LiftType.DEADLIFT).deadliftFromTopEnabled)
-        val afterSet = SetLocalizer.localizeAndSegment(
+    fun `SEG-8 REC-2 REC-3 the pass after the set counts RDLs from the top by default, keeps rep 1 in trim, and respects the switch`() {
+        // 5 s standing before rep 1 so we verify trim starts ~2 s before rep 1 instead of chopping rep 1 off.
+        val frames = moves(stand(5.0), *List(3) { rep(depth = 0.65) }.flatten().toTypedArray(), stand(4.0))
+        assertFalse("LiftStateMachine defaults off unless asked for", LiftStateMachine(LiftType.DEADLIFT).deadliftFromTopEnabled)
+
+        val afterSetOn = SetLocalizer.localizeAndSegment(
             rawFrames = frames,
             liftType = LiftType.DEADLIFT,
             profileHeightCm = 175.0,
             thresholds = ThresholdConfig.DEFAULTS,
             overrideScalePxPerCm = spec.scalePxPerCm
         )
-        assertTrue(afterSet.stateMachineSnapshot.completedReps.none { it.startedFromTop })
-        assertEquals(
-            "the same reps as the live coach without the top start",
-            run(frames, coach(fromTop = false)).reps.map { it.counted to it.startedFromTop },
-            afterSet.stateMachineSnapshot.completedReps.map { it.counted to it.startedFromTop }
+        val countedOn = afterSetOn.stateMachineSnapshot.completedReps.filter { it.counted && !it.isFailedRep }
+        assertEquals("all 3 RDL reps counted after the set", 3, countedOn.size)
+        assertTrue("all counted from the top", countedOn.all { it.startedFromTop })
+        val rep1Start = countedOn.first().phaseTimestamps.repStartMs
+        val rep3End = countedOn.last().phaseTimestamps.repEndMs
+        assertTrue(
+            "trim keeps full lead-in before rep 1: trimStart=${afterSetOn.requestedTrimStartRawMs}, rep1Start=$rep1Start",
+            afterSetOn.requestedTrimStartRawMs <= rep1Start - 1_500L
         )
+        assertTrue(
+            "trim keeps full lead-out after last rep: trimEnd=${afterSetOn.requestedTrimEndRawMs}, rep3End=$rep3End",
+            afterSetOn.requestedTrimEndRawMs >= rep3End + 1_500L
+        )
+
+        // Floor deadlift stays floor-only (0 reps startedFromTop, identical to switch off).
+        val floorFrames = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3, leadInSec = 4.0, leadOutSec = 4.0)
+        )
+        val floorOn = SetLocalizer.localizeAndSegment(floorFrames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = spec.scalePxPerCm)
+        val floorOff = SetLocalizer.localizeAndSegment(
+            floorFrames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = spec.scalePxPerCm,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("segOfflineDeadliftFromTopEnabled", 0.0)
+        )
+        assertEquals(3, floorOn.stateMachineSnapshot.repCount)
+        assertTrue("floor deadlift stays floor-counted", floorOn.stateMachineSnapshot.completedReps.none { it.startedFromTop })
+        assertEquals(floorOff.stateMachineSnapshot.repCount, floorOn.stateMachineSnapshot.repCount)
+        assertEquals(floorOff.requestedTrimStartRawMs, floorOn.requestedTrimStartRawMs)
+        assertEquals(floorOff.requestedTrimEndRawMs, floorOn.requestedTrimEndRawMs)
+
+        // With the Settings switch off, SetLocalizer behaves as floor-only (pre-M_RDL2).
+        val afterSetOff = SetLocalizer.localizeAndSegment(
+            rawFrames = rdl(reps = 3, depth = 0.9),
+            liftType = LiftType.DEADLIFT,
+            profileHeightCm = 175.0,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("segOfflineDeadliftFromTopEnabled", 0.0),
+            overrideScalePxPerCm = spec.scalePxPerCm
+        )
+        assertTrue(afterSetOff.stateMachineSnapshot.completedReps.none { it.startedFromTop })
+        assertEquals(
+            "matches live coach without top start when switch off",
+            run(rdl(reps = 3, depth = 0.9), coach(fromTop = false)).reps.map { it.counted to it.startedFromTop },
+            afterSetOff.stateMachineSnapshot.completedReps.map { it.counted to it.startedFromTop }
+        )
+    }
+
+    @Test
+    fun `POSE-13 SEG-8 upside-down torso glitch frames at RDL bottom are dropped live and offline without dropping the rep`() {
+        // Reproduces Dec 17 9:29 PM RDL (set 136 rep 6): MediaPipe flips shoulders 30+ cm below hips and wrists
+        // 40 cm lower for 4 frames around the bottom turn, which previously spiked depthCm past barWasPutDown.
+        val clean = moves(stand(1.5), *List(6) { rep(depth = 0.65) }.flatten().toTypedArray(), stand(2.0))
+        val baselineLoc = SetLocalizer.localizeAndSegment(clean, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = spec.scalePxPerCm)
+        val rep6Bottom = baselineLoc.stateMachineSnapshot.completedReps[5].phaseTimestamps.bottomMs!!
+
+        // Flip shoulders below hips and drop wrists 45 cm on 4 frames bracketing rep 6's bottom (alternating + consecutive,
+        // matching the exact pattern in set 136 that bypassed PoseGlitchFilter's neighbor median).
+        val glitchTs = clean.filter { it.timestampMs in (rep6Bottom - 140L)..(rep6Bottom + 140L) }
+            .filterIndexed { idx, _ -> idx in setOf(0, 2, 4, 5) }
+            .map { it.timestampMs }
+            .toSet()
+        assertTrue("injected 4 glitch frames", glitchTs.size >= 4)
+
+        val glitched = clean.map { f ->
+            if (f.timestampMs !in glitchTs) f else {
+                val dyNorm = (45.0 * spec.scalePxPerCm) / f.frameHeightPx
+                val updated = f.imageLandmarks.mapIndexed { i, lm ->
+                    when (i) {
+                        LandmarkIndex.LEFT_SHOULDER.index, LandmarkIndex.RIGHT_SHOULDER.index ->
+                            lm.copy(y = (f.imageLandmark(LandmarkIndex.LEFT_HIP).y + 0.14).coerceAtMost(0.98))
+                        LandmarkIndex.LEFT_WRIST.index, LandmarkIndex.RIGHT_WRIST.index ->
+                            lm.copy(y = (lm.y + dyNorm).coerceAtMost(0.98))
+                        else -> lm
+                    }
+                }
+                f.copy(imageLandmarks = updated)
+            }
+        }
+
+        // Verify isInvertedStandingTorso fires on the glitched frame for DEADLIFT, never for BENCH_PRESS, and never
+        // when disabled (segGlitchMaxTorsoInvertSin = 0.0).
+        val sampleGlitch = glitched.first { it.timestampMs in glitchTs }
+        assertTrue(PoseGlitchFilter.isInvertedStandingTorso(sampleGlitch, LiftType.DEADLIFT))
+        assertFalse(PoseGlitchFilter.isInvertedStandingTorso(sampleGlitch, LiftType.BENCH_PRESS))
+        assertFalse(
+            PoseGlitchFilter.isInvertedStandingTorso(
+                sampleGlitch, LiftType.DEADLIFT, ThresholdConfig.DEFAULTS.withOverride("segGlitchMaxTorsoInvertSin", 0.0)
+            )
+        )
+        // Normal deep RDL bottom (clean) is never marked inverted.
+        val sampleCleanBottom = clean.first { it.timestampMs == rep6Bottom }
+        assertFalse(PoseGlitchFilter.isInvertedStandingTorso(sampleCleanBottom, LiftType.DEADLIFT))
+
+        // With glitch filter disabled: reproduces the exact set 136 failure (rep 6 dropped as barWasPutDown -> 5 reps).
+        val filterOff = ThresholdConfig.DEFAULTS.withOverride("segGlitchMaxTorsoInvertSin", 0.0)
+        val liveNoFilter = run(glitched, coach(thresholds = filterOff))
+        assertEquals("reproducer: without inverted-torso drop, live drops rep 6", 5, liveNoFilter.repCount)
+        val offNoFilter = SetLocalizer.localizeAndSegment(glitched, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = spec.scalePxPerCm, thresholds = filterOff)
+        assertEquals("reproducer: without inverted-torso drop, offline drops rep 6", 5, offNoFilter.stateMachineSnapshot.repCount)
+
+        // With M_RDL2 default filter: BOTH live and offline keep all 6 reps cleanly!
+        val liveFixed = run(glitched)
+        assertEquals("live keeps all 6 reps", listOf("1", "2", "3", "4", "5", "6"), liveFixed.counts)
+        val offFixed = SetLocalizer.localizeAndSegment(glitched, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = spec.scalePxPerCm)
+        assertEquals("offline keeps all 6 reps", 6, offFixed.stateMachineSnapshot.repCount)
+        assertTrue("rep 6 ROM stays normal (<50 cm)", offFixed.stateMachineSnapshot.completedReps.last().romCm < 50.0)
+    }
+
+    @Test
+    fun `SEG-8 CUE-7 top-start RDL positives never praise off-the-floor mechanics`() {
+        val rdlPos = FaultDisplayNames.positiveHighlightsForSet(
+            liftType = LiftType.DEADLIFT,
+            repCount = 6,
+            detectedFaultIds = emptySet(),
+            notMeasuredFaultIds = setOf(RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID)
+        )
+        assertTrue("still produces a neutral highlight", rdlPos.isNotEmpty())
+        assertTrue("never mentions pulling off the floor: $rdlPos", rdlPos.none { it.contains("floor", ignoreCase = true) })
+
+        val floorPos = FaultDisplayNames.positiveHighlightsForSet(
+            liftType = LiftType.DEADLIFT,
+            repCount = 6,
+            detectedFaultIds = emptySet(),
+            notMeasuredFaultIds = emptySet()
+        )
+        assertTrue("floor deadlift keeps floor positives: $floorPos", floorPos.any { it.contains("floor", ignoreCase = true) })
     }
 
     // ---- DEV-9 ----
@@ -787,7 +909,9 @@ class DeadliftFromTopTest {
             "segTopMinRepSec" to (0.6 to "s"),
             "segTopNearBottomBandCm" to (8.0 to "cm"),
             "segTopFloorRestSec" to (1.7 to "s"),
-            "segTopPutDownDeeperCm" to (12.0 to "cm")
+            "segTopPutDownDeeperCm" to (12.0 to "cm"),
+            "segOfflineDeadliftFromTopEnabled" to (1.0 to "ratio"),
+            "segGlitchMaxTorsoInvertSin" to (0.55 to "ratio")
         )
         for ((key, want) in expected) {
             val d = byKey.getValue(key)

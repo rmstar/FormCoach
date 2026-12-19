@@ -1,5 +1,6 @@
 package com.example.formcoach.core.pose
 
+import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.ThresholdConfig
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -33,13 +34,48 @@ object PoseGlitchFilter {
         val torsoLengthPx: Double get() = hypot(shoulderX - hipX, shoulderY - hipY)
     }
 
+    /**
+     * POSE-13 / SEG-8 (M_RDL2): true when a standing-lift frame shows an upside-down pose-tracker glitch where the
+     * shoulders drop well below the hips (`(shoulderY - hipY) / torsoLenPx > segGlitchMaxTorsoInvertSin`).
+     * Never fires on [LiftType.BENCH_PRESS] or when `segGlitchMaxTorsoInvertSin <= 0.0`.
+     */
+    fun isInvertedStandingTorso(
+        frame: PoseFrame,
+        liftType: LiftType,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Boolean {
+        val maxSin = thresholds.segGlitchMaxTorsoInvertSin
+        if (liftType == LiftType.BENCH_PRESS || maxSin <= 0.0) return false
+        val sample = torsoSampleOf(frame, thresholds) ?: return false
+        val torsoLen = sample.torsoLengthPx
+        if (torsoLen < 10.0) return false
+        // Image y increases downward: positive (shoulderY - hipY) means shoulders are below hips.
+        return (sample.shoulderY - sample.hipY) / torsoLen > maxSin
+    }
+
+    /**
+     * POSE-13 / SEG-8 (M_RDL2): replaces a single inverted-torso standing-lift frame with "no pose" before smoothing,
+     * usable frame-by-frame in both live and offline pipelines without lookahead latency.
+     */
+    fun dropInvertedStandingTorso(
+        frame: PoseFrame,
+        liftType: LiftType,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): PoseFrame = if (isInvertedStandingTorso(frame, liftType, thresholds)) frame.asNoPose() else frame
+
     fun dropGlitchFrames(
         frames: List<PoseFrame>,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        liftType: LiftType? = null
     ): List<PoseFrame> {
-        val glitchIndices = glitchFrameIndices(frames, thresholds)
-        if (glitchIndices.isEmpty()) return frames
-        return frames.mapIndexed { i, frame -> if (i in glitchIndices) frame.asNoPose() else frame }
+        val uprightCleaned = if (liftType != null) {
+            frames.map { dropInvertedStandingTorso(it, liftType, thresholds) }
+        } else {
+            frames
+        }
+        val glitchIndices = glitchFrameIndices(uprightCleaned, thresholds)
+        if (glitchIndices.isEmpty()) return uprightCleaned
+        return uprightCleaned.mapIndexed { i, frame -> if (i in glitchIndices) frame.asNoPose() else frame }
     }
 
     fun glitchFrameIndices(

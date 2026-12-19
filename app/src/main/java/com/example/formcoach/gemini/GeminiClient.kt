@@ -29,6 +29,7 @@ import com.example.formcoach.core.gemini.StreamingSummaryExtractor
 import com.example.formcoach.core.gemini.UsageMetadata
 import com.example.formcoach.core.gemini.ValidatedIssue
 import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.rules.SetRuleEvaluation
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.rules.SquatHeelsNotMeasured
@@ -358,7 +359,7 @@ object RulesOnlyReportBuilder {
         }
 
         val allDetectedFaultIds = (groupedByFaultId.keys + ruleEvaluation.setLevelFaults.map { it.faultId }).toSet()
-        // DPT-4 / M_CUE2: squat depth, heels, and lockout are not praised when the phone did not measure them
+        // DPT-4 / M_CUE2 / M_RDL2: unmeasured squat checks and top-start RDLs are not praised for skipped checks
         val notMeasuredFaultIds = buildSet {
             if (ruleEvaluation.repEvaluations.any { SquatDepthNotMeasured.appliesTo(it.notEvaluated) }) {
                 add(SquatDepthNotMeasured.FAULT_ID)
@@ -368,6 +369,9 @@ object RulesOnlyReportBuilder {
             }
             if (ruleEvaluation.repEvaluations.any { SquatLockoutNotMeasured.appliesTo(it.notEvaluated) }) {
                 add(SquatLockoutNotMeasured.FAULT_ID)
+            }
+            if (ruleEvaluation.repEvaluations.any { r -> r.notEvaluated.any { it.reason == RulesEngine.COUNTED_FROM_TOP_REASON } }) {
+                add(RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID)
             }
         }
         val positives = FaultDisplayNames.positiveHighlightsForSet(

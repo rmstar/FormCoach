@@ -132,6 +132,7 @@ object RulesEngine {
     /** SEG-8: what a rep counted from the top (an RDL) carries in place of the deadlift's form checks. */
     const val COUNTED_FROM_TOP_NOT_EVALUATED_ID = "DL"
     const val COUNTED_FROM_TOP_REASON = "counted_from_top"
+    const val COUNTED_FROM_TOP_STORED_ENTRY = "$COUNTED_FROM_TOP_NOT_EVALUATED_ID:$COUNTED_FROM_TOP_REASON"
 
     fun evaluateSetupWindow(
         setupFrames: List<PoseFrame>,

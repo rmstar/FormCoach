@@ -82,9 +82,9 @@ object SetLocalizer {
 
         val sanitizedRawFrames = sanitizeMonotonicRecordingFrames(rawFrames)
 
-        // Frames where the tracker briefly put the skeleton somewhere else are treated as "no pose" (POSE-13),
-        // so a single misplaced frame can never look like a lockout or a failed rep.
-        val trackedRawFrames = PoseGlitchFilter.dropGlitchFrames(sanitizedRawFrames, thresholds)
+        // Frames where the tracker briefly put the skeleton somewhere else — or flipped a standing torso upside down
+        // (M_RDL2, POSE-13 / SEG-8) — are treated as "no pose" before smoothing so glitches never poison rep ROM or lockout.
+        val trackedRawFrames = PoseGlitchFilter.dropGlitchFrames(sanitizedRawFrames, thresholds, liftType)
 
         val smoother = PoseFrameSmoother(thresholds)
         val smoothedFrames = trackedRawFrames.map { smoother.smooth(it) }
@@ -111,7 +111,8 @@ object SetLocalizer {
             profileHeightCm = profileHeightCm,
             calibratedRomCm = calibratedRomCm,
             thresholds = thresholds,
-            requireGreenFramingToArm = false
+            requireGreenFramingToArm = false,
+            deadliftFromTopEnabled = thresholds.offlineDeadliftFromTopEnabled
         )
 
         smoothedFrames.forEach { stateMachine.processFrame(it) }

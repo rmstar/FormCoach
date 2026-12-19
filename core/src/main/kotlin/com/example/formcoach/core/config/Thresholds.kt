@@ -486,6 +486,13 @@ data class SegmentationRefinementThresholds(
     /** Glitch frames: neighbours further away in time than this are not compared. */
     val segGlitchWindowSec: Double = 0.25,
     /**
+     * POSE-13 / SEG-8 (M_RDL2): dimensionless downward torso-inversion limit `(shoulderY - hipY) / torsoLenPx` for
+     * standing lifts (`liftType != BENCH_PRESS`; `0.0` disables). Frames where the shoulders drop below the hips by
+     * more than this sine (> ~33° below horizontal at 0.55) are upside-down pose-tracker glitches (e.g. RDL bottom
+     * skeleton flips at 0.73–0.98 vs <= 0.37 on real deep RDLs) and are dropped before smoothing both live and offline.
+     */
+    val segGlitchMaxTorsoInvertSin: Double = 0.55,
+    /**
      * SEG-7 failed squat rep: the hips must drop back by at least this fraction of the height they had risen
      * out of the bottom. A small dip at the sticking point (or tracking jitter) is not a failed rep.
      */
@@ -580,6 +587,11 @@ data class SegmentationRefinementThresholds(
     val segTopFloorRestSec: Double = 1.7,
     /** SEG-8: a descent this much deeper than the set's reps from the top is the bar being put down, not a rep. */
     val segTopPutDownDeeperCm: Double = 12.0,
+    /**
+     * SEG-8 / REC-2 / REC-3 (M_RDL2): 1.0 (default) enables top-start RDL segmentation in [SetLocalizer] after the set
+     * so rep 1 is counted and kept inside the trimmed video; 0.0 restores floor-only post-set segmentation.
+     */
+    val segOfflineDeadliftFromTopEnabled: Double = 1.0,
     /**
      * POSE-13 / SEG-2 (CUE-7): maximum plausible vertical bench-press bar travel (cm). Higher median rep ROM
      * indicates straight-on/foreshortened knee-flip wrist corruption and converts the set to count-only.
@@ -1084,6 +1096,7 @@ data class ThresholdConfig(
         "segGlitchMaxDeviationToTorso" to segGlitchMaxDeviationToTorso,
         "segGlitchNeighborFrames" to segGlitchNeighborFrames,
         "segGlitchWindowSec" to segGlitchWindowSec,
+        "segGlitchMaxTorsoInvertSin" to segGlitchMaxTorsoInvertSin,
         "segFailedRepMinDropFraction" to segFailedRepMinDropFraction,
         "segMissedRepMinTravelFraction" to segMissedRepMinTravelFraction,
         "segMissedRepMinRiseFraction" to segMissedRepMinRiseFraction,
@@ -1110,6 +1123,7 @@ data class ThresholdConfig(
         "segTopNearBottomBandCm" to segTopNearBottomBandCm,
         "segTopFloorRestSec" to segTopFloorRestSec,
         "segTopPutDownDeeperCm" to segTopPutDownDeeperCm,
+        "segOfflineDeadliftFromTopEnabled" to segOfflineDeadliftFromTopEnabled,
         "segBenchMaxPlausibleRomCm" to segBenchMaxPlausibleRomCm,
         "segGlitchMinReferenceHeightRatio" to segGlitchMinReferenceHeightRatio,
         "segBarProxyMaxWristYDiffRatio" to segBarProxyMaxWristYDiffRatio,
@@ -1245,6 +1259,7 @@ data class ThresholdConfig(
     val segGlitchMaxDeviationToTorso: Double get() = segRefinement.segGlitchMaxDeviationToTorso
     val segGlitchNeighborFrames: Double get() = segRefinement.segGlitchNeighborFrames
     val segGlitchWindowSec: Double get() = segRefinement.segGlitchWindowSec
+    val segGlitchMaxTorsoInvertSin: Double get() = segRefinement.segGlitchMaxTorsoInvertSin
     val segFailedRepMinDropFraction: Double get() = segRefinement.segFailedRepMinDropFraction
     val segMissedRepMinTravelFraction: Double get() = segRefinement.segMissedRepMinTravelFraction
     val segMissedRepMinRiseFraction: Double get() = segRefinement.segMissedRepMinRiseFraction
@@ -1271,6 +1286,9 @@ data class ThresholdConfig(
     val segTopNearBottomBandCm: Double get() = segRefinement.segTopNearBottomBandCm
     val segTopFloorRestSec: Double get() = segRefinement.segTopFloorRestSec
     val segTopPutDownDeeperCm: Double get() = segRefinement.segTopPutDownDeeperCm
+    val segOfflineDeadliftFromTopEnabled: Double get() = segRefinement.segOfflineDeadliftFromTopEnabled
+    /** SEG-8 (M_RDL2): true when post-set [SetLocalizer] segments top-start RDLs ([segOfflineDeadliftFromTopEnabled] >= 0.5). */
+    val offlineDeadliftFromTopEnabled: Boolean get() = segOfflineDeadliftFromTopEnabled >= 0.5
     val segBenchMaxPlausibleRomCm: Double get() = segRefinement.segBenchMaxPlausibleRomCm
     val segGlitchMinReferenceHeightRatio: Double get() = segRefinement.segGlitchMinReferenceHeightRatio
     val segBarProxyMaxWristYDiffRatio: Double get() = segRefinement.segBarProxyMaxWristYDiffRatio
@@ -1539,6 +1557,7 @@ data class ThresholdConfig(
                     segGlitchMaxDeviationToTorso = map["segGlitchMaxDeviationToTorso"] ?: d.segRefinement.segGlitchMaxDeviationToTorso,
                     segGlitchNeighborFrames = map["segGlitchNeighborFrames"] ?: d.segRefinement.segGlitchNeighborFrames,
                     segGlitchWindowSec = map["segGlitchWindowSec"] ?: d.segRefinement.segGlitchWindowSec,
+                    segGlitchMaxTorsoInvertSin = map["segGlitchMaxTorsoInvertSin"] ?: d.segRefinement.segGlitchMaxTorsoInvertSin,
                     segFailedRepMinDropFraction = map["segFailedRepMinDropFraction"] ?: d.segRefinement.segFailedRepMinDropFraction,
                     segMissedRepMinTravelFraction = map["segMissedRepMinTravelFraction"]
                         ?: d.segRefinement.segMissedRepMinTravelFraction,
@@ -1568,6 +1587,7 @@ data class ThresholdConfig(
                     segTopNearBottomBandCm = map["segTopNearBottomBandCm"] ?: d.segRefinement.segTopNearBottomBandCm,
                     segTopFloorRestSec = map["segTopFloorRestSec"] ?: d.segRefinement.segTopFloorRestSec,
                     segTopPutDownDeeperCm = map["segTopPutDownDeeperCm"] ?: d.segRefinement.segTopPutDownDeeperCm,
+                    segOfflineDeadliftFromTopEnabled = map["segOfflineDeadliftFromTopEnabled"] ?: d.segRefinement.segOfflineDeadliftFromTopEnabled,
                     segBenchMaxPlausibleRomCm = map["segBenchMaxPlausibleRomCm"] ?: d.segRefinement.segBenchMaxPlausibleRomCm,
                     segGlitchMinReferenceHeightRatio = map["segGlitchMinReferenceHeightRatio"] ?: d.segRefinement.segGlitchMinReferenceHeightRatio,
                     segBarProxyMaxWristYDiffRatio = map["segBarProxyMaxWristYDiffRatio"] ?: d.segRefinement.segBarProxyMaxWristYDiffRatio,

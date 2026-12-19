@@ -2932,7 +2932,7 @@ fun PostSetReviewScreen(
                 val lt = runCatching {
                     LiftType.valueOf(reviewState.setEntity?.lift ?: "DEADLIFT")
                 }.getOrDefault(LiftType.DEADLIFT)
-                // DPT-4 / M_CUE2: squat depth, heels, and lockout are not praised when the phone did not measure them
+                // DPT-4 / M_CUE2 / M_RDL2: unmeasured squat checks and top-start RDLs are not praised for skipped checks
                 val notMeasuredFaultIds = buildSet {
                     if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatDepthNotMeasured.STORED_ENTRY}\"") }) {
                         add(SquatDepthNotMeasured.FAULT_ID)
@@ -2942,6 +2942,9 @@ fun PostSetReviewScreen(
                     }
                     if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${SquatLockoutNotMeasured.STORED_ENTRY}\"") }) {
                         add(SquatLockoutNotMeasured.FAULT_ID)
+                    }
+                    if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${RulesEngine.COUNTED_FROM_TOP_STORED_ENTRY}\"") }) {
+                        add(RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID)
                     }
                 }
                 FaultDisplayNames.positiveHighlightsForSet(lt, countedCount, measuredFaultIdsInSet, notMeasuredFaultIds)
@@ -4818,7 +4821,8 @@ fun PostSetReviewScreen(
                         val depthNotMeasured = rep.counted && SquatDepthNotMeasured.appliesToStored(storedNotEval)
                         val heelsNotMeasured = rep.counted && SquatHeelsNotMeasured.appliesToStored(storedNotEval)
                         val lockoutNotMeasured = rep.counted && SquatLockoutNotMeasured.appliesToStored(storedNotEval)
-                        val anyCheckNotMeasured = depthNotMeasured || heelsNotMeasured || lockoutNotMeasured
+                        val countedFromTop = rep.counted && RulesEngine.COUNTED_FROM_TOP_STORED_ENTRY in storedNotEval
+                        val anyCheckNotMeasured = depthNotMeasured || heelsNotMeasured || lockoutNotMeasured || countedFromTop
                         val heelsAndLockoutLine = RepCardDepthTexts.heelsAndLockoutLine(heelsNotMeasured, lockoutNotMeasured)
                         // CUE-10: the rep card only quotes a cue that was actually spoken during the set
                         val matchingCue = reviewState.cueLogs.firstOrNull { log ->
