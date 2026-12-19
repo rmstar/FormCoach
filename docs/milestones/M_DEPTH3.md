@@ -76,13 +76,19 @@ Run through the exact production `M_DEPTH3` code path (`OfflinePosePass.reanalyz
 
 ---
 
-## 4. Not Run
+## 4. Pixel 9 Install & Not Run
 
-1. **Pixel 9 install & live check** — awaiting owner approval before installing `M_DEPTH3` APK (`versionCode = 13`, no DB migration). Manual steps once approved:
-   - Pull pre-install DB + DataStore backup via `phone_pull.py` (force-stop first).
-   - `adb install --no-streaming -r app-debug-m_depth3.apk`.
-   - Open Dec 17 9:51 PM (`set 141`, side view) to confirm `"Depth: high (AI review)"` on reps 1–5; open Dec 17 9:59 PM (`set 143`, side view) to confirm `"Depth: not measured"` with no false high flags; open Dec 17 9:46 PM (`set 140`, behind view) to confirm `review_rear_view_depth_note` and `"Depth: not measured"` on all reps.
-   - Pull post-install DB + DataStore backup and verify 0 crashes and 0 user-data diffs across all tables.
+### Pixel 9 Install (2026-12-18 11:39 PM, owner-approved)
+- **Device:** Pixel 9 (`adb-4B080DLAQ001CS-iLCVOc._adb-tls-connect._tcp`), APK `scratch/m_depth3/app-debug-m_depth3.apk` (`263,144,397` bytes, `versionCode = 13`, SHA-256 `9fe9a31981839b7dce36a49feca3efa215359675dccd21ff7003768e26c0b90b`).
+- **Backups:** `scratch/m_depth3/phone_before_install` (force-stopped before pull; `integrity: ok`, `15` tables, `136` sets, `281` reviews, `max set id = 145`, `636` files) and `scratch/m_depth3/phone_after_install` (force-stopped after launch & pull).
+- **Install & cold launch:** `adb install --no-streaming -r` -> `Success` (`lastUpdateTime=2026-12-18 23:39:43`, no DB migration). Cold launch `am start -W -n com.example.formcoach/.MainActivity` -> `Status: ok`, `TotalTime: 1564 ms`, PID `18983` alive after 5 s; `0` crashes/ANRs in `logcat -d -t "12-18 23:39:15.000"` (`scratch/m_depth3/logcat_install.txt`).
+- **Post-install DB & Settings diff:** `settings` byte-identical (`52,765 -> 52,765` bytes); `integrity: ok`; `135` of `136` sets completely unchanged. On newly recorded `set 144` (2026-12-18 22:55:35), the routine first-launch offline landmark-only history repair (`repair_logic_version_set_144 = 25`, `PLT-7`, `$0.00`, zero Gemini calls) ran automatically, producing identical reps (`[(1, 1, 68.32), (2, 1, 55.57), (3, 1, 63.7), (4, 1, 52.19), (4, 0, 39.77)]`), identical `rules-only` summary and carried-over `UnknownHostException` notice (`coach_reports` row `292`, `281 -> 282`), `video_duration`/`trimmed_end` `35357 -> 35367` ms, and 2 refreshed snippet files (`636 -> 638`). App left force-stopped cleanly.
+
+### Not Run
+1. **On-device visual spot-check of `DPT-6` screens** — the Pixel 9 was asleep/locked (`mDreamingLockscreen=true`, `trusted=false`) during install. Manual steps once unlocked:
+   - Open Dec 17 9:51 PM (`set 141`, side view) -> Details tab -> confirm `"Depth: high (AI review)"` (amber) on reps 1–5.
+   - Open Dec 17 9:59 PM (`set 143`, side view) -> Details tab -> confirm `"Depth: not measured"` on all reps with no false high flags.
+   - Open Dec 17 9:46 PM (`set 140`, behind view) -> confirm `"Depth can't be judged from this camera angle — film from the side for a depth check."` and `"Depth: not measured"` on all reps.
 2. **`:app:connectedDebugAndroidTest`** — not run on the owner's personal Pixel 9 to preserve live user data; UI and pipeline integration verified via Robolectric (`232/232`).
 
 ---
