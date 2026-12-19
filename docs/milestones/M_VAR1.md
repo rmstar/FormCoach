@@ -85,3 +85,14 @@ All eight gates run together with `--rerun-tasks --no-daemon` (`BUILD SUCCESSFUL
 ## 5. Open PRD Section 19 items encountered
 
 - None new (uses existing workout timestamps and AI `detected_variant` schema).
+
+---
+
+## 6. Pixel 9 install & Dec 7 6:12 PM squat fix (2026-12-18)
+
+Owner approved installing `M_VAR1` and switching Dec 7 6:12 PM squat (`set 106`) from `BOX_BARBELL` to `HIGH_BAR` on 2026-12-18 at 7:32 PM.
+
+- **Install:** `adb install --no-streaming -r scratch/m_var1/app-debug-m_var1.apk` (`versionCode = 13`, SHA-256 `a17f6500c08b6c8da7a7b4854d656cd4353a284ee7c327ed5c7f1cfb758f52e8`) onto Pixel 9 (`4B080DLAQ001CS`, `lastUpdateTime=2026-12-18 19:33:36`). Pre-install backup `scratch/m_var1/phone_before_install` (0 diffs vs `scratch/m_rdl2/phone_after_repair`), cold launch for 8 s with 0 crashes (`scratch/m_var1/logcat_install.txt`), force-stopped cleanly, post-install backup `scratch/m_var1/phone_after_install`:
+  - **`MIGRATION_12_13` live verification:** schema upgraded `12 -> 13`, `PRAGMA integrity_check = ok`, added nullable `sets.ai_suggested_variant` (`0` non-null across all `134` sets), **0 user-data diffs** across all 14 user tables (only `room_master_table` updated), **0 files added/removed** (`639` in `files/sets`), DataStore byte-identical (`52,765` bytes).
+- **Dec 7 6:12 PM squat (`set 106`) fix:** Switched via the app's own **Change variation** sheet from `Box Squat` (`BOX_BARBELL`) to `High Bar Squat` (`HIGH_BAR`). Post-fix backup `scratch/m_var1/phone_after_set106` vs `phone_after_install`: only `sets` row `106` changed (`variant: BOX_BARBELL -> HIGH_BAR`, `variant_user_selected: 0 -> 1`), 0 other table/file/settings changes, app left force-stopped cleanly.
+
