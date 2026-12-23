@@ -317,6 +317,8 @@ object FramingEvaluator {
             !sideViewDetected && liftType == LiftType.OVERHEAD_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->
                 "Front/rear view — tracking bar tilt & lockout symmetry (use 70°–90° side view for bar path & layback)."
             !sideViewDetected -> "Rotate toward a 70°–90° side view for best joint-angle accuracy."
+            !barRegionVisible && liftType == LiftType.OVERHEAD_PRESS ->
+                "Step back or tilt phone slightly up to leave room above your head for full overhead lockout."
             !distanceOk -> if (heightRatio < thresholds.frmMinStandingHeightRatio) {
                 "Move the phone closer (2.5–4 m)."
             } else {
@@ -406,22 +408,7 @@ object FramingEvaluator {
                 ankle.visibility >= thresholds.frmMinVisibility &&
                     (1.0 - ankle.y) >= thresholds.frmBottomMarginRatio
             }
-            LiftType.OVERHEAD_PRESS -> {
-                val nose = frame.imageLandmark(LandmarkIndex.NOSE)
-                val shoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
-                val wrist = frame.imageLandmark(SideLandmarkIndices.wrist(nearSide))
-                val measuredReachPx = Geometry.measuredArmSegmentReachPx(frame, nearSide, thresholds)
-                val approxArmLenNorm = when {
-                    torsoLenPx > 10.0 && measuredReachPx != null ->
-                        (maxOf(torsoLenPx * 0.48, minOf(measuredReachPx, torsoLenPx * 0.62))) / frame.frameHeightPx.coerceAtLeast(1)
-                    torsoLenPx > 10.0 ->
-                        (torsoLenPx * 0.48) / frame.frameHeightPx.coerceAtLeast(1)
-                    else ->
-                        hypot(shoulder.x - wrist.x, shoulder.y - wrist.y).coerceAtLeast(0.10)
-                }
-                val requiredTopClearance = thresholds.frmOhpClearanceArmLengths * approxArmLenNorm
-                nose.visibility >= thresholds.frmMinVisibility && nose.y >= requiredTopClearance
-            }
+            LiftType.OVERHEAD_PRESS -> hasOverheadPressHeadroom(frame, nearSide, torsoLenPx, thresholds)
             LiftType.BENCH_PRESS -> {
                 val shoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
                 val hip = frame.imageLandmark(SideLandmarkIndices.hip(nearSide))
@@ -438,5 +425,51 @@ object FramingEvaluator {
                     approxLockoutTopY >= thresholds.frmFrameMarginRatio * 0.5
             }
         }
+    }
+
+    /**
+     * FRM-6 (M_FRM2): true when there is enough space above the lifter's nose for full overhead press lockout
+     * including a standard 45 cm plate. Combines the legacy arm-length clearance check with the torso-ratio
+     * threshold `frmOhpMinHeadroomTorsoRatio` (0.0 disables the torso-ratio floor).
+     */
+    fun hasOverheadPressHeadroom(
+        frame: PoseFrame,
+        nearSide: BodySide,
+        torsoLenPx: Double,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Boolean {
+        val nose = frame.imageLandmark(LandmarkIndex.NOSE)
+        if (nose.visibility < thresholds.frmMinVisibility || !nose.y.isFinite()) return false
+        val frameH = frame.frameHeightPx.coerceAtLeast(1)
+        val shoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(nearSide))
+        val wrist = frame.imageLandmark(SideLandmarkIndices.wrist(nearSide))
+        val measuredReachPx = Geometry.measuredArmSegmentReachPx(frame, nearSide, thresholds)
+        val approxArmLenNorm = when {
+            torsoLenPx > 10.0 && measuredReachPx != null ->
+                (maxOf(torsoLenPx * 0.48, minOf(measuredReachPx, torsoLenPx * 0.62))) / frameH
+            torsoLenPx > 10.0 ->
+                (torsoLenPx * 0.48) / frameH
+            else ->
+                hypot(shoulder.x - wrist.x, shoulder.y - wrist.y).coerceAtLeast(0.10)
+        }
+        val legacyRequired = thresholds.frmOhpClearanceArmLengths * approxArmLenNorm
+        val ratio = thresholds.frmOhpMinHeadroomTorsoRatio
+        val torsoRequired = if (ratio.isFinite() && ratio > 0.0 && torsoLenPx > 10.0 && frame.frameHeightPx > 0) {
+            (ratio * torsoLenPx) / frame.frameHeightPx
+        } else {
+            0.0
+        }
+        return nose.y >= maxOf(legacyRequired, torsoRequired)
+    }
+
+    /** Pixel distance between the shoulder midpoint and hip midpoint in [frame]. */
+    fun torsoLengthPx(frame: PoseFrame): Double {
+        val ls = frame.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+        val rs = frame.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+        val lh = frame.imageLandmark(LandmarkIndex.LEFT_HIP)
+        val rh = frame.imageLandmark(LandmarkIndex.RIGHT_HIP)
+        val dx = ((ls.x + rs.x) - (lh.x + rh.x)) * 0.5 * frame.frameWidthPx
+        val dy = ((ls.y + rs.y) - (lh.y + rh.y)) * 0.5 * frame.frameHeightPx
+        return hypot(dx, dy)
     }
 }

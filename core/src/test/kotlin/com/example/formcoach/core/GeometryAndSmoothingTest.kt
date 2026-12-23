@@ -218,7 +218,12 @@ class GeometryAndSmoothingTest {
     fun `FramingEvaluator validates FRM-1 through FRM-6 across lifts and flags bad framing`() {
         for (lift in LiftType.entries) {
             val viewAngle = if (lift == LiftType.BENCH_PRESS) CameraViewAngle.OBLIQUE else CameraViewAngle.SIDE
-            val spec = SyntheticSetSpec(liftType = lift, cameraViewAngle = viewAngle, repCount = 1)
+            val spec = if (lift == LiftType.OVERHEAD_PRESS) {
+                // FRM-6 (M_FRM2): realistic portrait phone frame leaving overhead headroom for 45 cm plates at lockout.
+                SyntheticSetSpec(liftType = lift, cameraViewAngle = viewAngle, repCount = 1, frameWidthPx = 720, frameHeightPx = 1280, scalePxPerCm = 4.3)
+            } else {
+                SyntheticSetSpec(liftType = lift, cameraViewAngle = viewAngle, repCount = 1)
+            }
             val frame = SyntheticLiftGenerator.generateRawFrames(spec).first()
             val status = FramingEvaluator.evaluate(frame, lift, BodySide.LEFT)
             assertTrue("Expected green framing for $lift ($viewAngle), got $status", status.allPassed)

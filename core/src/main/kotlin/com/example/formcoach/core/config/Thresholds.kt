@@ -799,6 +799,8 @@ data class ThresholdConfig(
     val frmBacklightMinSubjectToBgRatio: Double = 0.55,
     val frmBottomMarginRatio: Double = 0.10,
     val frmOhpClearanceArmLengths: Double = 1.2,
+    /** FRM-6 (M_FRM2): minimum standing headroom above nose divided by torso length for overhead press (0.0 uses legacy arm-length check only). */
+    val frmOhpMinHeadroomTorsoRatio: Double = 2.0,
     val frmFrontViewMinShoulderTorsoRatio: Double = 0.55,
 
     // Section 5.3 Pose pipeline (POSE-3..7)
@@ -966,6 +968,7 @@ data class ThresholdConfig(
         "frmBacklightMinSubjectToBgRatio" to frmBacklightMinSubjectToBgRatio,
         "frmBottomMarginRatio" to frmBottomMarginRatio,
         "frmOhpClearanceArmLengths" to frmOhpClearanceArmLengths,
+        "frmOhpMinHeadroomTorsoRatio" to frmOhpMinHeadroomTorsoRatio,
         "frmFrontViewMinShoulderTorsoRatio" to frmFrontViewMinShoulderTorsoRatio,
         "oneEuroMinCutoff" to oneEuroMinCutoff,
         "oneEuroBeta" to oneEuroBeta,
@@ -1503,6 +1506,7 @@ data class ThresholdConfig(
                 frmBacklightMinSubjectToBgRatio = map["frmBacklightMinSubjectToBgRatio"] ?: d.frmBacklightMinSubjectToBgRatio,
                 frmBottomMarginRatio = map["frmBottomMarginRatio"] ?: d.frmBottomMarginRatio,
                 frmOhpClearanceArmLengths = map["frmOhpClearanceArmLengths"] ?: d.frmOhpClearanceArmLengths,
+                frmOhpMinHeadroomTorsoRatio = map["frmOhpMinHeadroomTorsoRatio"] ?: d.frmOhpMinHeadroomTorsoRatio,
                 frmFrontViewMinShoulderTorsoRatio = map["frmFrontViewMinShoulderTorsoRatio"] ?: d.frmFrontViewMinShoulderTorsoRatio,
                 oneEuroMinCutoff = map["oneEuroMinCutoff"] ?: d.oneEuroMinCutoff,
                 oneEuroBeta = map["oneEuroBeta"] ?: d.oneEuroBeta,

@@ -67,6 +67,9 @@ object TrackingCheck {
     const val SQUAT_SIDE_ON_MESSAGE =
         "I can see you standing. From the side, the plates may hide you as you squat. " +
             "Check that your hips and knees stay visible at the bottom."
+    const val OHP_LOW_HEADROOM_MESSAGE =
+        "I can see you, but there isn't enough room above your head for the press. " +
+            "Step back or tilt the phone up so the plates stay in the picture."
     const val BENCH_STRAIGHT_ON_MESSAGE =
         "Camera is straight on. Move it to a 45 degree angle toward your feet so knees and plates stay out of the way."
     const val BENCH_SIDE_ON_MESSAGE =
@@ -135,6 +138,43 @@ object TrackingCheck {
                 SquatVariantClassifier.dominantViewAngle(upright, thresholds) == CameraViewAngle.SIDE
             ) {
                 return TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, SQUAT_SIDE_ON_MESSAGE)
+            }
+        }
+        // FRM-6 / TRK-3 (M_FRM2): warn before an overhead press when standing headroom above the head is too tight
+        // for full lockout and 45 cm plates. Advisory GOOD verdict matching SQUAT_SIDE_ON_MESSAGE; does not block
+        // counting, form cues, or override a missing-body/hidden-part warning.
+        if (liftType == LiftType.OVERHEAD_PRESS &&
+            thresholds.frmOhpMinHeadroomTorsoRatio.isFinite() &&
+            thresholds.frmOhpMinHeadroomTorsoRatio > 0.0
+        ) {
+            val tracked = window.filter { it.numPosesDetected > 0 && it.frameWidthPx > 0 && it.frameHeightPx > 0 }
+            val minVis = thresholds.frmMinVisibility
+            val standing = tracked.filter { f ->
+                val nose = f.imageLandmark(LandmarkIndex.NOSE)
+                val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+                val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+                val lh = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+                val rh = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+                if (nose.visibility < minVis ||
+                    (ls.visibility < minVis && rs.visibility < minVis) ||
+                    (lh.visibility < minVis && rh.visibility < minVis)
+                ) return@filter false
+                val dxPx = kotlin.math.abs(((ls.x + rs.x) - (lh.x + rh.x)) * 0.5 * f.frameWidthPx)
+                val dyPx = kotlin.math.abs(((ls.y + rs.y) - (lh.y + rh.y)) * 0.5 * f.frameHeightPx)
+                if (dyPx <= dxPx || kotlin.math.hypot(dxPx, dyPx) <= 10.0) return@filter false
+                val visibleWrists = listOf(LandmarkIndex.LEFT_WRIST, LandmarkIndex.RIGHT_WRIST)
+                    .map { f.imageLandmark(it) }
+                    .filter { it.visibility >= minVis && it.y.isFinite() }
+                // Skip frames where both visible hands are already pressed overhead above the nose.
+                visibleWrists.isEmpty() || visibleWrists.maxOf { it.y } >= nose.y - 0.05
+            }
+            if (tracked.isNotEmpty() && standing.size.toDouble() / tracked.size >= minSeen) {
+                val lowCount = standing.count { f ->
+                    !FramingEvaluator.hasOverheadPressHeadroom(f, BodySide.LEFT, FramingEvaluator.torsoLengthPx(f), thresholds)
+                }
+                if (lowCount.toDouble() / standing.size >= minSeen) {
+                    return TrackingCheckResult(TrackingCheckVerdict.GOOD, emptyList(), seen, OHP_LOW_HEADROOM_MESSAGE)
+                }
             }
         }
         // Bench press straight-on head/foot view causes foreground knees to corrupt wrist tracking, while

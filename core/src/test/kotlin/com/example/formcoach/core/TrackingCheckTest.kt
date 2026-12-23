@@ -128,7 +128,12 @@ class TrackingCheckTest {
         for (lift in LiftType.values()) {
             val result = TrackingCheck.evaluateBeforeSet(startPosition(lift), lift)
             assertEquals("$lift", TrackingCheckVerdict.GOOD, result.verdict)
-            assertEquals(if (lift == LiftType.BACK_SQUAT) sideSquatMessage else "Tracking looks good.", result.message)
+            val expectedMsg = when (lift) {
+                LiftType.BACK_SQUAT -> sideSquatMessage
+                LiftType.OVERHEAD_PRESS -> TrackingCheck.OHP_LOW_HEADROOM_MESSAGE
+                else -> "Tracking looks good."
+            }
+            assertEquals(expectedMsg, result.message)
             assertTrue(result.hiddenParts.isEmpty())
             assertEquals(TrackingCheck.requiredParts(lift).toSet(), result.seenFraction.keys)
             assertTrue(result.seenFraction.values.all { it == 1.0 })

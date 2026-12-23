@@ -329,15 +329,15 @@ class OverheadPressRulesAndLiveTest {
         )
         assertFalse("1-frame landmark spike must not trigger OP-1", spikedEval.faults.any { it.faultId == "OP-1" })
 
-        // 5. FRM-6 overhead lockout clearance check rejects clipped top headroom
+        // 5. FRM-6 overhead lockout clearance check rejects clipped top headroom (portrait 720x1280 leaves room for 45 cm plate)
         val cleanSetupFrame = SyntheticLiftGenerator.generateRawFrames(
-            SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 1)
+            SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 1, frameWidthPx = 720, frameHeightPx = 1280)
         ).first()
         val greenFraming = FramingEvaluator.evaluate(cleanSetupFrame, LiftType.OVERHEAD_PRESS, BodySide.LEFT)
         assertTrue(greenFraming.barRegionVisible)
 
         val shiftedUpLandmarks = cleanSetupFrame.imageLandmarks.map { lm ->
-            lm.copy(y = (lm.y - 0.11).coerceAtLeast(0.06))
+            lm.copy(y = (lm.y - 0.35).coerceAtLeast(0.06))
         }
         val clippedTopFrame = cleanSetupFrame.copy(imageLandmarks = shiftedUpLandmarks)
         val clippedFraming = FramingEvaluator.evaluate(clippedTopFrame, LiftType.OVERHEAD_PRESS, BodySide.LEFT)
