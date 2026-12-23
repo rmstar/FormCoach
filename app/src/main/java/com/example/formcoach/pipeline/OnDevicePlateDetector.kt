@@ -11,6 +11,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.pose.OfflinePlateSelector
 import com.example.formcoach.core.pose.PlateCandidateFrameQueue
+import com.example.formcoach.core.pose.PlateFaceMatch
 import com.example.formcoach.core.pose.PlateFaceMatcher
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.RawPlateDetection
@@ -103,7 +104,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
             }
 
             var bestOverall: ScoredPlateCandidate? = null
-            var bestFaceMatched = false
+            var bestFaceMatch: PlateFaceMatch? = null
             var bestTimestampRawMs = candidateTimestampsRawMs.first()
             val startAllNs = System.nanoTime()
             val videoAspectWOverH = dispW.toDouble() / dispH.coerceAtLeast(1).toDouble()
@@ -146,6 +147,12 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                         }
                     }
 
+                    val rescueScore = thresholds.pltOfflineFaceRescueMinScore
+                    val decodeMinScore = if (PlateFaceMatcher.isAnyEnabled(thresholds) && rescueScore.isFinite() && rescueScore > 0.0) {
+                        min(thresholds.pltOfflineMinScore, rescueScore)
+                    } else {
+                        thresholds.pltOfflineMinScore
+                    }
                     val decoded = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatData), inputShape).use { tensor ->
                         session.run(mapOf(INPUT_NAME to tensor)).use { result ->
                             val logitsOut = flattenLogits(result.get(0).value)
@@ -155,7 +162,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                                 predBoxes = boxesOut,
                                 contentWidthPx = copyW,
                                 contentHeightPx = copyH,
-                                minScore = thresholds.pltOfflineMinScore
+                                minScore = decodeMinScore
                             )
                         }
                     }
@@ -188,16 +195,48 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                     if (selection.emptiedByChecks) {
                         frameQueue.retryLater(candRawMs)
                     }
+                    val neighbors = listOfNotNull(prevPixels, nextPixels)
                     val frameBest = selection.best
                     if (frameBest != null && (bestOverall == null || frameBest.rank > bestOverall.rank)) {
-                        bestOverall = frameBest
-                        bestTimestampRawMs = candRawMs
                         // Reuse the two motion frames; no extra decode, media storage or network request.
-                        bestFaceMatched = PlateFaceMatcher.matchesMovingFace(
-                            frameBest.detection, bw, bh, currPx, listOfNotNull(prevPixels, nextPixels), thresholds
+                        val match = PlateFaceMatcher.identifyMovingFace(
+                            frameBest.detection, bw, bh, currPx, neighbors, thresholds
                         )
-                        if (OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds)) {
+                        if (match != null || bestFaceMatch == null || OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds)) {
+                            bestOverall = frameBest
+                            bestTimestampRawMs = candRawMs
+                            bestFaceMatch = match
+                        }
+                        if (OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds) &&
+                            (bestFaceMatch != null || frameBest.detection.heightFrac >= 0.14)
+                        ) {
                             break
+                        }
+                    }
+                    // PLT-23: Visual-face-only rescue for small change plates below D-FINE's primary score/motion gate
+                    // or occluded by an oversized low-confidence sleeve box.
+                    if (bestFaceMatch == null &&
+                        (bestOverall == null || !OfflinePlateSelector.shouldEarlyExit(bestOverall, thresholds))
+                    ) {
+                        val rescueList = OfflinePlateSelector.selectFaceRescueCandidates(
+                            candidates = withMotion,
+                            imageWidthPx = bw,
+                            imageHeightPx = bh,
+                            thresholds = thresholds,
+                            lifterJoints = lifterJoints,
+                            poseScaleNormPerCm = poseScaleNormPerCm,
+                            poseSizeReliable = poseSizeReliable,
+                            primaryBox = bestOverall?.detection
+                        )
+                        for (cand in rescueList) {
+                            val match = PlateFaceMatcher.identifyMovingFace(cand, bw, bh, currPx, neighbors, thresholds)
+                            if (match != null) {
+                                val rank = cand.score * min(cand.motionEnergy, 35.0) * (0.6 + 2.5 * cand.heightFrac)
+                                bestOverall = ScoredPlateCandidate(cand, rank)
+                                bestTimestampRawMs = candRawMs
+                                bestFaceMatch = match
+                                break
+                            }
                         }
                     }
                 } finally {
@@ -222,7 +261,8 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                 poseSizeReliable = poseSizeReliable,
                 thresholds = thresholds
             )
-            if (bestFaceMatched) PlateFaceMatcher.applyCalibration(anchor, thresholds) else anchor
+            val matched = bestFaceMatch
+            if (matched != null) PlateFaceMatcher.applyMatch(anchor, matched, thresholds) else anchor
         } catch (t: Throwable) {
             Log.w(TAG, "Offline D-FINE plate detection failed on ${videoFile.name}", t)
             null

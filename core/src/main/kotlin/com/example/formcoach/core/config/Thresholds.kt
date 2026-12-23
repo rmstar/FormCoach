@@ -383,6 +383,16 @@ data class ReviewOverlayThresholds(
     val pltOfflineSmallPlateBelowCm: Double = 30.0,
     /** PLT-15: calibration for a verified Kensui 5 lb face. Set zero to disable. */
     val pltFaceDiameterCm: Double = 20.5,
+    /** PLT-14 / PLT-23: maximum offline D-FINE box width as a fraction of frame width (0.0 falls back to legacy 0.34). */
+    val pltOfflineMaxBoxWidthFrac: Double = 0.38,
+    /** PLT-23: lower D-FINE score floor used only for visual-face-confirmed small-plate rescue when no primary box hits (0.0 disables). */
+    val pltOfflineFaceRescueMinScore: Double = 0.18,
+    /** PLT-23: minimum motion energy for visual-face-confirmed small-plate rescue (0.0 uses pltOfflineMinMotionEnergy). */
+    val pltOfflineFaceRescueMinMotion: Double = 6.0,
+    /** PLT-23: enable oblique paint-blob ellipse matching when the circular face check misses (>= 0.5 on). */
+    val pltOfflineFaceEllipseEnabled: Double = 1.0,
+    /** PLT-23: calibration for a verified green Kensui 2.5 lb face (cm). Set zero to disable. */
+    val pltOfflineKensui25DiameterCm: Double = 17.0,
     /** PLT-15: minimum resolved face height at detector resolution. */
     val pltFaceMinPixels: Double = 40.0,
     /** PLT-15: minimum blue minus red in the calibrated paint and lettering contrast above the blue background. */
@@ -1130,6 +1140,11 @@ data class ThresholdConfig(
         "pltOfflineDefaultPlateDiameterCm" to pltOfflineDefaultPlateDiameterCm,
         "pltOfflineSmallPlateBelowCm" to pltOfflineSmallPlateBelowCm,
         "pltFaceDiameterCm" to pltFaceDiameterCm,
+        "pltOfflineMaxBoxWidthFrac" to pltOfflineMaxBoxWidthFrac,
+        "pltOfflineFaceRescueMinScore" to pltOfflineFaceRescueMinScore,
+        "pltOfflineFaceRescueMinMotion" to pltOfflineFaceRescueMinMotion,
+        "pltOfflineFaceEllipseEnabled" to pltOfflineFaceEllipseEnabled,
+        "pltOfflineKensui25DiameterCm" to pltOfflineKensui25DiameterCm,
         "pltFaceMinPixels" to pltFaceMinPixels,
         "pltFaceMinChroma" to pltFaceMinChroma,
         "pltFaceMinGreenRatio" to pltFaceMinGreenRatio,
@@ -1312,6 +1327,11 @@ data class ThresholdConfig(
     val pltOfflineDefaultPlateDiameterCm: Double get() = reviewOverlay.pltOfflineDefaultPlateDiameterCm
     val pltOfflineSmallPlateBelowCm: Double get() = reviewOverlay.pltOfflineSmallPlateBelowCm
     val pltFaceDiameterCm: Double get() = reviewOverlay.pltFaceDiameterCm
+    val pltOfflineMaxBoxWidthFrac: Double get() = reviewOverlay.pltOfflineMaxBoxWidthFrac
+    val pltOfflineFaceRescueMinScore: Double get() = reviewOverlay.pltOfflineFaceRescueMinScore
+    val pltOfflineFaceRescueMinMotion: Double get() = reviewOverlay.pltOfflineFaceRescueMinMotion
+    val pltOfflineFaceEllipseEnabled: Double get() = reviewOverlay.pltOfflineFaceEllipseEnabled
+    val pltOfflineKensui25DiameterCm: Double get() = reviewOverlay.pltOfflineKensui25DiameterCm
     val pltFaceMinPixels: Double get() = reviewOverlay.pltFaceMinPixels
     val pltFaceMinChroma: Double get() = reviewOverlay.pltFaceMinChroma
     val pltFaceMinGreenRatio: Double get() = reviewOverlay.pltFaceMinGreenRatio
@@ -1638,6 +1658,11 @@ data class ThresholdConfig(
                     pltOfflineDefaultPlateDiameterCm = map["pltOfflineDefaultPlateDiameterCm"] ?: d.reviewOverlay.pltOfflineDefaultPlateDiameterCm,
                     pltOfflineSmallPlateBelowCm = map["pltOfflineSmallPlateBelowCm"] ?: d.reviewOverlay.pltOfflineSmallPlateBelowCm,
                     pltFaceDiameterCm = map["pltFaceDiameterCm"] ?: d.reviewOverlay.pltFaceDiameterCm,
+                    pltOfflineMaxBoxWidthFrac = map["pltOfflineMaxBoxWidthFrac"] ?: d.reviewOverlay.pltOfflineMaxBoxWidthFrac,
+                    pltOfflineFaceRescueMinScore = map["pltOfflineFaceRescueMinScore"] ?: d.reviewOverlay.pltOfflineFaceRescueMinScore,
+                    pltOfflineFaceRescueMinMotion = map["pltOfflineFaceRescueMinMotion"] ?: d.reviewOverlay.pltOfflineFaceRescueMinMotion,
+                    pltOfflineFaceEllipseEnabled = map["pltOfflineFaceEllipseEnabled"] ?: d.reviewOverlay.pltOfflineFaceEllipseEnabled,
+                    pltOfflineKensui25DiameterCm = map["pltOfflineKensui25DiameterCm"] ?: d.reviewOverlay.pltOfflineKensui25DiameterCm,
                     pltFaceMinPixels = map["pltFaceMinPixels"] ?: d.reviewOverlay.pltFaceMinPixels,
                     pltFaceMinChroma = map["pltFaceMinChroma"] ?: d.reviewOverlay.pltFaceMinChroma,
                     pltFaceMinGreenRatio = map["pltFaceMinGreenRatio"] ?: d.reviewOverlay.pltFaceMinGreenRatio,

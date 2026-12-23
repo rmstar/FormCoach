@@ -183,13 +183,15 @@ object OfflinePlateSelector {
     fun isValidPlateGeometry(
         det: RawPlateDetection,
         imageWidthPx: Int,
-        imageHeightPx: Int
+        imageHeightPx: Int,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): Boolean {
         if (imageWidthPx <= 0 || imageHeightPx <= 0) return false
         val wFrac = det.widthFrac
         val hFrac = det.heightFrac
+        val maxW = thresholds.pltOfflineMaxBoxWidthFrac.takeIf { it.isFinite() && it > 0.0 } ?: MAX_BOX_WIDTH_FRAC
         if (hFrac !in MIN_BOX_HEIGHT_FRAC..MAX_BOX_HEIGHT_FRAC) return false
-        if (wFrac !in MIN_BOX_WIDTH_FRAC..MAX_BOX_WIDTH_FRAC) return false
+        if (wFrac !in MIN_BOX_WIDTH_FRAC..maxW) return false
         val pixAr = (wFrac * imageWidthPx) / (hFrac * imageHeightPx).coerceAtLeast(1.0)
         return pixAr in MIN_PIXEL_ASPECT_RATIO..MAX_PIXEL_ASPECT_RATIO
     }
@@ -302,8 +304,9 @@ object OfflinePlateSelector {
     ): PlateAnchorBox {
         if (!isOnDeviceAnchor(anchor)) return anchor
         // A visually identified face is stronger evidence than a body-derived size estimate.
-        if (anchor.label == PlateFaceMatcher.LABEL && PlateFaceMatcher.enabled(thresholds)) {
-            return anchor.copy(estimatedDiameterCm = thresholds.pltFaceDiameterCm)
+        val visualCm = PlateFaceMatcher.configuredDiameterForLabel(anchor.label, thresholds)
+        if (visualCm != null) {
+            return anchor.copy(estimatedDiameterCm = visualCm)
         }
         return buildOfflineAnchorBox(
             timestampMs = anchor.timestampMs,
@@ -354,7 +357,7 @@ object OfflinePlateSelector {
         for (det in candidates) {
             if (det.score < minScore) continue
             if (det.motionEnergy < minMotion) continue
-            if (!isValidPlateGeometry(det, imageWidthPx, imageHeightPx)) continue
+            if (!isValidPlateGeometry(det, imageWidthPx, imageHeightPx, thresholds)) continue
             val rejection = plateBoxRejection(
                 det.left, det.top, det.right, det.bottom,
                 lifterJoints, poseScaleNormPerCm, poseSizeReliable, thresholds
@@ -378,6 +381,40 @@ object OfflinePlateSelector {
         imageHeightPx: Int,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): ScoredPlateCandidate? = selectMovingPlateInFrame(candidates, imageWidthPx, imageHeightPx, thresholds).best
+
+    /**
+     * PLT-23: Lower-confidence / slightly slower candidates eligible ONLY for visual-face-confirmed small-plate
+     * rescue (never accepted on D-FINE score alone). When [primaryBox] is present, rejects tiny candidates strictly
+     * smaller than `65%` of [primaryBox]'s height so an inner change plate never replaces an outer 45 cm bumper.
+     */
+    fun selectFaceRescueCandidates(
+        candidates: List<RawPlateDetection>,
+        imageWidthPx: Int,
+        imageHeightPx: Int,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        lifterJoints: LifterJointPoints? = null,
+        poseScaleNormPerCm: Double? = null,
+        poseSizeReliable: Boolean = false,
+        primaryBox: RawPlateDetection? = null
+    ): List<RawPlateDetection> {
+        val minScore = thresholds.pltOfflineFaceRescueMinScore
+        if (!minScore.isFinite() || minScore <= 0.0 || !PlateFaceMatcher.isAnyEnabled(thresholds)) return emptyList()
+        val minMotion = thresholds.pltOfflineFaceRescueMinMotion.takeIf { it.isFinite() && it > 0.0 }
+            ?: thresholds.pltOfflineMinMotionEnergy
+        val minHeightFrac = primaryBox?.let { it.heightFrac * 0.65 } ?: 0.0
+        return candidates
+            .filter { det ->
+                det.score >= minScore &&
+                    det.motionEnergy >= minMotion &&
+                    det.heightFrac >= minHeightFrac &&
+                    isValidPlateGeometry(det, imageWidthPx, imageHeightPx, thresholds) &&
+                    plateBoxRejection(
+                        det.left, det.top, det.right, det.bottom,
+                        lifterJoints, poseScaleNormPerCm, poseSizeReliable, thresholds
+                    ) == null
+            }
+            .sortedByDescending { it.score * min(it.motionEnergy, 35.0) }
+    }
 
     /** Returns true when a single frame already has a crisp, high-motion plate hit and no more frames need scanning. */
     fun shouldEarlyExit(
