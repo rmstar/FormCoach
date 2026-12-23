@@ -496,9 +496,11 @@ fun FormCoachApp(
     var reviewBackTargetName by rememberSaveable { mutableStateOf(AppScreen.HOME.name) }
     val reviewBackTarget = runCatching { AppScreen.valueOf(reviewBackTargetName) }.getOrDefault(AppScreen.HOME)
     val currentScreen = runCatching { AppScreen.valueOf(savedScreenName) }.getOrDefault(AppScreen.HOME)
+    DisposableEffect(controller) {
+        controller.setReviewVisible(currentScreen == AppScreen.POST_SET_REVIEW)
+        onDispose { controller.setReviewVisible(false) }
+    }
     LaunchedEffect(currentScreen, appSettings.voiceCommandsEnabled) {
-        controller.isUserOnActiveCoachingOrReviewScreen =
-            currentScreen == AppScreen.FRAMING_AND_ACTIVE_SET || currentScreen == AppScreen.POST_SET_REVIEW
         if (currentScreen != AppScreen.FRAMING_AND_ACTIVE_SET && currentScreen != AppScreen.POST_SET_REVIEW) {
             controller.voiceCommandSource.updateListeningState(
                 voiceCommandsEnabled = appSettings.voiceCommandsEnabled,
@@ -511,6 +513,8 @@ fun FormCoachApp(
     }
 
     fun navigateTo(screen: AppScreen) {
+        // Invalidate speech synchronously, before the next camera or countdown can start.
+        controller.setReviewVisible(screen == AppScreen.POST_SET_REVIEW)
         savedScreenName = screen.name
     }
 
@@ -640,31 +644,16 @@ fun FormCoachApp(
                             controller.rememberCountingOnlyNotice(liveSummary.countingOnlyNotice)
                             initialReviewTab = 0
                             reviewBackTargetName = AppScreen.HOME.name
-                            if (controller.preferLiveCameraByDefault) {
-                                // Navigate immediately & finalize + analyze on controller SupervisorJob scope so sets are never orphaned
-                                var measuredVideoStartOffsetMs = 0L
-                                controller.startBackgroundLiveSetAnalysis(
-                                    liveSummary = liveSummary,
-                                    rawVideoFile = recordedVideoFile,
-                                    beforeAnalyze = finalizeAndReadVideoOffsetMs?.let { finalize ->
-                                        {
-                                            measuredVideoStartOffsetMs = finalize()
-                                        }
-                                    },
-                                    videoStartOffsetMsProvider = { measuredVideoStartOffsetMs }
-                                )
-                                navigateTo(AppScreen.POST_SET_REVIEW)
-                            } else {
-                                scope.launch {
-                                    val videoStartOffsetMs = finalizeAndReadVideoOffsetMs?.invoke() ?: 0L
-                                    controller.executeSetAnalysisFromLiveSummary(
-                                        liveSummary = liveSummary,
-                                        rawVideoFile = recordedVideoFile,
-                                        videoStartOffsetMs = videoStartOffsetMs
-                                    )
-                                    navigateTo(AppScreen.POST_SET_REVIEW)
-                                }
-                            }
+                            navigateTo(AppScreen.POST_SET_REVIEW)
+                            var measuredVideoStartOffsetMs = 0L
+                            controller.startBackgroundLiveSetAnalysis(
+                                liveSummary = liveSummary,
+                                rawVideoFile = recordedVideoFile,
+                                beforeAnalyze = finalizeAndReadVideoOffsetMs?.let { finalize ->
+                                    { measuredVideoStartOffsetMs = finalize() }
+                                },
+                                videoStartOffsetMsProvider = { measuredVideoStartOffsetMs }
+                            )
                         },
                         onFinishAndAnalyzeSet = { liveFrames, recordedVideoFile ->
                             initialReviewTab = 0

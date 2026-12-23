@@ -276,8 +276,43 @@ class FormCoachController(
     private val _lastExportedDiagnosticsFile = MutableStateFlow<File?>(null)
     val lastExportedDiagnosticsFile: StateFlow<File?> = _lastExportedDiagnosticsFile.asStateFlow()
 
-    @Volatile
-    var isUserOnActiveCoachingOrReviewScreen: Boolean = true
+    // GEM-7/17: a result belongs to the review that requested it, not whichever set
+    // is in front when the network returns. Serialize invalidation with speech dispatch.
+    private val reviewLock = Any()
+    private var reviewOwner = Any()
+    private var reviewVisible = true
+
+    fun setReviewVisible(visible: Boolean) = synchronized(reviewLock) {
+        reviewVisible = visible
+        if (!visible) {
+            reviewOwner = Any()
+            summarySpeaker.stop()
+        }
+    }
+
+    private fun beginReview(state: SetReviewDetailState? = null): Any = synchronized(reviewLock) {
+        summarySpeaker.stop()
+        reviewOwner = Any()
+        if (state != null) _reviewDetailState.value = state
+        reviewOwner
+    }
+
+    private fun currentReviewOwner(): Any = synchronized(reviewLock) { reviewOwner }
+
+    private fun summaryCallback(owner: Any, silent: Boolean): (String) -> Unit {
+        var spoken = false
+        return { summary ->
+            synchronized(reviewLock) {
+                if (reviewOwner === owner && summary.isNotBlank()) {
+                    _reviewDetailState.value = _reviewDetailState.value.copy(streamingSummary = summary)
+                    if (reviewVisible && !spoken && !silent) {
+                        spoken = true
+                        summarySpeaker.speakSummaryIfEligible(summary, isUserOnActiveScreen = true, silentMode = false)
+                    }
+                }
+            }
+        }
+    }
 
     init {
         scope.launch {
@@ -452,9 +487,8 @@ class FormCoachController(
         debriefMode: DebriefMode = DebriefMode.DEEP,
         runGeminiDebrief: Boolean = true
     ): ProcessedSetBundle {
-        _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
+        val owner = beginReview(SetReviewDetailState(isAnalyzing = true))
         val setup = _setupState.value
-        var spokeSummaryForSet = false
         val pass = OfflinePosePass(
             context = context,
             database = database,
@@ -483,22 +517,12 @@ class FormCoachController(
                 debriefMode = debriefMode,
                 runGeminiDebrief = runGeminiDebrief
             ),
-            onStreamingSummary = { partialSummary ->
-                _reviewDetailState.value = _reviewDetailState.value.copy(streamingSummary = partialSummary)
-                if (!spokeSummaryForSet && partialSummary.isNotBlank()) {
-                    spokeSummaryForSet = true
-                    summarySpeaker.speakSummaryIfEligible(
-                        summary = partialSummary,
-                        isUserOnActiveScreen = isUserOnActiveCoachingOrReviewScreen,
-                        silentMode = setup.cueTimingMode == CueTimingMode.MODE_C
-                    )
-                }
-            }
+            onStreamingSummary = summaryCallback(owner, setup.cueTimingMode == CueTimingMode.MODE_C)
         )
 
         // FB-4: the AI review saw a different lift; the set is re-run and reviewed again as that lift.
         val liftCorrected = runCatching { pass.correctLiftIfPending(bundle.setId) }.getOrDefault(false)
-        if (liftCorrected) loadSetReview(bundle.setId) else loadSetReview(bundle.setId, bundle)
+        loadOwnedReview(bundle.setId, bundle.takeUnless { liftCorrected }, owner)
         return bundle
     }
 
@@ -515,7 +539,19 @@ class FormCoachController(
         runGeminiDebrief: Boolean = true,
         videoStartOffsetMs: Long = 0L
     ): ProcessedSetBundle {
-        _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
+        return analyzeLiveSet(liveSummary, rawVideoFile, debriefMode, runGeminiDebrief, videoStartOffsetMs,
+            beginReview(SetReviewDetailState(isAnalyzing = true)), _setupState.value)
+    }
+
+    private suspend fun analyzeLiveSet(
+        liveSummary: LiveCompletedSetSummary,
+        rawVideoFile: File?,
+        debriefMode: DebriefMode,
+        runGeminiDebrief: Boolean,
+        videoStartOffsetMs: Long,
+        owner: Any,
+        setup: SetSetupUiState
+    ): ProcessedSetBundle {
         val maxOffsetMs = thresholdsState.value.camMaxVideoStartOffsetMs.toLong().coerceAtLeast(0L)
         val effectiveOffsetMs = if (videoStartOffsetMs in 1L..maxOffsetMs) videoStartOffsetMs else 0L
         val alignedSummary = if (effectiveOffsetMs > 0L) {
@@ -527,7 +563,6 @@ class FormCoachController(
         } else {
             liveSummary
         }
-        val setup = _setupState.value
         val effectiveVideoFile = if (rawVideoFile != null && rawVideoFile.exists()) {
             rawVideoFile
         } else {
@@ -536,7 +571,6 @@ class FormCoachController(
                 VideoProcessor.writeSyntheticTestMp4IfNeeded(it)
             }
         }
-        var spokeSummaryForSet = false
         val pass = OfflinePosePass(
             context = context,
             database = database,
@@ -572,21 +606,11 @@ class FormCoachController(
                 liveFramingDegradedNote = alignedSummary.framingDegradedNote,
                 preferOfflineVideoPosePass = true
             ),
-            onStreamingSummary = { partialSummary ->
-                _reviewDetailState.value = _reviewDetailState.value.copy(streamingSummary = partialSummary)
-                if (!spokeSummaryForSet && partialSummary.isNotBlank()) {
-                    spokeSummaryForSet = true
-                    summarySpeaker.speakSummaryIfEligible(
-                        summary = partialSummary,
-                        isUserOnActiveScreen = isUserOnActiveCoachingOrReviewScreen,
-                        silentMode = setup.cueTimingMode == CueTimingMode.MODE_C
-                    )
-                }
-            }
+            onStreamingSummary = summaryCallback(owner, setup.cueTimingMode == CueTimingMode.MODE_C)
         )
         // FB-4: the AI review saw a different lift; the set is re-run and reviewed again as that lift.
         val liftCorrected = runCatching { pass.correctLiftIfPending(bundle.setId) }.getOrDefault(false)
-        if (liftCorrected) loadSetReview(bundle.setId) else loadSetReview(bundle.setId, bundle)
+        loadOwnedReview(bundle.setId, bundle.takeUnless { liftCorrected }, owner)
         return bundle
     }
 
@@ -602,8 +626,7 @@ class FormCoachController(
         variantOverride: Section19VariantConfig? = null,
         customPromptAddendum: String? = null
     ): CoachReportEntity? {
-        _reviewDetailState.value = _reviewDetailState.value.copy(isAnalyzing = true)
-        var spoke = false
+        val owner = beginReview(_reviewDetailState.value.copy(isAnalyzing = true))
         val pass = OfflinePosePass(
             context = context,
             database = database,
@@ -623,19 +646,9 @@ class FormCoachController(
             overrideAgenticMode = variantOverride?.agenticMode,
             customPromptAddendum = customPromptAddendum,
             trigger = AiReviewTrigger.BUTTON,
-            onStreamingSummary = { partial ->
-                _reviewDetailState.value = _reviewDetailState.value.copy(streamingSummary = partial)
-                if (!spoke && partial.isNotBlank()) {
-                    spoke = true
-                    summarySpeaker.speakSummaryIfEligible(
-                        summary = partial,
-                        isUserOnActiveScreen = isUserOnActiveCoachingOrReviewScreen,
-                        silentMode = appSettingsState.value.cueTimingMode == CueTimingMode.MODE_C
-                    )
-                }
-            }
+            onStreamingSummary = summaryCallback(owner, appSettingsState.value.cueTimingMode == CueTimingMode.MODE_C)
         )
-        loadSetReview(setId, _reviewDetailState.value.processedBundle)
+        loadOwnedReview(setId, _reviewDetailState.value.processedBundle?.takeIf { it.setId == setId }, owner)
         return updatedReport
     }
 
@@ -731,9 +744,10 @@ class FormCoachController(
             val res = pass.reanalyzeExistingSet(setId = set.id, mode = DebriefMode.DEEP, trigger = AiReviewTrigger.QUEUED_UPLOAD)
             if (res != null) drained += 1
         }
+        val owner = currentReviewOwner()
         val currentId = _reviewDetailState.value.setEntity?.id
         if (currentId != null && queued.any { it.id == currentId }) {
-            loadSetReview(currentId)
+            loadOwnedReview(currentId, null, owner)
         }
         return drained
     }
@@ -745,6 +759,7 @@ class FormCoachController(
      * SQLite queries, 15 MB JSON parsing, or video frame decoding.
      */
     fun openSetReviewFast(setId: Long) {
+        val owner = beginReview()
         val fastSet = allSetsState.value.firstOrNull { it.id == setId }
         val fastReps = allRepsState.value.filter { it.setId == setId }.sortedBy { it.repIndex }
         val fastReport = allReportsState.value.firstOrNull { it.setId == setId }
@@ -767,7 +782,7 @@ class FormCoachController(
             referenceGhostSequence = fastGhostSeq
         )
         scope.launch(Dispatchers.IO) {
-            loadSetReview(setId)
+            loadOwnedReview(setId, null, owner)
         }
     }
 
@@ -815,6 +830,14 @@ class FormCoachController(
     }
 
     suspend fun loadSetReview(setId: Long, inMemoryBundle: ProcessedSetBundle? = null) {
+        val owner = synchronized(reviewLock) {
+            if (_reviewDetailState.value.setEntity?.id == setId) reviewOwner else beginReview()
+        }
+        loadOwnedReview(setId, inMemoryBundle, owner)
+    }
+
+    private suspend fun loadOwnedReview(setId: Long, inMemoryBundle: ProcessedSetBundle?, owner: Any) {
+        if (currentReviewOwner() !== owner) return
         inMemoryBundle?.localizedSet?.smoothedFrames?.takeIf { it.isNotEmpty() }?.let {
             landmarkFramesCache[setId] = it
         }
@@ -867,7 +890,7 @@ class FormCoachController(
             ?: landmarkFramesCache[setId].orEmpty()
         val immediateGhost = computeReferenceGhostSequence(setEntity, reps, immediateFrames, activeBaseline)
 
-        _reviewDetailState.value = SetReviewDetailState(
+        val ready = SetReviewDetailState(
             setEntity = setEntity,
             reps = reps,
             cueLogs = cueLogs,
@@ -886,6 +909,10 @@ class FormCoachController(
             comparedWithSetRecordedAtMs = loaded.comparedWithSetRecordedAtMs,
             otherPlateSetsTravelCm = loaded.otherPlateSetsTravelCm
         )
+        synchronized(reviewLock) {
+            if (reviewOwner !== owner) return
+            _reviewDetailState.value = ready
+        }
 
         if (immediateFrames.isEmpty()) {
             val uri = setEntity?.landmarkFileUri
@@ -904,13 +931,15 @@ class FormCoachController(
                 }
                 if (parsed.isNotEmpty()) {
                     landmarkFramesCache[setId] = parsed
-                    val cur = _reviewDetailState.value
-                    if (cur.setEntity?.id == setId) {
-                        val ghost = computeReferenceGhostSequence(cur.setEntity, cur.reps, parsed, cur.activeBaselineEntity)
-                        _reviewDetailState.value = cur.copy(
-                            smoothedFrames = parsed,
-                            referenceGhostSequence = ghost ?: cur.referenceGhostSequence
-                        )
+                    synchronized(reviewLock) {
+                        val cur = _reviewDetailState.value
+                        if (reviewOwner === owner && cur.setEntity?.id == setId) {
+                            val ghost = computeReferenceGhostSequence(cur.setEntity, cur.reps, parsed, cur.activeBaselineEntity)
+                            _reviewDetailState.value = cur.copy(
+                                smoothedFrames = parsed,
+                                referenceGhostSequence = ghost ?: cur.referenceGhostSequence
+                            )
+                        }
                     }
                 }
             }
@@ -1425,6 +1454,7 @@ class FormCoachController(
         askedByVoice: Boolean,
         lookAtVideo: Boolean
     ): FollowUpResponse? {
+        val owner = currentReviewOwner()
         val key = askAiCardKey(issueKey)
         if (_askAiCardStates.value[key]?.pending == true) return null
         val cleanQuestion = FollowUpContract.sanitizeQuestion(question)
@@ -1566,7 +1596,11 @@ class FormCoachController(
                 setAskAiCardState(key, null)
                 // ASK-5: spoken questions get a spoken answer; typed questions stay silent
                 if (askedByVoice && settings.askAiSpeakVoiceAnswers) {
-                    summarySpeaker.speakSummaryIfEligible(summary = answer, isUserOnActiveScreen = true, silentMode = false)
+                    synchronized(reviewLock) {
+                        if (reviewVisible && reviewOwner === owner) {
+                            summarySpeaker.speakSummaryIfEligible(summary = answer, isUserOnActiveScreen = true, silentMode = false)
+                        }
+                    }
                 }
             } else {
                 setAskAiCardState(key, AskAiCardState(error = response.failureReason ?: FollowUpMessages.NO_ANSWER))
@@ -1606,19 +1640,19 @@ class FormCoachController(
         beforeAnalyze: (suspend () -> Unit)? = null,
         videoStartOffsetMsProvider: (() -> Long)? = null
     ) {
-        _reviewDetailState.value = SetReviewDetailState(isAnalyzing = true)
+        // Reserve ownership before CameraX finalization can suspend, not when it returns.
+        val owner = beginReview(SetReviewDetailState(isAnalyzing = true))
+        val setup = _setupState.value
         scope.launch {
             runCatching {
                 beforeAnalyze?.invoke()
                 val videoStartOffsetMs = videoStartOffsetMsProvider?.invoke() ?: 0L
-                executeSetAnalysisFromLiveSummary(
-                    liveSummary = liveSummary,
-                    rawVideoFile = rawVideoFile,
-                    videoStartOffsetMs = videoStartOffsetMs
-                )
+                analyzeLiveSet(liveSummary, rawVideoFile, DebriefMode.DEEP, true, videoStartOffsetMs, owner, setup)
             }.onFailure { err ->
                 android.util.Log.e("FormCoach", "Background live set analysis failed for ${rawVideoFile?.name}", err)
-                _reviewDetailState.value = _reviewDetailState.value.copy(isAnalyzing = false)
+                synchronized(reviewLock) {
+                    if (reviewOwner === owner) _reviewDetailState.value = _reviewDetailState.value.copy(isAnalyzing = false)
+                }
             }
         }
     }
@@ -1791,9 +1825,10 @@ class FormCoachController(
             }
         }
 
+        val owner = currentReviewOwner()
         val openSetId = _reviewDetailState.value.setEntity?.id
         if (openSetId != null) {
-            loadSetReview(openSetId)
+            loadOwnedReview(openSetId, null, owner)
         }
     }
 

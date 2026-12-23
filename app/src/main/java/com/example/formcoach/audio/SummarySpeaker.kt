@@ -67,16 +67,19 @@ class AndroidSummarySpeaker(context: Context) : SummarySpeaker {
                             abandonAudioFocus()
                         }
                     })
-                    ttsReady = true
-                    pendingSummary?.let { queued ->
-                        pendingSummary = null
-                        speakNow(queued)
+                    synchronized(this@AndroidSummarySpeaker) {
+                        ttsReady = true
+                        pendingSummary?.let { queued ->
+                            pendingSummary = null
+                            speakNow(queued)
+                        }
                     }
                 }
             }
         }
     }
 
+    @Synchronized
     override fun speakSummaryIfEligible(
         summary: String,
         isUserOnActiveScreen: Boolean,
@@ -106,6 +109,7 @@ class AndroidSummarySpeaker(context: Context) : SummarySpeaker {
         }
     }
 
+    @Synchronized
     override fun stop() {
         pendingSummary = null
         runCatching { tts?.stop() }
@@ -123,6 +127,7 @@ class FakeSummarySpeaker : SummarySpeaker {
     override val lastSpokenSummaryFlow: StateFlow<String?> = _lastSpoken.asStateFlow()
     val spokenSummaries = mutableListOf<String>()
 
+    @Synchronized
     override fun speakSummaryIfEligible(
         summary: String,
         isUserOnActiveScreen: Boolean,
@@ -134,6 +139,12 @@ class FakeSummarySpeaker : SummarySpeaker {
         }
     }
 
-    override fun stop() = Unit
+    var stopCount = 0
+        private set
+
+    override fun stop() {
+        stopCount++
+        _lastSpoken.value = null
+    }
     override fun shutdown() = Unit
 }

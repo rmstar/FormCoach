@@ -950,7 +950,9 @@ class FormCoachUiFlowRobolectricTest {
 
         // 2. Open Back Squat Camera -> trigger "Coach, start" hands-free voice command!
         composeRule.onNodeWithTag("nav_home").performClick()
+        val stopsBeforeCamera = fakeSpeaker.stopCount
         composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
+        assertTrue("entering the camera silences review audio", fakeSpeaker.stopCount > stopsBeforeCamera)
         composeRule.onNodeWithTag("screen_framing_active_set").assertIsDisplayed()
         composeRule.waitForIdle()
         assertTrue("SpeechRecognizer must listen in FRAMING when voiceCommandsEnabled", fakeVoice.isActivelyListeningFlow.value)
