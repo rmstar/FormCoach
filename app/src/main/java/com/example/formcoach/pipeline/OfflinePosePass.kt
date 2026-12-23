@@ -884,6 +884,7 @@ class OfflinePosePass(
         // Runs even when completely offline (UploadPolicy.NEVER / airplane mode / no API key) via on-device D-FINE ONNX!
         var plateTracked = false
         var plateCountStoodAlone = false
+        var plateEdgeClipped = false
         var plateAnchorJson: String? = null
         val parsedAiForPlate = if (usedGemini) {
             GeminiContract.validateAndParseReport(effectiveRawReportJson, timeMapping)
@@ -923,11 +924,20 @@ class OfflinePosePass(
             plateTracked = attempt.succeeded
             plateAnchorJson = attempt.anchorJson
             plateCountStoodAlone = attempt.plateCountStoodAlone
+            plateEdgeClipped = attempt.plateEdgeClipped
             if (plateTracked) {
                 effectiveCountOnlyReps = 0
                 if (!usedGemini) {
                     effectiveReportDto = RulesOnlyReportBuilder.withPlateMeasurement(
                         effectiveReportDto, request.liftType, attempt.plateRepCount, bodyTimes.size
+                    )
+                    effectiveRawReportJson = json.encodeToString(CoachReportDto.serializer(), effectiveReportDto)
+                }
+            } else if (plateEdgeClipped) {
+                effectiveCountOnlyReps = attempt.plateRepCount
+                if (!usedGemini) {
+                    effectiveReportDto = RulesOnlyReportBuilder.withPlateCountOnly(
+                        effectiveReportDto, request.liftType, attempt.plateRepCount
                     )
                     effectiveRawReportJson = json.encodeToString(CoachReportDto.serializer(), effectiveReportDto)
                 }
@@ -995,7 +1005,8 @@ class OfflinePosePass(
             timeMapping = timeMapping,
             followScore = followScore,
             plateTracked = plateTracked,
-            plateCountStoodAlone = plateCountStoodAlone
+            plateCountStoodAlone = plateCountStoodAlone,
+            plateEdgeClipped = plateEdgeClipped
         )
 
         // 10. Cut 3-6s feedback snippets from stored trimmed clip via TimeBase & compute OVL-7 specs
@@ -1414,7 +1425,9 @@ class OfflinePosePass(
          * PLT-21: whether this pass followed the plate and left its count aside because it stood alone. Null when
          * the pass made no plate attempt (a re-check from the saved landmarks): the set then keeps what it says.
          */
-        plateCountStoodAlone: Boolean? = null
+        plateCountStoodAlone: Boolean? = null,
+        /** PLT-22: whether the plate reached a frame edge during counted reps; null keeps existing stored reason. */
+        plateEdgeClipped: Boolean? = null
     ) {
         val dao = database.dao()
         val set = dao.getSetById(setId) ?: return
@@ -1437,7 +1450,9 @@ class OfflinePosePass(
             aiDetectedLift = if (liftSettled) null else ai?.detectedLift,
             plateTracked = plateTracked,
             plateCountStoodAlone = plateCountStoodAlone
-                ?: (set.analysisReason == SetAnalysisReason.PLATE_COUNT_DIFFERS.name)
+                ?: (set.analysisReason == SetAnalysisReason.PLATE_COUNT_DIFFERS.name),
+            plateEdgeClipped = plateEdgeClipped
+                ?: (set.analysisReason == SetAnalysisReason.PLATE_EDGE_CLIPPED.name)
         )
         dao.updateSet(
             set.copy(
@@ -1692,6 +1707,7 @@ class OfflinePosePass(
         var effectiveValidatedIssues = resp.validatedIssues
         var plateTracked = false
         var plateCountStoodAlone = false
+        var plateEdgeClipped = false
         var plateAnchorJson: String? = setEntity.aiPlateBoxJson
 
         if (resp.usedGemini) {
@@ -1889,15 +1905,22 @@ class OfflinePosePass(
                 )
                 // Even a successful AI review may fail to find the plate again. If neither pass
                 // replaced the stored rows, they still represent the original plate measurement.
-                plateTracked = attempt.succeeded || (!shouldSyncReps && savedPlateReps.isNotEmpty())
+                plateEdgeClipped = attempt.plateEdgeClipped
+                plateTracked = if (plateEdgeClipped) {
+                    false
+                } else {
+                    attempt.succeeded || (!shouldSyncReps && savedPlateReps.isNotEmpty())
+                }
                 plateAnchorJson = attempt.anchorJson ?: plateAnchorJson
                 // PLT-21: the set says so only when the reps it now holds are the body's: they were written again
                 // above, or the set was not plate-measured before. A plate-measured set whose stored count equals
                 // the body's keeps its stored plate reps, as when the plate is not found again.
-                plateCountStoodAlone = attempt.plateCountStoodAlone &&
+                plateCountStoodAlone = !plateEdgeClipped && attempt.plateCountStoodAlone &&
                     (shouldSyncReps || setEntity.analysisSource != SetAnalysisSource.PLATE_TRACKED.name)
                 if (plateTracked) {
                     effectiveCountOnlyReps = 0
+                } else if (plateEdgeClipped) {
+                    effectiveCountOnlyReps = attempt.plateRepCount
                 }
             }
 
@@ -1960,7 +1983,8 @@ class OfflinePosePass(
                 timeMapping = timeMapping,
                 followScore = followScore,
                 plateTracked = plateTracked,
-                plateCountStoodAlone = plateCountStoodAlone
+                plateCountStoodAlone = plateCountStoodAlone,
+                plateEdgeClipped = plateEdgeClipped
             )
         }
         cutAndPersistIssueSnippets(
@@ -2777,6 +2801,17 @@ class OfflinePosePass(
                 )
             )
             null
+        } else if (attempt.plateEdgeClipped) {
+            dao.updateSet(
+                latestSet.copy(
+                    countOnlyReps = attempt.plateRepCount,
+                    analysisSource = SetAnalysisSource.NOT_ANALYZED.name,
+                    analysisReason = SetAnalysisReason.PLATE_EDGE_CLIPPED.name,
+                    aiPlateBoxJson = attempt.anchorJson ?: latestSet.aiPlateBoxJson
+                )
+            )
+            val unit = if (attempt.plateRepCount == 1) "rep" else "reps"
+            "Counted ${attempt.plateRepCount} $unit, but the plate reached the edge of the frame so speed and travel were hidden."
         } else if (attempt.plateCountStoodAlone && bodyKept != null) {
             // PLT-21: the plate was followed, but its count stands alone against body tracking and the AI review.
             val agreedReps = bodyKept.countedRepCount
@@ -2855,7 +2890,9 @@ class OfflinePosePass(
         val failureReason: String? = null,
         /** PLT-21: the plate was followed, but its rep count stood alone against body tracking and the AI review. */
         val plateCountStoodAlone: Boolean = false,
-        /** PLT-21: the reps that plate track counted. */
+        /** PLT-22: the tracked plate reached a frame edge during counted reps; unreliable rep rows were dropped. */
+        val plateEdgeClipped: Boolean = false,
+        /** PLT-21 / PLT-22: the reps that plate track counted. */
         val plateRepCount: Int = 0
     )
 
@@ -2897,7 +2934,8 @@ class OfflinePosePass(
         val anchorJson: String?,
         val failureReason: String? = null,
         val reps: List<PlateTrackedRep> = emptyList(),
-        val searchedMoments: List<Long> = emptyList()
+        val searchedMoments: List<Long> = emptyList(),
+        val edgeClipped: Boolean = false
     )
 
     /** PLT-16: find and follow the plate without updating the set, its reps, or its faults. */
@@ -3150,6 +3188,9 @@ class OfflinePosePass(
             "OfflinePosePass",
             "PlateTrack(set=$setId, lift=$liftType): usable=${tracked.usable} reps=${tracked.reps.size} lock=${tracked.lockedRepFraction} scale=${tracked.scalePxPerCm} (${tracked.scaleSource}) reason=${tracked.rejectionReason}"
         )
+        if (tracked.edgeClipped && tracked.reps.isNotEmpty()) {
+            return PlateMeasurement(anchorJson, tracked.rejectionReason, reps = tracked.reps, edgeClipped = true)
+        }
         if (!tracked.usable || tracked.reps.isEmpty()) {
             return PlateMeasurement(anchorJson, tracked.rejectionReason ?: "low_lock_fraction")
         }
@@ -3233,6 +3274,20 @@ class OfflinePosePass(
         }
 
         val dao = database.dao()
+        if (measurement.edgeClipped) {
+            dao.deleteRepsForSet(setId)
+            android.util.Log.i(
+                "OfflinePosePass",
+                "PlateTrack(set=$setId): edge-clipped (${measurement.failureReason}); keeping ${plateReps.size} count-only reps"
+            )
+            return PlateTrackAttempt(
+                succeeded = false,
+                anchorJson = anchorJson,
+                failureReason = measurement.failureReason ?: "plate_edge_clipped",
+                plateEdgeClipped = true,
+                plateRepCount = plateReps.size
+            )
+        }
         val bestRepIdx = plateReps.maxByOrNull { it.meanConcentricVelocityMpS }?.repIndex ?: 1
         dao.deleteRepsForSet(setId)
         for (ptr in plateReps) {

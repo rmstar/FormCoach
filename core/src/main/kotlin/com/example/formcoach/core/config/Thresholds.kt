@@ -438,6 +438,10 @@ data class ReviewOverlayThresholds(
      * near plate was cropped off-frame and the stored pick sat on the far plate behind the lifter's back.
      */
     val pltReadDeclaredVideoColours: Double = 1.0,
+    /** PLT-22 (M_PLT9): distance (tracking-frame px) from any frame edge within which a locked plate box counts as clipped during a rep. 0 disables. */
+    val pltEdgeClipMarginPx: Double = 1.5,
+    /** PLT-22 (M_PLT9): minimum edge-clipped locked frames inside counted rep windows before dropping speed/travel and keeping rep count only. 0 disables. */
+    val pltEdgeClipMinFrames: Double = 3.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0,
     /**
@@ -1144,6 +1148,8 @@ data class ThresholdConfig(
         "pltCountNeedsSecondCounter" to pltCountNeedsSecondCounter,
         "pltTrackBeforeDebrief" to pltTrackBeforeDebrief,
         "pltReadDeclaredVideoColours" to pltReadDeclaredVideoColours,
+        "pltEdgeClipMarginPx" to pltEdgeClipMarginPx,
+        "pltEdgeClipMinFrames" to pltEdgeClipMinFrames,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemMaxPhaseStills" to gemMaxPhaseStills,
         "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
@@ -1327,6 +1333,8 @@ data class ThresholdConfig(
     val pltTrackBeforeDebrief: Double get() = reviewOverlay.pltTrackBeforeDebrief
     val trackPlateBeforeDebrief: Boolean get() = pltTrackBeforeDebrief >= 0.5
     val pltReadDeclaredVideoColours: Double get() = reviewOverlay.pltReadDeclaredVideoColours
+    val pltEdgeClipMarginPx: Double get() = reviewOverlay.pltEdgeClipMarginPx
+    val pltEdgeClipMinFrames: Double get() = reviewOverlay.pltEdgeClipMinFrames
     /** PLT-20: true while the plate tracker reads a video's frames by the colour range and matrix the video declares. */
     val plateFramesReadAsDeclared: Boolean get() = pltReadDeclaredVideoColours >= 0.5
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
@@ -1651,6 +1659,8 @@ data class ThresholdConfig(
                     pltTrackBeforeDebrief = map["pltTrackBeforeDebrief"] ?: d.reviewOverlay.pltTrackBeforeDebrief,
                     pltReadDeclaredVideoColours = map["pltReadDeclaredVideoColours"]
                         ?: d.reviewOverlay.pltReadDeclaredVideoColours,
+                    pltEdgeClipMarginPx = map["pltEdgeClipMarginPx"] ?: d.reviewOverlay.pltEdgeClipMarginPx,
+                    pltEdgeClipMinFrames = map["pltEdgeClipMinFrames"] ?: d.reviewOverlay.pltEdgeClipMinFrames,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                     gemMaxPhaseStills = map["gemMaxPhaseStills"] ?: d.reviewOverlay.gemMaxPhaseStills,
                     gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,

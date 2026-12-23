@@ -114,6 +114,9 @@ object SetAnalysisNotices {
     /** OPS-5 */
     const val SIZE_UNKNOWN_WHY = "The camera could not judge your size in the picture, so speeds and distances would be wrong"
 
+    /** PLT-22 */
+    const val PLATE_EDGE_CLIPPED_WHY = "The barbell plate reached the edge of the frame during the set, so bar speed and travel would be wrong"
+
     fun decodeRepTimes(raw: String?): List<AiRepTime> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString(ListSerializer(AiRepTime.serializer()), raw) }.getOrDefault(emptyList())
@@ -134,14 +137,18 @@ object SetAnalysisNotices {
         val source = runCatching { SetAnalysisSource.valueOf(set.analysisSource) }.getOrDefault(SetAnalysisSource.MEASURED)
         val reason = runCatching { SetAnalysisReason.valueOf(set.analysisReason) }.getOrDefault(SetAnalysisReason.NONE)
         if (source == SetAnalysisSource.MEASURED || source == SetAnalysisSource.PLATE_TRACKED) return null
+        if (reason == SetAnalysisReason.PLATE_EDGE_CLIPPED) {
+            return "Count only. $PLATE_EDGE_CLIPPED_WHY, so only the rep count is kept."
+        }
         val why = when (reason) {
             SetAnalysisReason.NO_REPS_FOUND -> "The phone could not find your reps in this recording"
             SetAnalysisReason.LIFTER_LOST -> "The camera lost sight of you during the set"
             SetAnalysisReason.SIZE_UNKNOWN -> SIZE_UNKNOWN_WHY
             SetAnalysisReason.AI_COUNT_DIFFERS -> "The AI review counted a different number of reps than the phone measured"
             SetAnalysisReason.DIFFERENT_LIFT -> "The AI review saw a different lift in this video"
-            // PLATE_COUNT_DIFFERS belongs to a set that is measured (handled above); it is named for completeness.
-            SetAnalysisReason.NONE, SetAnalysisReason.PLATE_COUNT_DIFFERS -> "The phone could not measure this set"
+            // PLATE_COUNT_DIFFERS and PLATE_EDGE_CLIPPED are handled above; named here for exhaustiveness.
+            SetAnalysisReason.NONE, SetAnalysisReason.PLATE_COUNT_DIFFERS, SetAnalysisReason.PLATE_EDGE_CLIPPED ->
+                "The phone could not measure this set"
         }
         return if (source == SetAnalysisSource.AI_ESTIMATE) {
             "AI estimate. $why, so the rep count comes from the AI review of the video and nothing was measured."

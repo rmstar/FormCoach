@@ -1648,4 +1648,102 @@ class RemeasureFromPlateRobolectricTest {
         )
         assertEquals(3, dao.getRepsForSet(bundleDropped.setId).count { it.counted })
     }
+
+    @Test
+    fun `PLT-22 edge-clipped plate drops unreliable rep rows and keeps count-only reps across pipeline`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 3, leadOutSec = 0.6)
+        val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val dao = database.dao()
+        val scene = PlateScene(frames, ::shoulderY)
+        val fakeAnchor = PlateAnchorBox(
+            timestampMs = frames[frames.size / 2].timestampMs,
+            left = 0.35, top = 0.25, right = 0.65, bottom = 0.45,
+            isStandard45cm = true, label = "on-device 45cm plate",
+            estimatedDiameterCm = 45.0, diameterConfidence = "HIGH"
+        )
+        scene.finderAnswer = { _, _, _ -> fakeAnchor }
+        val dur = frames.last().timestampMs
+        val mapping = com.example.formcoach.core.time.RecordingTimeMapping(
+            0L, dur, com.example.formcoach.core.time.RestCompressionTable.identity(dur)
+        )
+        val clippedSamples = mutableListOf<com.example.formcoach.core.pose.PlateTrackSample>()
+        val windows = mutableListOf<AiRepTime>()
+        var t = 1000L
+        for (rep in 0 until 3) {
+            val s = t
+            for (i in 0 until 50) {
+                val up = 0.5 * (1.0 - kotlin.math.cos(2.0 * kotlin.math.PI * i / 49.0))
+                val cy = if (rep == 1 && i in 20..28) 45.0 else 260.0 - up * 170.0
+                clippedSamples += com.example.formcoach.core.pose.PlateTrackSample(t, 135.0, cy, 0.9, true)
+                t += 33L
+            }
+            windows += AiRepTime(s, t - 33L)
+            repeat(20) {
+                clippedSamples += com.example.formcoach.core.pose.PlateTrackSample(t, 135.0, 260.0, 0.9, true)
+                t += 33L
+            }
+        }
+        val clippedRunner = object : PlateTrackRunner {
+            override fun extractAnchorJpegBytes(videoFile: File, anchorTimestampRawMs: Long, clipOriginRawMs: Long) = null
+            override fun trackPlate(
+                videoFile: File, anchorBox: PlateAnchorBox, repWindowsRawMs: List<AiRepTime>, liftType: LiftType,
+                clipOriginRawMs: Long, timeMapping: RecordingTimeMapping, thresholds: ThresholdConfig,
+                poseScaleNormPerCm: Double?, poseSizeReliable: Boolean, preferWaveSegmentation: Boolean
+            ): PlateTrackedSetResult = BarbellPlateTracker.extractReps(
+                samples = clippedSamples, repWindowsRawMs = windows, liftType = liftType,
+                plateHeightPx = 90, isStandard45cm = true, timeMapping = mapping, thresholds = thresholds,
+                anchorBox = anchorBox, preferWaveSegmentation = false,
+                frameWidthPx = 270, frameHeightPx = 480, plateWidthPx = 90
+            )
+        }
+        val pass = OfflinePosePass(
+            context = context,
+            database = database,
+            geminiClient = null,
+            settingsRepository = settingsRepo,
+            offlinePlateDetector = scene.finder,
+            plateTrackRunner = clippedRunner
+        )
+        // 1. Offline set end: edge-clipped -> 0 stored RepEntity rows, countOnlyReps = 3, PLATE_EDGE_CLIPPED
+        val bundle = recordOffline(
+            pass, frames, LiftType.OVERHEAD_PRESS, LiftVariant.STRICT_PRESS, spec.scalePxPerCm,
+            "plt22_clipped_ohp.mp4"
+        )
+        val saved = dao.getSetById(bundle.setId)!!
+        assertEquals(0, dao.getRepsForSet(bundle.setId).size)
+        assertEquals(3, saved.countOnlyReps)
+        assertEquals(SetAnalysisSource.NOT_ANALYZED.name, saved.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_EDGE_CLIPPED.name, saved.analysisReason)
+        assertTrue(com.example.formcoach.ui.SetAnalysisNotices.analysisSentence(saved).orEmpty().contains("edge of the frame"))
+        assertTrue(bundle.coachReport.summary.contains("Counted 3 overhead press reps"))
+
+        // 2. Manual re-measure also keeps count-only and returns plain-English notice
+        val msg = pass.trackPlateWithManualAnchor(bundle.setId, fakeAnchor.copy(label = "manual 45cm plate"))
+        assertNotNull(msg)
+        assertTrue(msg!!.contains("Counted 3 reps"))
+        assertEquals(0, dao.getRepsForSet(bundle.setId).size)
+        assertEquals(3, dao.getSetById(bundle.setId)!!.countOnlyReps)
+
+        // 3. Re-analysis with AI review (observedRepCount = 3) preserves NOT_ANALYZED + PLATE_EDGE_CLIPPED + countOnlyReps = 3
+        val fakeAi = FakeGeminiClient().apply { simulatedObservedRepCount = 3 }
+        val passAi = OfflinePosePass(
+            context = context, database = database, geminiClient = fakeAi,
+            settingsRepository = settingsRepo, offlinePlateDetector = scene.finder, plateTrackRunner = clippedRunner
+        )
+        passAi.reanalyzeExistingSet(bundle.setId, DebriefMode.DEEP)
+        val afterAi = dao.getSetById(bundle.setId)!!
+        assertEquals(0, dao.getRepsForSet(bundle.setId).size)
+        assertEquals(3, afterAi.countOnlyReps)
+        assertEquals(SetAnalysisSource.NOT_ANALYZED.name, afterAi.analysisSource)
+        assertEquals(SetAnalysisReason.PLATE_EDGE_CLIPPED.name, afterAi.analysisReason)
+
+        // 4. With switch off (pltEdgeClipMarginPx = 0.0), manual re-measure restores full 3 PLATE_TRACKED reps
+        settingsRepo.updateThreshold("pltEdgeClipMarginPx", 0.0)
+        assertNull(pass.trackPlateWithManualAnchor(bundle.setId, fakeAnchor.copy(label = "manual 45cm plate")))
+        val afterOff = dao.getSetById(bundle.setId)!!
+        assertEquals(3, dao.getRepsForSet(bundle.setId).size)
+        assertEquals(0, afterOff.countOnlyReps)
+        assertEquals(SetAnalysisSource.PLATE_TRACKED.name, afterOff.analysisSource)
+        settingsRepo.updateThreshold("pltEdgeClipMarginPx", 1.5)
+    }
 }

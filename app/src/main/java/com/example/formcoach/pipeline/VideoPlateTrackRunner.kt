@@ -675,7 +675,10 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 anchorBox = anchorBox,
                 poseScaleInTrackFramePxPerCm = poseScaleInTrackPxPerCm,
                 poseSizeReliable = poseSizeReliable,
-                preferWaveSegmentation = preferWaveSegmentation
+                preferWaveSegmentation = preferWaveSegmentation,
+                frameWidthPx = finalSession.frameWidth,
+                frameHeightPx = finalSession.frameHeight,
+                plateWidthPx = finalSession.boxWidthPx
             )
         } finally {
             runCatching { codec?.stop() }
@@ -768,7 +771,10 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 anchorBox = anchorBox,
                 poseScaleInTrackFramePxPerCm = poseScaleInTrackPxPerCm,
                 poseSizeReliable = poseSizeReliable,
-                preferWaveSegmentation = preferWaveSegmentation
+                preferWaveSegmentation = preferWaveSegmentation,
+                frameWidthPx = finalSession.frameWidth,
+                frameHeightPx = finalSession.frameHeight,
+                plateWidthPx = finalSession.boxWidthPx
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Retriever fallback failed for ${videoFile.name}", t)

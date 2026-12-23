@@ -243,6 +243,24 @@ object RulesOnlyReportBuilder {
         )
     }
 
+    /** PLT-22: plate reached a frame edge during counted reps; keep count, leave out speed/travel. */
+    fun withPlateCountOnly(
+        report: CoachReportDto,
+        liftType: LiftType,
+        plateRepCount: Int
+    ): CoachReportDto {
+        val unit = if (plateRepCount == 1) "rep" else "reps"
+        val summary = "Counted $plateRepCount ${liftType.displayName.lowercase()} $unit from the barbell plate. " +
+            "The plate reached the edge of the frame, so bar speed and travel were left out."
+        return report.copy(
+            summary = summary.take(240),
+            positives = listOf("Counted $plateRepCount $unit from the barbell plate."),
+            nextSetFocus = if (report.cameraFeedback.isNullOrBlank()) {
+                "Step back or tilt the phone so the whole plate stays in frame."
+            } else report.nextSetFocus
+        )
+    }
+
     /**
      * SEG-2 count-only fallback: the reps were counted, but nothing about them was measured. The report says
      * so plainly and tells the lifter how to film the next set; it never praises or criticises form.

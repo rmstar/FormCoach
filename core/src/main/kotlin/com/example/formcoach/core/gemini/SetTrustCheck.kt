@@ -43,7 +43,13 @@ enum class SetAnalysisReason {
      * PLT-21: the set is measured from body tracking although the plate was followed. The plate's rep count
      * stood alone against body tracking and the AI review, which agreed, so the body's reps were kept.
      */
-    PLATE_COUNT_DIFFERS
+    PLATE_COUNT_DIFFERS,
+
+    /**
+     * PLT-22: the tracked barbell plate reached a frame edge during counted reps, so bar speed and travel
+     * were dropped while keeping the rep count.
+     */
+    PLATE_EDGE_CLIPPED
 }
 
 /** FB-5/FB-8: one rep the AI review counted, in raw recording time (REC-4). */
@@ -86,7 +92,9 @@ object SetTrustCheck {
         /** PLT-4: true when plate tracking produced usable per-rep measurements for the set. */
         plateTracked: Boolean = false,
         /** PLT-21: true when the plate was followed but its rep count stood alone and the body's reps were kept. */
-        plateCountStoodAlone: Boolean = false
+        plateCountStoodAlone: Boolean = false,
+        /** PLT-22: true when the plate reached a frame edge during counted reps; speed/travel dropped, count kept. */
+        plateEdgeClipped: Boolean = false
     ): SetTrustVerdict {
         val reason = when {
             aiReviewed && aiDetectedLift != null && aiDetectedLift != selectedLift -> SetAnalysisReason.DIFFERENT_LIFT
@@ -95,6 +103,7 @@ object SetTrustCheck {
             keptMeasuredRepCount > 0 && plateCountStoodAlone -> SetAnalysisReason.PLATE_COUNT_DIFFERS
             // Measured reps are shown: the set is measured, whatever the AI counted (its count is a note).
             keptMeasuredRepCount > 0 -> SetAnalysisReason.NONE
+            plateEdgeClipped -> SetAnalysisReason.PLATE_EDGE_CLIPPED
             sizeUnknown -> SetAnalysisReason.SIZE_UNKNOWN
             lifterLost -> SetAnalysisReason.LIFTER_LOST
             measuredRepCount == 0 && lifterSeen -> SetAnalysisReason.NO_REPS_FOUND
@@ -105,6 +114,8 @@ object SetTrustCheck {
         val source = when {
             reason == SetAnalysisReason.NONE -> if (plateTracked && keptMeasuredRepCount > 0) SetAnalysisSource.PLATE_TRACKED else SetAnalysisSource.MEASURED
             reason == SetAnalysisReason.PLATE_COUNT_DIFFERS -> SetAnalysisSource.MEASURED
+            // PLT-22: rep count is kept on-device in countOnlyReps; nothing was measured and it is not an AI estimate.
+            reason == SetAnalysisReason.PLATE_EDGE_CLIPPED -> SetAnalysisSource.NOT_ANALYZED
             // A different lift is settled by re-running the on-device analysis as that lift (FB-4), not here.
             reason == SetAnalysisReason.DIFFERENT_LIFT -> SetAnalysisSource.NOT_ANALYZED
             aiReviewed && aiObservedRepCount != null -> SetAnalysisSource.AI_ESTIMATE

@@ -47,7 +47,7 @@ data class PlateTrackedRep(
     val lockedFraction: Double
 )
 
-/** PLT-4/PLT-5: result of tracking the barbell plate across a set. */
+/** PLT-4/PLT-5/PLT-22: result of tracking the barbell plate across a set. */
 data class PlateTrackedSetResult(
     val reps: List<PlateTrackedRep>,
     val scalePxPerCm: Double,
@@ -55,7 +55,11 @@ data class PlateTrackedSetResult(
     val totalFramesTracked: Int,
     val usable: Boolean,
     val rejectionReason: String? = null,
-    val scaleSource: String = "standard_45cm"
+    val scaleSource: String = "standard_45cm",
+    /** PLT-22: true when the tracked plate box reached a frame edge during counted reps; keep rep count only. */
+    val edgeClipped: Boolean = false,
+    /** PLT-22: number of locked samples inside counted rep windows whose tracked box met the edge-clip margin. */
+    val edgeClippedRepFrames: Int = 0
 )
 
 /** PLT-13: resolved pixel-to-cm scale and where the physical ruler came from. */
@@ -838,7 +842,10 @@ object BarbellPlateTracker {
         anchorBox: PlateAnchorBox? = null,
         poseScaleInTrackFramePxPerCm: Double? = null,
         poseSizeReliable: Boolean = false,
-        preferWaveSegmentation: Boolean = false
+        preferWaveSegmentation: Boolean = false,
+        frameWidthPx: Int = 0,
+        frameHeightPx: Int = 0,
+        plateWidthPx: Int = 0
     ): PlateTrackedSetResult {
         val scaleRes = if (anchorBox != null) {
             resolveScalePxPerCm(
@@ -929,6 +936,12 @@ object BarbellPlateTracker {
         val outReps = mutableListOf<PlateTrackedRep>()
         var totalRepFrames = 0
         var lockedRepFrames = 0
+        var edgeClippedRepFrames = 0
+        val clipMarginPx = thresholds.pltEdgeClipMarginPx
+        val checkEdgeClip = frameWidthPx > 0 && frameHeightPx > 0 && plateWidthPx > 0 &&
+            clipMarginPx.isFinite() && clipMarginPx > 0.0
+        val halfBoxW = plateWidthPx / 2.0
+        val halfBoxH = plateHeightPx / 2.0
 
         for ((idx, rep) in sortedWindows.withIndex()) {
             val sMs = rep.startMs
@@ -966,6 +979,18 @@ object BarbellPlateTracker {
 
             val romCm = (yCm[topIdx] - yCm[botIdx]).coerceAtLeast(0.0)
             if (romCm < 8.0 || topIdx <= botIdx) continue
+
+            if (checkEdgeClip) {
+                for (k in idxs) {
+                    val s = samples[k]
+                    if (!s.locked || !s.centerX.isFinite() || !s.centerY.isFinite()) continue
+                    val minEdge = min(
+                        min(s.centerX - halfBoxW, s.centerY - halfBoxH),
+                        min(frameWidthPx - (s.centerX + halfBoxW), frameHeightPx - (s.centerY + halfBoxH))
+                    )
+                    if (minEdge <= clipMarginPx) edgeClippedRepFrames++
+                }
+            }
 
             // Mean velocity over 10%..90% of upward travel (immune to bottom dwell & lockout pause)
             val seg = (botIdx..topIdx).toList()
@@ -1062,10 +1087,14 @@ object BarbellPlateTracker {
         }
 
         val overallLockedFrac = if (totalRepFrames > 0) lockedRepFrames.toDouble() / totalRepFrames else 0.0
-        val usable = outReps.size == sortedWindows.size && overallLockedFrac >= thresholds.pltMinLockedRepFraction
+        val baseUsable = outReps.size == sortedWindows.size && overallLockedFrac >= thresholds.pltMinLockedRepFraction
+        val minClipFrames = thresholds.pltEdgeClipMinFrames.roundToInt()
+        val edgeClipped = baseUsable && checkEdgeClip && minClipFrames >= 1 && edgeClippedRepFrames >= minClipFrames
+        val usable = baseUsable && !edgeClipped
         val reason = when {
             outReps.size != sortedWindows.size -> "rep_count_mismatch(${outReps.size}/${sortedWindows.size})"
             overallLockedFrac < thresholds.pltMinLockedRepFraction -> "low_lock_fraction(${round2(overallLockedFrac)})"
+            edgeClipped -> "plate_edge_clipped($edgeClippedRepFrames)"
             else -> null
         }
         return PlateTrackedSetResult(
@@ -1075,7 +1104,9 @@ object BarbellPlateTracker {
             totalFramesTracked = samples.size,
             usable = usable,
             rejectionReason = reason,
-            scaleSource = scaleRes.source
+            scaleSource = scaleRes.source,
+            edgeClipped = edgeClipped,
+            edgeClippedRepFrames = edgeClippedRepFrames
         )
     }
 
