@@ -1238,7 +1238,7 @@ class LiftStateMachine(
                         lockoutReachedMs = peakConcentricHipTimestampMs.coerceAtLeast(concentricStartMs + minPhaseMs)
                         startHipHeightCm = peakConcentricHipHeightCm.coerceAtMost(baseHip + 8.0)
                         recordCompletedOrFailedRep(topFrame, isLockoutAchieved = true)
-                        beginRep(frame, barHeightCm, hipHeightCm)
+                        if (currentState != SetState.SET_END) beginRep(frame, barHeightCm, hipHeightCm)
                     } else if (failedMidAscent && (frame.timestampMs - concentricStartMs) >= minPhaseMs * 2) {
                         // Reversed mid-ascent after meaningful upward drive -> failed rep (SEG-7)
                         bottomOrTouchMs = minHipHeightTimestampMs
@@ -1415,6 +1415,45 @@ class LiftStateMachine(
         return if (recovered >= requiredTravelCm) recovered else cleanBarRom
     }
 
+    /** SEG-2 / SEG-4: after re-racking, perspective can turn walking toward the camera
+     * into a large apparent shoulder rise. A long pause or a single step is not enough.
+     * Check the candidate's own descent and return, never frames after a real lockout. */
+    private fun isSquatWalkAway(end: PoseFrame): Boolean {
+        if (liftType != LiftType.BACK_SQUAT || completedReps.none { it.counted }) return false
+        val lastEnd = lastRepEndTimestampMs ?: return false
+        if ((end.timestampMs - lastEnd) / 1000.0 < thresholds.autoEndIdleSec) return false
+        val travel = thresholds.segSquatWalkAwayCm * scalePxPerCm
+        if (!travel.isFinite() || travel <= 0.0) return false
+        val start = currentRepFrames.firstOrNull { it.timestampMs == eccentricStartMs } ?: return false
+        if (start.numPosesDetected != 1) return false
+        val joints = listOf(
+            SideLandmarkIndices.ankle(BodySide.LEFT), SideLandmarkIndices.ankle(BodySide.RIGHT),
+            SideLandmarkIndices.hip(BodySide.LEFT), SideLandmarkIndices.hip(BodySide.RIGHT)
+        )
+        var direction = 0
+        var samples = 0
+        var newerMs = end.timestampMs
+        for (frame in currentRepFrames.asReversed()) {
+            if (frame.timestampMs > end.timestampMs) continue
+            if (frame.timestampMs <= eccentricStartMs || frame.numPosesDetected != 1 ||
+                newerMs - frame.timestampMs > thresholds.segSquatRomMaxGapMs) return false
+            for (joint in joints) {
+                val from = start.imageLandmark(joint)
+                val to = frame.imageLandmark(joint)
+                if (minOf(from.visibility, to.visibility) < thresholds.minLandmarkVisibility) return false
+                val dx = (to.x - from.x) * frame.frameWidthPx
+                if (!dx.isFinite() || abs(dx) < travel) return false
+                if (direction == 0) direction = if (dx > 0.0) 1 else -1
+                if (dx * direction < 0.0) return false
+            }
+            samples++
+            newerMs = frame.timestampMs
+            if (samples >= thresholds.segTopReversalMinTopFrames &&
+                (end.timestampMs - newerMs) / 1000.0 >= thresholds.segSquatWalkAwayHoldSec) return true
+        }
+        return false
+    }
+
     private fun isPostSetDeadliftWalkAway(
         endFrame: PoseFrame,
         repFrames: List<PoseFrame> = currentRepFrames
@@ -1517,6 +1556,13 @@ class LiftStateMachine(
     ) {
         var endFrame = requestedEndFrame
         var setEndsWithThisRep = false
+        if (isLockoutAchieved && isSquatWalkAway(endFrame)) {
+            // Discard before the live count, failed-rep log and baseline updates.
+            currentRepFrames.clear()
+            currentState = SetState.SET_END
+            currentSubPhase = RepPhase.NONE
+            return
+        }
         if (isPostSetDeadliftWalkAway(endFrame)) {
             val framesToLockout = if (isLockoutAchieved) trailingPullLockedOutBeforeWalkAway() else null
             if (framesToLockout == null) {

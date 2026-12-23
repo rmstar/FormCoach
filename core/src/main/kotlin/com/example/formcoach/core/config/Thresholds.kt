@@ -624,6 +624,10 @@ data class SegmentationRefinementThresholds(
      * so rep 1 is counted and kept inside the trimmed video; 0.0 restores floor-only post-set segmentation.
      */
     val segOfflineDeadliftFromTopEnabled: Double = 1.0,
+    /** SEG-4: minimum continuous walk-off evidence ending at the candidate squat lockout. */
+    val segSquatWalkAwayHoldSec: Double = 0.2,
+    /** SEG-4: minimum apparent horizontal travel of both feet and both hips to reject a walk-off. Zero disables. */
+    val segSquatWalkAwayCm: Double = 35.0,
     /** POSE-13: minimum elbow height split / picture height for opposing press arms. Zero disables. */
     val segPressElbowSplitRatio: Double = 0.10,
     /** POSE-13: minimum shoulder height split / picture height for opposing press arms. Zero disables. */
@@ -1192,6 +1196,8 @@ data class ThresholdConfig(
         "segTopFloorRestSec" to segTopFloorRestSec,
         "segTopPutDownDeeperCm" to segTopPutDownDeeperCm,
         "segOfflineDeadliftFromTopEnabled" to segOfflineDeadliftFromTopEnabled,
+        "segSquatWalkAwayHoldSec" to segSquatWalkAwayHoldSec,
+        "segSquatWalkAwayCm" to segSquatWalkAwayCm,
         "segPressElbowSplitRatio" to segPressElbowSplitRatio,
         "segPressShoulderSplitRatio" to segPressShoulderSplitRatio,
         "segRdlLabelMinReps" to segRdlLabelMinReps,
@@ -1377,6 +1383,8 @@ data class ThresholdConfig(
     val segTopFloorRestSec: Double get() = segRefinement.segTopFloorRestSec
     val segTopPutDownDeeperCm: Double get() = segRefinement.segTopPutDownDeeperCm
     val segOfflineDeadliftFromTopEnabled: Double get() = segRefinement.segOfflineDeadliftFromTopEnabled
+    val segSquatWalkAwayHoldSec: Double get() = segRefinement.segSquatWalkAwayHoldSec
+    val segSquatWalkAwayCm: Double get() = segRefinement.segSquatWalkAwayCm
     val segPressElbowSplitRatio: Double get() = segRefinement.segPressElbowSplitRatio
     val segPressShoulderSplitRatio: Double get() = segRefinement.segPressShoulderSplitRatio
     val segRdlLabelMinReps: Double get() = segRefinement.segRdlLabelMinReps
@@ -1700,6 +1708,8 @@ data class ThresholdConfig(
                     segTopFloorRestSec = map["segTopFloorRestSec"] ?: d.segRefinement.segTopFloorRestSec,
                     segTopPutDownDeeperCm = map["segTopPutDownDeeperCm"] ?: d.segRefinement.segTopPutDownDeeperCm,
                     segOfflineDeadliftFromTopEnabled = map["segOfflineDeadliftFromTopEnabled"] ?: d.segRefinement.segOfflineDeadliftFromTopEnabled,
+                    segSquatWalkAwayHoldSec = map["segSquatWalkAwayHoldSec"] ?: d.segRefinement.segSquatWalkAwayHoldSec,
+                    segSquatWalkAwayCm = map["segSquatWalkAwayCm"] ?: d.segRefinement.segSquatWalkAwayCm,
                     segPressElbowSplitRatio = map["segPressElbowSplitRatio"] ?: d.segRefinement.segPressElbowSplitRatio,
                     segPressShoulderSplitRatio = map["segPressShoulderSplitRatio"] ?: d.segRefinement.segPressShoulderSplitRatio,
                     segRdlLabelMinReps = map["segRdlLabelMinReps"] ?: d.segRefinement.segRdlLabelMinReps,
