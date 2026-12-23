@@ -301,6 +301,10 @@ object OfflinePlateSelector {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): PlateAnchorBox {
         if (!isOnDeviceAnchor(anchor)) return anchor
+        // A visually identified face is stronger evidence than a body-derived size estimate.
+        if (anchor.label == PlateFaceMatcher.LABEL && PlateFaceMatcher.enabled(thresholds)) {
+            return anchor.copy(estimatedDiameterCm = thresholds.pltFaceDiameterCm)
+        }
         return buildOfflineAnchorBox(
             timestampMs = anchor.timestampMs,
             candidate = RawPlateDetection(anchor.left, anchor.top, anchor.right, anchor.bottom, score = 1.0, motionEnergy = 0.0),

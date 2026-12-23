@@ -27,6 +27,7 @@ import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.OfflinePlateSelector
+import com.example.formcoach.core.pose.PlateFaceMatcher
 import com.example.formcoach.core.pose.PlateTrackedSetResult
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.RawPlateDetection
@@ -891,6 +892,26 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals("the finder was not asked", 1, scene.detectCalls)
         assertEquals("the hand-made pick is kept as it was", manualJson, dao.getSetById(bundle.setId)!!.aiPlateBoxJson)
         assertEquals(3, dao.getRepsForSet(bundle.setId).size)
+    }
+
+    @Test
+    fun `PLT-15 verified visual ruler survives Room and a missed re-search without a cloud request`() = runBlocking {
+        val scene = squatScene()
+        val client = FakeGeminiClient()
+        val pass = passFor(scene, client)
+        scene.finderAnswer = { scale, reliable, th ->
+            PlateFaceMatcher.applyCalibration(scene.plateAt(scene.firstTurnFrame, scale, reliable, th), th)
+        }
+        val id = plateMeasuredSquat(scene, pass, "visual_ruler.mp4").setId
+        val pick = savedPick(id)
+        assertEquals(PlateFaceMatcher.LABEL, pick.label)
+        assertEquals(20.5, pick.estimatedDiameterCm!!, 0.0)
+        val before = database.dao().getRepsForSet(id).map { it.romCm }
+        scene.finderAnswer = { _, _, _ -> null }
+        assertEquals(null, pass.trackPlateForExistingSet(id))
+        assertEquals(pick, savedPick(id))
+        assertEquals(before, database.dao().getRepsForSet(id).map { it.romCm })
+        assertEquals(0, client.plateLocatorCallCount)
     }
 
     @Test

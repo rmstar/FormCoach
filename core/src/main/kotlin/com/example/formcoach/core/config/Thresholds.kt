@@ -381,6 +381,22 @@ data class ReviewOverlayThresholds(
      * lifter, not bigger. On 56 of the owner's sets, real 45 cm plates worked out at 34 to 84 cm.
      */
     val pltOfflineSmallPlateBelowCm: Double = 30.0,
+    /** PLT-15: calibration for a verified Kensui 5 lb face. Set zero to disable. */
+    val pltFaceDiameterCm: Double = 20.5,
+    /** PLT-15: minimum resolved face height at detector resolution. */
+    val pltFaceMinPixels: Double = 40.0,
+    /** PLT-15: minimum blue minus red in the calibrated paint and lettering contrast above the blue background. */
+    val pltFaceMinChroma: Double = 50.0,
+    /** PLT-15: minimum green minus red relative to blue minus red. */
+    val pltFaceMinGreenRatio: Double = 0.18,
+    /** PLT-15: minimum blue face fraction and clear fraction at the hub and outside the rim. */
+    val pltFaceMinCoverage: Double = 0.72,
+    /** PLT-15: minimum share of rays seeing bright markings in the printed band. */
+    val pltFaceMinPrintFraction: Double = 0.42,
+    /** PLT-15: minimum print density above adjacent rings. */
+    val pltFaceMinPrintContrast: Double = 0.06,
+    /** PLT-15: minimum displacement in plate diameters to a matching face in another picture. */
+    val pltFaceMinMotionRatio: Double = 0.12,
     /** PLT-15: with the lifter's standing size known, a box that works out smaller than this (cm) is no plate of any size. */
     val pltOfflineMinPlateCm: Double = 12.0,
     /** PLT-14: with the lifter's standing size known, a detected box that works out taller than this (cm) is not a plate. */
@@ -1105,6 +1121,14 @@ data class ThresholdConfig(
         "pltOfflineEarlyExitMotion" to pltOfflineEarlyExitMotion,
         "pltOfflineDefaultPlateDiameterCm" to pltOfflineDefaultPlateDiameterCm,
         "pltOfflineSmallPlateBelowCm" to pltOfflineSmallPlateBelowCm,
+        "pltFaceDiameterCm" to pltFaceDiameterCm,
+        "pltFaceMinPixels" to pltFaceMinPixels,
+        "pltFaceMinChroma" to pltFaceMinChroma,
+        "pltFaceMinGreenRatio" to pltFaceMinGreenRatio,
+        "pltFaceMinCoverage" to pltFaceMinCoverage,
+        "pltFaceMinPrintFraction" to pltFaceMinPrintFraction,
+        "pltFaceMinPrintContrast" to pltFaceMinPrintContrast,
+        "pltFaceMinMotionRatio" to pltFaceMinMotionRatio,
         "pltOfflineMinPlateCm" to pltOfflineMinPlateCm,
         "pltOfflineMaxPlateHeightCm" to pltOfflineMaxPlateHeightCm,
         "pltOfflineLifterJointMinVisibility" to pltOfflineLifterJointMinVisibility,
@@ -1275,6 +1299,14 @@ data class ThresholdConfig(
     val pltOfflineEarlyExitMotion: Double get() = reviewOverlay.pltOfflineEarlyExitMotion
     val pltOfflineDefaultPlateDiameterCm: Double get() = reviewOverlay.pltOfflineDefaultPlateDiameterCm
     val pltOfflineSmallPlateBelowCm: Double get() = reviewOverlay.pltOfflineSmallPlateBelowCm
+    val pltFaceDiameterCm: Double get() = reviewOverlay.pltFaceDiameterCm
+    val pltFaceMinPixels: Double get() = reviewOverlay.pltFaceMinPixels
+    val pltFaceMinChroma: Double get() = reviewOverlay.pltFaceMinChroma
+    val pltFaceMinGreenRatio: Double get() = reviewOverlay.pltFaceMinGreenRatio
+    val pltFaceMinCoverage: Double get() = reviewOverlay.pltFaceMinCoverage
+    val pltFaceMinPrintFraction: Double get() = reviewOverlay.pltFaceMinPrintFraction
+    val pltFaceMinPrintContrast: Double get() = reviewOverlay.pltFaceMinPrintContrast
+    val pltFaceMinMotionRatio: Double get() = reviewOverlay.pltFaceMinMotionRatio
     val pltOfflineMinPlateCm: Double get() = reviewOverlay.pltOfflineMinPlateCm
     val pltOfflineMaxPlateHeightCm: Double get() = reviewOverlay.pltOfflineMaxPlateHeightCm
     val pltOfflineLifterJointMinVisibility: Double get() = reviewOverlay.pltOfflineLifterJointMinVisibility
@@ -1589,6 +1621,14 @@ data class ThresholdConfig(
                     pltOfflineEarlyExitMotion = map["pltOfflineEarlyExitMotion"] ?: d.reviewOverlay.pltOfflineEarlyExitMotion,
                     pltOfflineDefaultPlateDiameterCm = map["pltOfflineDefaultPlateDiameterCm"] ?: d.reviewOverlay.pltOfflineDefaultPlateDiameterCm,
                     pltOfflineSmallPlateBelowCm = map["pltOfflineSmallPlateBelowCm"] ?: d.reviewOverlay.pltOfflineSmallPlateBelowCm,
+                    pltFaceDiameterCm = map["pltFaceDiameterCm"] ?: d.reviewOverlay.pltFaceDiameterCm,
+                    pltFaceMinPixels = map["pltFaceMinPixels"] ?: d.reviewOverlay.pltFaceMinPixels,
+                    pltFaceMinChroma = map["pltFaceMinChroma"] ?: d.reviewOverlay.pltFaceMinChroma,
+                    pltFaceMinGreenRatio = map["pltFaceMinGreenRatio"] ?: d.reviewOverlay.pltFaceMinGreenRatio,
+                    pltFaceMinCoverage = map["pltFaceMinCoverage"] ?: d.reviewOverlay.pltFaceMinCoverage,
+                    pltFaceMinPrintFraction = map["pltFaceMinPrintFraction"] ?: d.reviewOverlay.pltFaceMinPrintFraction,
+                    pltFaceMinPrintContrast = map["pltFaceMinPrintContrast"] ?: d.reviewOverlay.pltFaceMinPrintContrast,
+                    pltFaceMinMotionRatio = map["pltFaceMinMotionRatio"] ?: d.reviewOverlay.pltFaceMinMotionRatio,
                     pltOfflineMinPlateCm = map["pltOfflineMinPlateCm"] ?: d.reviewOverlay.pltOfflineMinPlateCm,
                     pltOfflineMaxPlateHeightCm = map["pltOfflineMaxPlateHeightCm"] ?: d.reviewOverlay.pltOfflineMaxPlateHeightCm,
                     pltOfflineLifterJointMinVisibility = map["pltOfflineLifterJointMinVisibility"]
@@ -1737,6 +1777,8 @@ data class ThresholdConfig(
                     else -> "Cue Engine"
                 }
                 val unit = when {
+                    key.endsWith("Pixels") -> "px"
+                    key == "pltFaceMinChroma" -> "RGB"
                     key.endsWith("Pct") -> "%"
                     key.endsWith("Kg") -> "kg"
                     key.endsWith("Rpe") -> "RPE"

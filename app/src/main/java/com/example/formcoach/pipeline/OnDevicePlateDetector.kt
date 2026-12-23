@@ -11,6 +11,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.pose.OfflinePlateSelector
 import com.example.formcoach.core.pose.PlateCandidateFrameQueue
+import com.example.formcoach.core.pose.PlateFaceMatcher
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.RawPlateDetection
 import com.example.formcoach.core.pose.ScoredPlateCandidate
@@ -102,6 +103,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
             }
 
             var bestOverall: ScoredPlateCandidate? = null
+            var bestFaceMatched = false
             var bestTimestampRawMs = candidateTimestampsRawMs.first()
             val startAllNs = System.nanoTime()
             val videoAspectWOverH = dispW.toDouble() / dispH.coerceAtLeast(1).toDouble()
@@ -160,8 +162,10 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                     if (decoded.isEmpty()) continue
 
                     val currLuma = pixelsToLuma(currPx)
-                    val prevLuma = prevBmp?.let { extractMatchingLuma(it, bw, bh) } ?: currLuma
-                    val nextLuma = nextBmp?.let { extractMatchingLuma(it, bw, bh) } ?: currLuma
+                    val prevPixels = prevBmp?.let { matchingPixels(it, bw, bh) }
+                    val nextPixels = nextBmp?.let { matchingPixels(it, bw, bh) }
+                    val prevLuma = prevPixels?.let(::pixelsToLuma) ?: currLuma
+                    val nextLuma = nextPixels?.let(::pixelsToLuma) ?: currLuma
 
                     val withMotion = decoded.map { det ->
                         val mot = computeBoxMotionEnergy(currLuma, prevLuma, nextLuma, bw, bh, det)
@@ -188,6 +192,10 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                     if (frameBest != null && (bestOverall == null || frameBest.rank > bestOverall.rank)) {
                         bestOverall = frameBest
                         bestTimestampRawMs = candRawMs
+                        // Reuse the two motion frames; no extra decode, media storage or network request.
+                        bestFaceMatched = PlateFaceMatcher.matchesMovingFace(
+                            frameBest.detection, bw, bh, currPx, listOfNotNull(prevPixels, nextPixels), thresholds
+                        )
                         if (OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds)) {
                             break
                         }
@@ -207,13 +215,14 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                     "mot=${"%.1f".format(winner.detection.motionEnergy)} box=[${"%.3f".format(winner.detection.left)},${"%.3f".format(winner.detection.top)}," +
                     "${"%.3f".format(winner.detection.right)},${"%.3f".format(winner.detection.bottom)}]"
             )
-            OfflinePlateSelector.buildOfflineAnchorBox(
+            val anchor = OfflinePlateSelector.buildOfflineAnchorBox(
                 timestampMs = bestTimestampRawMs,
                 candidate = winner.detection,
                 poseScaleNormPerCm = poseScaleNormPerCm,
                 poseSizeReliable = poseSizeReliable,
                 thresholds = thresholds
             )
+            if (bestFaceMatched) PlateFaceMatcher.applyCalibration(anchor, thresholds) else anchor
         } catch (t: Throwable) {
             Log.w(TAG, "Offline D-FINE plate detection failed on ${videoFile.name}", t)
             null
@@ -227,11 +236,11 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
         (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
     }
 
-    private fun extractMatchingLuma(bmp: Bitmap, expectedW: Int, expectedH: Int): IntArray? {
+    private fun matchingPixels(bmp: Bitmap, expectedW: Int, expectedH: Int): IntArray? {
         if (bmp.width != expectedW || bmp.height != expectedH) return null
         val px = IntArray(expectedW * expectedH)
         bmp.getPixels(px, 0, expectedW, 0, 0, expectedW, expectedH)
-        return pixelsToLuma(px)
+        return px
     }
 
     private fun computeBoxMotionEnergy(
