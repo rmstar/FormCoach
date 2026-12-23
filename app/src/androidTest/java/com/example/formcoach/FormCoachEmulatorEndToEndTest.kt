@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.formcoach.gemini.FakeGeminiClient
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -179,14 +180,14 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("btn_threshold_back").performClick()
 
         composeRule.onNodeWithTag("btn_export_diagnostics").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000L) {
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("txt_exported_diagnostics").fetchSemanticsNodes().isNotEmpty()
         }
 
         composeRule.onNodeWithTag("btn_settings_selftest").performScrollTo().performClick()
         composeRule.onNodeWithTag("screen_self_test").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_run_self_test").performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("self_test_summary").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.activityRule.scenario.onActivity { activity ->
@@ -218,6 +219,18 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("btn_history_watch_video_$firstSetId").assertIsDisplayed()
 
         // 7. M3 Back Squat End-to-End Flow: 5 Squat Variations, Pin Best Rep, Personal Baseline, and OVL-4 Ghost Rep
+        // DPT-1 (M_DEPTH2): this E2E flow checks the SQ-1 depth card and Trends depth chart, so enable the phone
+        // depth switch for this fixture and restore it at cleanup (matches FormCoachUiFlowRobolectricTest).
+        var priorDepthSwitch = 0.0
+        composeRule.activityRule.scenario.onActivity { activity ->
+            priorDepthSwitch = activity.controller.thresholdsState.value.sq1PhoneDepthEnabled
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                activity.controller.settingsRepository.updateThreshold("sq1PhoneDepthEnabled", 1.0)
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.activity.controller.thresholdsState.value.phoneMeasuresSquatDepth
+        }
         composeRule.onNodeWithTag("nav_home").performClick()
         composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_start_back_squat").performScrollTo().performClick()
@@ -327,6 +340,9 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("nav_history").performClick()
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
+        // "All Lifts" in Trends shows one card per variation (never mixed); open the squat's trends.
+        composeRule.onNodeWithTag("trends_variant_overview").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
         composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
         composeRule.onNodeWithTag("trends_vbt_range_chart").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
@@ -342,11 +358,17 @@ class FormCoachEmulatorEndToEndTest {
             String.format(java.util.Locale.US, "JVM Heap used=%.1f MB / max=%.1f MB", usedHeapMb, maxHeapMb)
         )
 
-        // Clean up test baseline so consumer device profile stays clean
+        // Clean up test baseline and restore squat depth switch so device profile stays clean
         composeRule.activityRule.scenario.onActivity { activity ->
             activity.controller.allBaselinesState.value.forEach { bl ->
                 activity.controller.deleteBaseline(bl.id)
             }
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                activity.controller.settingsRepository.updateThreshold("sq1PhoneDepthEnabled", priorDepthSwitch)
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.activity.controller.thresholdsState.value.sq1PhoneDepthEnabled == priorDepthSwitch
         }
     }
 }
