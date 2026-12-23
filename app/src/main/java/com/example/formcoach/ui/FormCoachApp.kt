@@ -332,6 +332,23 @@ fun FormCoachApp(
     val allReps by controller.allRepsState.collectAsState()
     val allFaults by controller.allFaultsState.collectAsState()
     val allReports by controller.allReportsState.collectAsState()
+    val allIssueFeedback by controller.allIssueFeedbackState.collectAsState()
+    val cueUnmutedAtMs by controller.cueUnmutedAtMsState.collectAsState()
+    val mutedCues = remember(allIssueFeedback, cueUnmutedAtMs, thresholds) {
+        com.example.formcoach.core.cues.FeedbackCuePolicy.allMutedEntries(
+            records = allIssueFeedback.map {
+                com.example.formcoach.core.cues.IssueFeedbackRecord(
+                    lift = it.lift,
+                    faultId = it.issueFaultId,
+                    isThumbsDown = it.thumbs.equals("down", ignoreCase = true),
+                    createdAtMs = it.createdAt
+                )
+            },
+            nowMs = System.currentTimeMillis(),
+            unmutedAtMs = cueUnmutedAtMs,
+            thresholds = thresholds
+        )
+    }
     val storageStatus by controller.storageStatusState.collectAsState()
     val lifterProfile by controller.lifterProfileState.collectAsState()
     val allBaselines by controller.allBaselinesState.collectAsState()
@@ -618,6 +635,9 @@ fun FormCoachApp(
                             CameraFollowNotes.adviceToCarry(allSets, setupState.liftType, System.currentTimeMillis(), thresholds)
                         },
                         previousCountingOnlyNotice = remember(thresholds) { controller.countingOnlyNoticeOfPreviousSet(thresholds) },
+                        mutedFaultIds = remember(mutedCues, setupState.liftType) {
+                            mutedCues.filter { it.lift == setupState.liftType.name }.map { it.faultId }.toSet()
+                        },
                         setupState = setupState,
                         appSettings = appSettings,
                         thresholds = thresholds,
@@ -818,7 +838,10 @@ fun FormCoachApp(
                         },
                         onDeleteAllData = {
                             controller.deleteAllUserData()
-                        }
+                        },
+                        mutedCues = mutedCues,
+                        onUnmuteCue = { lift, faultId -> controller.unmuteCue(lift, faultId) },
+                        onUnmuteAllCues = { entries -> controller.unmuteAllCues(entries) }
                     )
 
                     AppScreen.THRESHOLD_EDITOR -> ThresholdEditorScreen(
@@ -1593,7 +1616,9 @@ fun FramingAndActiveSetScreen(
     /** FRG-7: the last set of this lift, when the camera followed it poorly; null shows nothing. */
     lastSetCameraAdvice: CameraFollowAdvice? = null,
     /** TRK-6: the counting-only notice of the previous set, when it was a short while ago; said short if it recurs. */
-    previousCountingOnlyNotice: String? = null
+    previousCountingOnlyNotice: String? = null,
+    /** CUE-12 (M_FB1): fault IDs muted from spoken live cues via recent thumbs-down feedback on this lift. */
+    mutedFaultIds: Set<String> = emptySet()
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1707,7 +1732,8 @@ fun FramingAndActiveSetScreen(
         personalBaseline,
         thresholds,
         useLiveCameraSource,
-        previousCountingOnlyNotice
+        previousCountingOnlyNotice,
+        mutedFaultIds
     ) {
         LiveCoachingSession(
             liftType = setupState.liftType,
@@ -1723,7 +1749,8 @@ fun FramingAndActiveSetScreen(
             // manual Start starts it by the rule the phone uses after the set. The camera checklist does not have
             // to pass; when form cues are off the coach says so (TRK-6).
             requireGreenFramingForAutoArm = false,
-            previousCountingOnlyNotice = previousCountingOnlyNotice
+            previousCountingOnlyNotice = previousCountingOnlyNotice,
+            mutedFaultIds = mutedFaultIds
         )
     }
 
@@ -6377,7 +6404,10 @@ fun SettingsScreen(
     onOpenSelfTest: () -> Unit,
     onOpenReplayer: () -> Unit,
     onExportDiagnostics: () -> Unit,
-    onDeleteAllData: () -> Unit
+    onDeleteAllData: () -> Unit,
+    mutedCues: List<com.example.formcoach.core.cues.MutedCueEntry> = emptyList(),
+    onUnmuteCue: (String, String) -> Unit = { _, _ -> },
+    onUnmuteAllCues: (List<com.example.formcoach.core.cues.MutedCueEntry>) -> Unit = {}
 ) {
     val settingsFocus = LocalFocusManager.current
     var apiKeyInput by rememberSaveable { mutableStateOf("") }
@@ -6642,6 +6672,68 @@ fun SettingsScreen(
                             label = { Text(label) },
                             modifier = Modifier.testTag("settings_squat_depth_${depthMode.name.lowercase()}")
                         )
+                    }
+                }
+            }
+        }
+
+        // 2b. Muted Voice Cues (CUE-12 / M_FB1: adaptive muting from thumbs-down feedback)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+            modifier = Modifier.testTag("card_muted_voice_cues")
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Muted Voice Cues", fontWeight = FontWeight.Bold, color = Color.White)
+                    if (mutedCues.isNotEmpty()) {
+                        TextButton(
+                            onClick = { onUnmuteAllCues(mutedCues) },
+                            modifier = Modifier.testTag("btn_unmute_all_cues")
+                        ) {
+                            Text("Unmute All")
+                        }
+                    }
+                }
+                Text(
+                    text = "If you tap thumbs down on the same form issue twice within 30 days, the app stops saying that cue aloud for that lift. Your rep cards still show it.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp
+                )
+                if (mutedCues.isEmpty()) {
+                    Text(
+                        text = "No voice cues are currently muted.",
+                        color = Color(0xFFB0BEC5),
+                        fontSize = 13.sp,
+                        modifier = Modifier.testTag("txt_no_muted_cues")
+                    )
+                } else {
+                    for (entry in mutedCues) {
+                        val liftName = LiftType.entries.firstOrNull { it.name == entry.lift }?.displayName ?: entry.lift
+                        val cueTitle = FaultDisplayNames.titleFor(entry.faultId)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(cueTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "$liftName • marked ${entry.recentDownCount}× inaccurate",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onUnmuteCue(entry.lift, entry.faultId) },
+                                modifier = Modifier.testTag("btn_unmute_${entry.lift}_${entry.faultId}")
+                            ) {
+                                Text("Unmute")
+                            }
+                        }
                     }
                 }
             }

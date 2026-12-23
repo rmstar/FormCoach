@@ -281,6 +281,14 @@ data class FeedbackEntity(
     @ColumnInfo(name = "note") val note: String?
 )
 
+/** CUE-12 (M_FB1): Projection joining feedback with its set lift and report timestamp (no schema migration). */
+data class FeedbackWithLiftRow(
+    @ColumnInfo(name = "lift") val lift: String,
+    @ColumnInfo(name = "issue_fault_id") val issueFaultId: String,
+    @ColumnInfo(name = "thumbs") val thumbs: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long
+)
+
 /**
  * DEV-8: Per-rep ground-truth label recorded BEFORE viewing the Gemini debrief to avoid anchoring.
  */

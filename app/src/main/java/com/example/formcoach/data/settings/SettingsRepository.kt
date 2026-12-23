@@ -35,6 +35,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlin.math.abs
 
@@ -313,6 +315,44 @@ class SettingsRepository(
 
     suspend fun getThresholds(): ThresholdConfig = thresholdsFlow.first()
 
+    /** CUE-12 (M_FB1): per-`(lift:faultId)` unmute timestamps (epoch ms). Raw feedback rows stay intact. */
+    val cueUnmutedAtMsFlow: Flow<Map<String, Long>> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
+        decodeUnmutedMap(prefs[KEY_CUE_UNMUTED_AT_JSON])
+    }
+
+    suspend fun getCueUnmutedAtMs(): Map<String, Long> = cueUnmutedAtMsFlow.first()
+
+    suspend fun unmuteCue(lift: String, faultId: String, nowMs: Long = System.currentTimeMillis()) {
+        dataStore.edit { prefs ->
+            val current = decodeUnmutedMap(prefs[KEY_CUE_UNMUTED_AT_JSON]).toMutableMap()
+            current[com.example.formcoach.core.cues.FeedbackCuePolicy.unmuteKey(lift, faultId)] = nowMs
+            prefs[KEY_CUE_UNMUTED_AT_JSON] = encodeUnmutedMap(current)
+        }
+    }
+
+    suspend fun unmuteAllCues(
+        entries: List<com.example.formcoach.core.cues.MutedCueEntry>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (entries.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = decodeUnmutedMap(prefs[KEY_CUE_UNMUTED_AT_JSON]).toMutableMap()
+            for (e in entries) {
+                current[com.example.formcoach.core.cues.FeedbackCuePolicy.unmuteKey(e.lift, e.faultId)] = nowMs
+            }
+            prefs[KEY_CUE_UNMUTED_AT_JSON] = encodeUnmutedMap(current)
+        }
+    }
+
+    private fun decodeUnmutedMap(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching { json.decodeFromString(MapSerializer(String.serializer(), Long.serializer()), raw) }
+            .getOrDefault(emptyMap())
+    }
+
+    private fun encodeUnmutedMap(map: Map<String, Long>): String =
+        json.encodeToString(MapSerializer(String.serializer(), Long.serializer()), map)
+
     suspend fun updateAppSettings(transform: (ModelAndAppSettings) -> ModelAndAppSettings) {
         dataStore.edit { prefs ->
             val current = prefs[KEY_APP_SETTINGS_JSON]?.let {
@@ -515,5 +555,6 @@ class SettingsRepository(
         private val KEY_USAGE_COST_USD = doublePreferencesKey("usage_cost_usd")
         private val KEY_USAGE_LEDGER_JSON = stringPreferencesKey("usage_ledger_json")
         private val KEY_PRICE_MIGRATION_DEC_2026_DONE = booleanPreferencesKey("price_migration_dec_2026_done")
+        private val KEY_CUE_UNMUTED_AT_JSON = stringPreferencesKey("cue_unmuted_at_json")
     }
 }

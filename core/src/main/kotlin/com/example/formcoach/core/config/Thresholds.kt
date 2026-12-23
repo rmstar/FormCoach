@@ -937,6 +937,10 @@ data class ThresholdConfig(
 
     // Section 8 Cue Engine (CUE-1..8), Overlays (OVL-4), VBT (Appendix D), GEM-12..14 & Storage (NFR-5)
     val setupCueRepeatCooldownSec: Double = 3.0,
+    /** CUE-12 (M_FB1): consecutive recent thumbs-down ratings needed to mute a spoken cue for a lift (0 disables). */
+    val cueMuteMinThumbsDown: Double = 2.0,
+    /** CUE-12 (M_FB1): lookback window in days for thumbs-down adaptive cue muting and AI deprioritization (0 disables). */
+    val cueMuteLookbackDays: Double = 30.0,
     val setupPassHoldSec: Double = 0.5,
     val minPoseFpsForCue: Double = 15.0,
     val ghostAngleDiffMarginDeg: Double = 10.0,
@@ -1062,6 +1066,8 @@ data class ThresholdConfig(
         "opSpeedMinTravelCm" to opSpeedMinTravelCm,
         "opSpeedMinAscentSec" to opSpeedMinAscentSec,
         "setupCueRepeatCooldownSec" to setupCueRepeatCooldownSec,
+        "cueMuteMinThumbsDown" to cueMuteMinThumbsDown,
+        "cueMuteLookbackDays" to cueMuteLookbackDays,
         "setupPassHoldSec" to setupPassHoldSec,
         "minPoseFpsForCue" to minPoseFpsForCue,
         "ghostAngleDiffMarginDeg" to ghostAngleDiffMarginDeg,
@@ -1600,6 +1606,8 @@ data class ThresholdConfig(
                 opSpeedMinTravelCm = map["opSpeedMinTravelCm"] ?: d.opSpeedMinTravelCm,
                 opSpeedMinAscentSec = map["opSpeedMinAscentSec"] ?: d.opSpeedMinAscentSec,
                 setupCueRepeatCooldownSec = map["setupCueRepeatCooldownSec"] ?: d.setupCueRepeatCooldownSec,
+                cueMuteMinThumbsDown = map["cueMuteMinThumbsDown"] ?: d.cueMuteMinThumbsDown,
+                cueMuteLookbackDays = map["cueMuteLookbackDays"] ?: d.cueMuteLookbackDays,
                 setupPassHoldSec = map["setupPassHoldSec"] ?: d.setupPassHoldSec,
                 minPoseFpsForCue = map["minPoseFpsForCue"] ?: d.minPoseFpsForCue,
                 ghostAngleDiffMarginDeg = map["ghostAngleDiffMarginDeg"] ?: d.ghostAngleDiffMarginDeg,

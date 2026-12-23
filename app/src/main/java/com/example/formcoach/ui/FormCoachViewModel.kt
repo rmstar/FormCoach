@@ -225,6 +225,15 @@ class FormCoachController(
     val allReportsState: StateFlow<List<CoachReportEntity>> = database.dao().observeAllCoachReports()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    /** CUE-12 (M_FB1): All persisted per-issue thumbs feedback joined with lift and report timestamp. */
+    val allIssueFeedbackState: StateFlow<List<com.example.formcoach.data.db.FeedbackWithLiftRow>> =
+        database.dao().observeAllIssueFeedbackWithLift()
+            .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** CUE-12 (M_FB1): Per-`(lift:faultId)` unmute timestamps (epoch ms). Raw feedback rows are preserved. */
+    val cueUnmutedAtMsState: StateFlow<Map<String, Long>> = settingsRepository.cueUnmutedAtMsFlow
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
     private val _storageStatusState = MutableStateFlow(StorageStatusSummary())
     val storageStatusState: StateFlow<StorageStatusSummary> = _storageStatusState.asStateFlow()
 
@@ -1934,6 +1943,20 @@ class FormCoachController(
                     note = note
                 )
             )
+        }
+    }
+
+    /** CUE-12 (M_FB1): Restore a muted voice cue without deleting raw feedback rows. */
+    fun unmuteCue(lift: String, faultId: String) {
+        scope.launch {
+            settingsRepository.unmuteCue(lift, faultId, clock.nowMs())
+        }
+    }
+
+    /** CUE-12 (M_FB1): Restore all currently muted voice cues without deleting raw feedback rows. */
+    fun unmuteAllCues(entries: List<com.example.formcoach.core.cues.MutedCueEntry>) {
+        scope.launch {
+            settingsRepository.unmuteAllCues(entries, clock.nowMs())
         }
     }
 

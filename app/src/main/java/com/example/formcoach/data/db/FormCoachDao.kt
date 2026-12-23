@@ -261,6 +261,30 @@ interface FormCoachDao {
     @Query("SELECT * FROM feedback WHERE report_id = :reportId ORDER BY issue_index ASC")
     fun observeFeedbackForReport(reportId: Long): Flow<List<FeedbackEntity>>
 
+    @Query(
+        """
+        SELECT s.lift AS lift, f.issue_fault_id AS issue_fault_id, f.thumbs AS thumbs, r.created_at AS created_at
+        FROM feedback f
+        INNER JOIN coach_reports r ON r.id = f.report_id
+        INNER JOIN sets s ON s.id = r.set_id
+        WHERE f.issue_fault_id != '' AND f.issue_fault_id != 'OVERALL_REPORT'
+        ORDER BY r.created_at ASC, f.id ASC
+        """
+    )
+    fun observeAllIssueFeedbackWithLift(): Flow<List<FeedbackWithLiftRow>>
+
+    @Query(
+        """
+        SELECT s.lift AS lift, f.issue_fault_id AS issue_fault_id, f.thumbs AS thumbs, r.created_at AS created_at
+        FROM feedback f
+        INNER JOIN coach_reports r ON r.id = f.report_id
+        INNER JOIN sets s ON s.id = r.set_id
+        WHERE f.issue_fault_id != '' AND f.issue_fault_id != 'OVERALL_REPORT'
+        ORDER BY r.created_at ASC, f.id ASC
+        """
+    )
+    suspend fun getAllIssueFeedbackWithLift(): List<FeedbackWithLiftRow>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertGroundTruthRepLabel(label: GroundTruthRepLabelEntity): Long
 

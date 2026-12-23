@@ -43,7 +43,8 @@ data class CueDecision(
 class CueArbiter(
     private val cueTimingMode: CueTimingMode = CueTimingMode.MODE_A,
     private val positiveReinforcementEnabled: Boolean = true,
-    private val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    private val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+    private val mutedFaultIds: Set<String> = emptySet()
 ) {
     private val cueLog = mutableListOf<CueLogEntry>()
     private var lastSetupCueTimestampMs: Long? = null
@@ -127,8 +128,24 @@ class CueArbiter(
             return CueDecision(false, null, null, false, null)
         }
 
-        val chosen = selectHighestPriorityFault(setupFaults) { CueLibrary.entryFor(it.faultId)?.liveCue != null }
-            ?: return CueDecision(false, null, null, false, null)
+        val activeSetupFaults = setupFaults.filter { it.faultId !in mutedFaultIds }
+        val chosen = selectHighestPriorityFault(activeSetupFaults) { CueLibrary.entryFor(it.faultId)?.liveCue != null }
+        if (chosen == null) {
+            val mutedSetup = selectHighestPriorityFault(setupFaults.filter { it.faultId in mutedFaultIds }) {
+                CueLibrary.entryFor(it.faultId)?.liveCue != null
+            } ?: return CueDecision(false, null, null, false, null)
+            val cardText = CueLibrary.entryFor(mutedSetup.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = mutedSetup.faultId,
+                text = cardText,
+                triggerValues = "measured=${mutedSetup.measuredValue}, threshold=${mutedSetup.thresholdUsed}",
+                delivered = false,
+                suppressedReason = FeedbackCuePolicy.SUPPRESSED_REASON
+            )
+            cueLog += entry
+            return CueDecision(false, null, cardText, false, entry)
+        }
         val cueText = CueLibrary.entryFor(chosen.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
 
         lastSetupCueTimestampMs = timestampMs
@@ -164,8 +181,24 @@ class CueArbiter(
         if (!framingGreen || !landmarksValid || poseFps < thresholds.minPoseFpsForCue) {
             return CueDecision(false, null, null, lowConfidenceFlag = true, logEntry = null)
         }
-        val chosen = selectHighestPriorityFault(eccentricFaults) { CueLibrary.entryFor(it.faultId)?.liveCue != null }
-            ?: return CueDecision(false, null, null, false, null)
+        val activeEcc = eccentricFaults.filter { it.faultId !in mutedFaultIds }
+        val chosen = selectHighestPriorityFault(activeEcc) { CueLibrary.entryFor(it.faultId)?.liveCue != null }
+        if (chosen == null) {
+            val mutedEcc = selectHighestPriorityFault(eccentricFaults.filter { it.faultId in mutedFaultIds }) {
+                CueLibrary.entryFor(it.faultId)?.liveCue != null
+            } ?: return CueDecision(false, null, null, false, null)
+            val cardText = CueLibrary.entryFor(mutedEcc.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = mutedEcc.faultId,
+                text = cardText,
+                triggerValues = "measured=${mutedEcc.measuredValue}, threshold=${mutedEcc.thresholdUsed}",
+                delivered = false,
+                suppressedReason = FeedbackCuePolicy.SUPPRESSED_REASON
+            )
+            cueLog += entry
+            return CueDecision(false, null, cardText, false, entry)
+        }
         val text = CueLibrary.entryFor(chosen.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
         val speak = cueTimingMode == CueTimingMode.MODE_B
         val entry = CueLogEntry(
@@ -230,7 +263,8 @@ class CueArbiter(
         // is never spoken, counted or escalated. It stays on the rep card.
         val flaggedFaults = repEval.faults.filter { it.severity > 0 }
         val heldFaults = flaggedFaults.filter { it.faultId in heldFaultIds }
-        val actionableFaults = flaggedFaults.filter { it.faultId !in heldFaultIds }
+        val mutedFaults = flaggedFaults.filter { it.faultId !in heldFaultIds && it.faultId in mutedFaultIds }
+        val actionableFaults = flaggedFaults.filter { it.faultId !in heldFaultIds && it.faultId !in mutedFaultIds }
         val currentFaultIds = actionableFaults.map { it.faultId }.toSet()
 
         // Track occurrences per set for CUE-5 escalation
@@ -251,6 +285,24 @@ class CueArbiter(
                 triggerValues = "measured=${top.measuredValue}, threshold=${top.thresholdUsed}",
                 delivered = false,
                 suppressedReason = LiveCueViewHolds.SUPPRESSED_REASON
+            )
+            cueLog += entry
+            return CueDecision(false, null, cardText, false, entry)
+        }
+
+        if (actionableFaults.isEmpty() && mutedFaults.isNotEmpty()) {
+            // CUE-12 (M_FB1): user-muted cue stays on the rep card and skips spoken correction and "Good." praise.
+            previousRepFaultIds = emptySet()
+            lastSpokenRepFaultId = null
+            val top = selectHighestPriorityFault(mutedFaults) { true }!!
+            val cardText = CueLibrary.entryFor(top.faultId)?.betweenRepCue ?: CueLibrary.entryFor(top.faultId)?.liveCue
+            val entry = CueLogEntry(
+                timestampMs = timestampMs,
+                faultIdOrEvent = top.faultId,
+                text = cardText ?: "",
+                triggerValues = "measured=${top.measuredValue}, threshold=${top.thresholdUsed}",
+                delivered = false,
+                suppressedReason = FeedbackCuePolicy.SUPPRESSED_REASON
             )
             cueLog += entry
             return CueDecision(false, null, cardText, false, entry)

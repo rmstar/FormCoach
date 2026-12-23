@@ -143,13 +143,16 @@ class LiveCoachingSession(
      * counted when the lifter is back at the top. Such a set is counted only: no form cue, and nothing is said
      * about it (owner decisions 2026-12-14 and 2026-12-15).
      */
-    countDeadliftFromTop: Boolean = true
+    countDeadliftFromTop: Boolean = true,
+    /** CUE-12 (M_FB1): fault IDs muted from spoken live cues via recent thumbs-down feedback on this lift. */
+    val mutedFaultIds: Set<String> = emptySet()
 ) {
     private val smoother = PoseFrameSmoother(thresholds)
     private val cueArbiter = CueArbiter(
         cueTimingMode = cueTimingMode,
         positiveReinforcementEnabled = positiveReinforcementEnabled,
-        thresholds = thresholds
+        thresholds = thresholds,
+        mutedFaultIds = mutedFaultIds
     )
 
     private var nearSide: BodySide = BodySide.LEFT

@@ -673,7 +673,8 @@ class OfflinePosePass(
                 countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
                 filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb,
                 maxPhaseStills = request.thresholds.maxPhaseStills,
-                deferRulesOnlySummary = true
+                deferRulesOnlySummary = true,
+                deprioritizedFaultIds = recentDeprioritizedFaultsForLift(request.liftType, request.thresholds, clock.nowMs())
             )
             AiReviewGuard.tryStart(setId)
             val resp = try {
@@ -1684,7 +1685,8 @@ class OfflinePosePass(
             countOnlyLostTrackingFraction = localized.countOnlyReps?.lostTrackingFraction,
             filesApiMinFileMb = thresholds.gemFilesApiMinFileMb,
             maxPhaseStills = thresholds.maxPhaseStills,
-            deferRulesOnlySummary = savedPlateReps.isNotEmpty()
+            deferRulesOnlySummary = savedPlateReps.isNotEmpty(),
+            deprioritizedFaultIds = recentDeprioritizedFaultsForLift(liftType, thresholds, clock.nowMs())
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)
@@ -3804,5 +3806,31 @@ class OfflinePosePass(
             )
             else -> pf
         }
+    }
+
+    /** CUE-12 (M_FB1): recent thumbs-down counts per faultId for [liftType], preserving raw feedback rows. */
+    private suspend fun recentDeprioritizedFaultsForLift(
+        liftType: LiftType,
+        thresholds: ThresholdConfig,
+        nowMs: Long
+    ): Map<String, Int> {
+        val rows = database.dao().getAllIssueFeedbackWithLift()
+        if (rows.isEmpty()) return emptyMap()
+        val unmuted = settingsRepository?.getCueUnmutedAtMs().orEmpty()
+        val records = rows.map {
+            com.example.formcoach.core.cues.IssueFeedbackRecord(
+                lift = it.lift,
+                faultId = it.issueFaultId,
+                isThumbsDown = it.thumbs.equals("down", ignoreCase = true),
+                createdAtMs = it.createdAt
+            )
+        }
+        return com.example.formcoach.core.cues.FeedbackCuePolicy.evaluateForLift(
+            lift = liftType.name,
+            records = records,
+            nowMs = nowMs,
+            unmutedAtMs = unmuted,
+            thresholds = thresholds
+        ).recentDownCounts
     }
 }

@@ -851,7 +851,9 @@ data class GeminiDynamicPromptParams(
     val previousSet: PreviousSetContext? = null,
     val customPromptAddendum: String? = null,
     /** DPT-3 / GEM-2: the depth standard and whether the phone measured depth; null for every lift but the squat. */
-    val squatDepth: SquatDepthContext? = null
+    val squatDepth: SquatDepthContext? = null,
+    /** CUE-12 / GEM-11 (M_FB1): fault IDs recently marked thumbs-down on this lift (count per faultId). Omitted when empty. */
+    val deprioritizedFaultIds: Map<String, Int> = emptyMap()
 )
 
 /**
@@ -938,6 +940,8 @@ object GeminiDynamicPromptBuilder {
         if (params.coachNotes.isNotBlank()) {
             appendLine("Lifter injury/coach notes (respect strictly): ${params.coachNotes.trim()}")
         }
+        com.example.formcoach.core.cues.FeedbackCuePolicy.promptDeprioritizationLine(params.deprioritizedFaultIds)
+            ?.let { appendLine(it) }
         // FRG-4: measured shares instead of a framing colour; camera advice is asked for only on a poor score.
         val follow = params.cameraFollow
         if (follow != null) {

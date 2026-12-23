@@ -111,7 +111,9 @@ data class DebriefRequest(
     /** GEM-3 (M_DEPTH3): max extracted phase stills attached to the request (`gemMaxPhaseStills`). */
     val maxPhaseStills: Int = ThresholdConfig.DEFAULTS.maxPhaseStills,
     /** At set end the pipeline announces the local fallback after the final plate count is known. */
-    val deferRulesOnlySummary: Boolean = false
+    val deferRulesOnlySummary: Boolean = false,
+    /** CUE-12 / GEM-11 (M_FB1): recent thumbs-down counts per faultId for this lift; omitted from prompt when empty. */
+    val deprioritizedFaultIds: Map<String, Int> = emptyMap()
 )
 
 data class GeminiDebriefResponse(
@@ -508,7 +510,8 @@ object GeminiRequestPayloadBuilder {
                 kinematicJson = request.kinematicJson,
                 previousSet = request.previousSet,
                 customPromptAddendum = request.customPromptAddendum,
-                squatDepth = request.squatDepth
+                squatDepth = request.squatDepth,
+                deprioritizedFaultIds = request.deprioritizedFaultIds
             )
         )
 
@@ -697,7 +700,8 @@ object GeminiRequestPayloadBuilder {
                 kinematicJson = request.kinematicJson,
                 previousSet = request.previousSet,
                 customPromptAddendum = request.customPromptAddendum,
-                squatDepth = request.squatDepth
+                squatDepth = request.squatDepth,
+                deprioritizedFaultIds = request.deprioritizedFaultIds
             )
         )
         val previewJson = buildJsonObject {
