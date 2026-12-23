@@ -608,6 +608,8 @@ data class SegmentationRefinementThresholds(
      * so rep 1 is counted and kept inside the trimmed video; 0.0 restores floor-only post-set segmentation.
      */
     val segOfflineDeadliftFromTopEnabled: Double = 1.0,
+    /** SEG-8: require repeated top starts before replacing an unpinned conventional default. Zero disables. */
+    val segRdlLabelMinReps: Double = 2.0,
     /**
      * POSE-13 / SEG-2 (CUE-7): maximum plausible vertical bench-press bar travel (cm). Higher median rep ROM
      * indicates straight-on/foreshortened knee-flip wrist corruption and converts the set to count-only.
@@ -1162,6 +1164,7 @@ data class ThresholdConfig(
         "segTopFloorRestSec" to segTopFloorRestSec,
         "segTopPutDownDeeperCm" to segTopPutDownDeeperCm,
         "segOfflineDeadliftFromTopEnabled" to segOfflineDeadliftFromTopEnabled,
+        "segRdlLabelMinReps" to segRdlLabelMinReps,
         "segBenchMaxPlausibleRomCm" to segBenchMaxPlausibleRomCm,
         "segGlitchMinReferenceHeightRatio" to segGlitchMinReferenceHeightRatio,
         "segBarProxyMaxWristYDiffRatio" to segBarProxyMaxWristYDiffRatio,
@@ -1336,6 +1339,7 @@ data class ThresholdConfig(
     val segTopFloorRestSec: Double get() = segRefinement.segTopFloorRestSec
     val segTopPutDownDeeperCm: Double get() = segRefinement.segTopPutDownDeeperCm
     val segOfflineDeadliftFromTopEnabled: Double get() = segRefinement.segOfflineDeadliftFromTopEnabled
+    val segRdlLabelMinReps: Double get() = segRefinement.segRdlLabelMinReps
     /** SEG-8 (M_RDL2): true when post-set [SetLocalizer] segments top-start RDLs ([segOfflineDeadliftFromTopEnabled] >= 0.5). */
     val offlineDeadliftFromTopEnabled: Boolean get() = segOfflineDeadliftFromTopEnabled >= 0.5
     val segBenchMaxPlausibleRomCm: Double get() = segRefinement.segBenchMaxPlausibleRomCm
@@ -1648,6 +1652,7 @@ data class ThresholdConfig(
                     segTopFloorRestSec = map["segTopFloorRestSec"] ?: d.segRefinement.segTopFloorRestSec,
                     segTopPutDownDeeperCm = map["segTopPutDownDeeperCm"] ?: d.segRefinement.segTopPutDownDeeperCm,
                     segOfflineDeadliftFromTopEnabled = map["segOfflineDeadliftFromTopEnabled"] ?: d.segRefinement.segOfflineDeadliftFromTopEnabled,
+                    segRdlLabelMinReps = map["segRdlLabelMinReps"] ?: d.segRefinement.segRdlLabelMinReps,
                     segBenchMaxPlausibleRomCm = map["segBenchMaxPlausibleRomCm"] ?: d.segRefinement.segBenchMaxPlausibleRomCm,
                     segGlitchMinReferenceHeightRatio = map["segGlitchMinReferenceHeightRatio"] ?: d.segRefinement.segGlitchMinReferenceHeightRatio,
                     segBarProxyMaxWristYDiffRatio = map["segBarProxyMaxWristYDiffRatio"] ?: d.segRefinement.segBarProxyMaxWristYDiffRatio,

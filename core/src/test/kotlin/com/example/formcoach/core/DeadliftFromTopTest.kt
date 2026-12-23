@@ -2,6 +2,7 @@ package com.example.formcoach.core
 
 import com.example.formcoach.core.config.CueTimingMode
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.DeadliftMove
 import com.example.formcoach.core.dev.FaultInjection
@@ -18,6 +19,7 @@ import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.LiftStateMachine
 import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SetState
+import com.example.formcoach.core.state.VariantReconciler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -129,6 +131,27 @@ class DeadliftFromTopTest {
     )
 
     // ---- SEG-8: found at the top, counted at the top ----
+
+    @Test
+    fun `SEG-8 label requires consistent completed top starts and never overwrites a choice`() {
+        val top = run(rdl(2)).reps
+        val floor = run(conventional()).reps.first()
+        val default = LiftVariant.CONVENTIONAL
+        fun label(reps: List<com.example.formcoach.core.state.SegmentedRep>, pinned: Boolean = false,
+                  variant: LiftVariant = default, th: ThresholdConfig = ThresholdConfig.DEFAULTS) =
+            VariantReconciler.fromTopStarts(LiftType.DEADLIFT, variant, pinned, reps, th)
+        assertEquals(LiftVariant.STRAIGHT_LEG, label(top))
+        assertEquals(default, label(emptyList()))
+        assertEquals(default, label(top.take(1)))
+        assertEquals(default, label(top + floor))
+        assertEquals(default, label(top.take(1) + top.last().copy(isFailedRep = true)))
+        assertEquals(default, label(top.take(1) + top.last().copy(counted = false)))
+        assertEquals(default, label(top, pinned = true))
+        assertEquals(LiftVariant.SUMO, label(top, variant = LiftVariant.SUMO))
+        assertEquals(default, label(top, th = ThresholdConfig.DEFAULTS.withOverride("segRdlLabelMinReps", 0.0)))
+        assertEquals(default, label(top, th = ThresholdConfig.DEFAULTS.withOverride("segRdlLabelMinReps", 3.0)))
+        assertEquals(LiftVariant.SUMO, VariantReconciler.reconcile(LiftType.DEADLIFT, label(top), "SUMO", false))
+    }
 
     @Test
     fun `SEG-8 an RDL is found at the top and every rep is counted when the lifter stands again`() {
@@ -911,6 +934,7 @@ class DeadliftFromTopTest {
             "segTopFloorRestSec" to (1.7 to "s"),
             "segTopPutDownDeeperCm" to (12.0 to "cm"),
             "segOfflineDeadliftFromTopEnabled" to (1.0 to "ratio"),
+            "segRdlLabelMinReps" to (2.0 to "reps"),
             "segGlitchMaxTorsoInvertSin" to (0.55 to "ratio")
         )
         for ((key, want) in expected) {

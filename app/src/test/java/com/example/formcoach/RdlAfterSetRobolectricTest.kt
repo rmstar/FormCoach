@@ -245,6 +245,29 @@ class RdlAfterSetRobolectricTest {
     }
 
     @Test
+    fun `SEG-8 RDL label survives missing AI and is rederived on repair unless pinned`() = runBlocking {
+        val (spec, frames) = makeRdl6WithBottomGlitch()
+        val dao = database.dao()
+        for (pinned in listOf(false, true)) {
+            val raw = File(tempDir, "top-$pinned.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+            val result = pass().processRecordedSet(SetProcessingRequest(
+                liftType = LiftType.DEADLIFT, liftVariant = LiftVariant.CONVENTIONAL,
+                variantLockedByUser = pinned, rawVideoFile = raw, preRecordedFrames = frames,
+                overrideScalePxPerCm = spec.scalePxPerCm, runGeminiDebrief = false
+            ))
+            val expected = if (pinned) LiftVariant.CONVENTIONAL else LiftVariant.STRAIGHT_LEG
+            val id = result.setId
+            assertEquals(expected.name, dao.getSetById(id)!!.variant)
+            assertEquals(expected.name, result.coachReport.detectedVariant)
+            dao.updateSetVariant(id, LiftVariant.CONVENTIONAL.name, pinned)
+            assertTrue(pass().repairSetSegmentationFromLandmarks(id, allowAiReanalysis = false))
+            assertEquals(expected.name, dao.getSetById(id)!!.variant)
+            assertEquals(pinned, dao.getSetById(id)!!.variantUserSelected)
+            assertEquals(6, dao.getRepsForSet(id).count { it.counted })
+        }
+    }
+
+    @Test
     fun `SEG-8 floor deadlift remains evaluated as before and Settings switches persist and reset`() = runBlocking {
         val floorSpec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, variant = LiftVariant.CONVENTIONAL, repCount = 2)
         val floorFrames = SyntheticLiftGenerator.generateRawFrames(floorSpec)

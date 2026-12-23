@@ -154,6 +154,24 @@ object SquatVariantPolicy {
  */
 object VariantReconciler {
 
+    /** SEG-8: use only real segmentation, never count-only or plate timing, as variation evidence.
+     * A floor start contradicts this classification; a lone bend may just be a rack pickup. */
+    fun fromTopStarts(
+        lift: LiftType,
+        current: LiftVariant,
+        pinned: Boolean,
+        reps: List<SegmentedRep>,
+        thresholds: ThresholdConfig
+    ): LiftVariant {
+        if (pinned || lift != LiftType.DEADLIFT || current != LiftVariant.CONVENTIONAL) return current
+        val minimum = thresholds.segRdlLabelMinReps
+        if (!minimum.isFinite() || minimum <= 0.0) return current
+        val completed = reps.filter { it.counted && !it.isFailedRep }
+        return if (completed.size >= minimum && completed.all { it.startedFromTop }) {
+            LiftVariant.STRAIGHT_LEG
+        } else current
+    }
+
     fun reconcile(
         liftType: LiftType,
         currentVariant: LiftVariant,

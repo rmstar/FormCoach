@@ -334,7 +334,9 @@ class OfflinePosePass(
             squatClassification != null -> squatClassification.detectedVariant
             ohpClassification != null -> ohpClassification.detectedVariant
             benchClassification != null -> benchClassification.detectedVariant
-            else -> request.liftVariant
+            else -> VariantReconciler.fromTopStarts(
+                request.liftType, request.liftVariant, request.variantLockedByUser, segmentedReps, request.thresholds
+            )
         }
         val cameraViewAngle: CameraViewAngle = squatClassification?.cameraViewAngle
             ?: ohpClassification?.cameraViewAngle
@@ -1735,7 +1737,9 @@ class OfflinePosePass(
             } else {
                 VariantReconciler.reconcile(
                     liftType = liftType,
-                    currentVariant = variant,
+                    currentVariant = VariantReconciler.fromTopStarts(
+                        liftType, variant, setEntity.variantUserSelected, segmentedReps, thresholds
+                    ),
                     modelDetectedVariantRaw = resp.report.detectedVariant,
                     userPinnedVariant = false,
                     squatClassification = reanalyzeSquatCls,
@@ -2300,7 +2304,7 @@ class OfflinePosePass(
         val kinematicRepairVariant = repairSquatCls?.detectedVariant
             ?: repairOhpCls?.detectedVariant
             ?: repairBenchCls?.detectedVariant
-            ?: variant
+            ?: VariantReconciler.fromTopStarts(liftType, variant, userPickedVariant, segmentedReps, thresholds)
         // Merge in the AI video review's visual variant & rep-count fixup so repairs never drop them
         val existingReport = dao.getLatestReportForSet(setId)
         val hasRealAiReport = existingReport != null && existingReport.mode != "rules_only"
