@@ -15,13 +15,16 @@ import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.core.pose.LandmarkIndex
+import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.PoseFrameSmoother
+import com.example.formcoach.core.pose.PoseGlitchFilter
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.LiftStateMachine
 import com.example.formcoach.core.state.OverheadPressClassificationResult
 import com.example.formcoach.core.state.OverheadPressVariantClassifier
+import com.example.formcoach.core.state.SetLocalizer
 import com.example.formcoach.core.state.SquatVariantClassifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +33,72 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverheadPressRulesAndLiveTest {
+
+    private fun PoseFrame.withContradictoryPress(right: Boolean = false): PoseFrame {
+        val leftY = listOf(0.49, 0.54, 0.59)
+        val rightY = listOf(0.41, 0.36, 0.33)
+        return copy(imageLandmarks = imageLandmarks.mapIndexed { i, lm ->
+            if (i !in LandmarkIndex.LEFT_SHOULDER.index..LandmarkIndex.RIGHT_WRIST.index) lm else {
+                val index = i - LandmarkIndex.LEFT_SHOULDER.index
+                val y = if ((index % 2 == 0) != right) leftY else rightY
+                lm.copy(y = y[index / 2], visibility = 0.99)
+            }
+        })
+    }
+
+    @Test
+    fun `POSE-13 reject only well supported opposing arms in a press on either side`() {
+        val lift = LiftType.OVERHEAD_PRESS
+        val th = ThresholdConfig.DEFAULTS
+        val sample = SyntheticLiftGenerator.generateRawFrames(SyntheticSetSpec(liftType = lift)).first()
+        for (bad in listOf(sample.withContradictoryPress(), sample.withContradictoryPress(right = true))) {
+            val missing = PoseGlitchFilter.dropStandingGlitch(bad, lift)
+            // No adjacent pictures: the offline torso-outlier filter cannot mask a missing press guard.
+            val isolated = SetLocalizer.localizeAndSegment(listOf(bad), lift, 175.0, overrideScalePxPerCm = 3.5)
+            assertEquals(0, isolated.smoothedFrames.single().numPosesDetected)
+            assertEquals(0, missing.numPosesDetected)
+            assertEquals(bad.timestampMs, missing.timestampMs)
+            assertEquals(bad.frameIndex, missing.frameIndex)
+            assertTrue(missing.imageLandmarks.all { it.visibility == 0.0 })
+            for (other in LiftType.entries.filterNot { it == lift }) {
+                assertEquals(bad, PoseGlitchFilter.dropStandingGlitch(bad, other))
+            }
+            for (key in listOf("segPressShoulderSplitRatio", "segPressElbowSplitRatio")) {
+                for (limit in listOf(0.0, 0.3)) {
+                    val config = th.withOverride(key, limit)
+                    assertEquals(limit, config.toMap().getValue(key), 0.0)
+                    assertEquals(bad, PoseGlitchFilter.dropStandingGlitch(bad, lift, config))
+                }
+            }
+            val hidden = bad.copy(imageLandmarks = bad.imageLandmarks.mapIndexed { i, lm ->
+                if (i == LandmarkIndex.RIGHT_ELBOW.index) lm.copy(visibility = 0.1) else lm
+            })
+            assertEquals(hidden, PoseGlitchFilter.dropStandingGlitch(hidden, lift))
+        }
+    }
+
+    @Test
+    fun `SEG-2 SEG-6 contradictory frames during lockout do not split rapid presses live or offline`() {
+        val spec = SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 5,
+            lockoutHoldSec = 0.6, interRepPauseSec = 0.08, eccentricSec = 0.45)
+        val clean = SyntheticLiftGenerator.generateRawFrames(spec)
+        val peak = clean.indices.filter { clean[it].numPosesDetected == 1 }.minBy { clean[it].imageLandmark(LandmarkIndex.LEFT_WRIST).y }
+        val broken = clean.mapIndexed { i, f -> if (i in (peak + 5)..(peak + 6)) f.withContradictoryPress() else f }
+        for (frames in listOf(clean, broken)) {
+            val offline = SetLocalizer.localizeAndSegment(frames, spec.liftType, spec.anthropometry.heightCm,
+                overrideScalePxPerCm = spec.scalePxPerCm)
+            val live = LiveCoachingSession(liftType = spec.liftType, countRepsAloud = true,
+                initialScalePxPerCm = spec.scalePxPerCm, requireGreenFramingForAutoArm = false)
+            val outcomes = frames.map { live.processFrame(it) }
+            val expected = if (frames === broken) 0 else 1
+            assertEquals(expected, outcomes[peak + 5].smoothedFrame.numPosesDetected)
+            assertEquals(expected, offline.smoothedFrames[peak + 5].numPosesDetected)
+            assertEquals(5, offline.stateMachineSnapshot.repCount)
+            assertEquals(5, live.triggerManualEndSet(frames.last().timestampMs).stateSnapshot.repCount)
+            assertEquals(listOf("1", "2", "3", "4", "5"), outcomes.flatMap { it.utterancesToSpeak }
+                .filter { it.eventOrFaultId == "REP_COUNT" }.map { it.text })
+        }
+    }
 
     private fun segmentAndClassify(
         spec: SyntheticSetSpec

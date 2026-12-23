@@ -283,9 +283,9 @@ class LiveCoachingSession(
     }
 
     fun processFrame(rawFrame: PoseFrame, currentPoseFps: Double = 30.0): LiveFrameOutcome {
-        // POSE-13 / SEG-8 (M_RDL2): drop upside-down skeleton glitch frames on standing lifts before One-Euro smoothing,
+        // POSE-13: reject inverted torsos and contradictory press arms before One-Euro smoothing,
         // while keeping the untouched rawFrame in recordedFrames (REC-4).
-        val frameForSmoothing = PoseGlitchFilter.dropInvertedStandingTorso(rawFrame, liftType, thresholds)
+        val frameForSmoothing = PoseGlitchFilter.dropStandingGlitch(rawFrame, liftType, thresholds)
         val smoothed = smoother.smooth(frameForSmoothing)
         if (firstFrameMs == null) {
             firstFrameMs = smoothed.timestampMs

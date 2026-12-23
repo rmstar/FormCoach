@@ -53,15 +53,36 @@ object PoseGlitchFilter {
         return (sample.shoulderY - sample.hipY) / torsoLen > maxSin
     }
 
-    /**
-     * POSE-13 / SEG-8 (M_RDL2): replaces a single inverted-torso standing-lift frame with "no pose" before smoothing,
-     * usable frame-by-frame in both live and offline pipelines without lookahead latency.
-     */
-    fun dropInvertedStandingTorso(
+    /** Reject contradictory skeletons before smoothing, without waiting for a future frame. */
+    fun dropStandingGlitch(
         frame: PoseFrame,
         liftType: LiftType,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
-    ): PoseFrame = if (isInvertedStandingTorso(frame, liftType, thresholds)) frame.asNoPose() else frame
+    ): PoseFrame {
+        if (isInvertedStandingTorso(frame, liftType, thresholds)) return frame.asNoPose()
+        if (liftType != LiftType.OVERHEAD_PRESS || frame.numPosesDetected == 0) return frame
+        val shoulders = thresholds.segPressShoulderSplitRatio
+        val elbows = thresholds.segPressElbowSplitRatio
+        if (shoulders <= 0.0 || elbows <= 0.0) return frame
+
+        // POSE-13: on reacquisition the tracker can draw one arm hanging straight down
+        // while the opposite elbow is overhead. Require both shoulders and elbows to
+        // disagree in the same direction. No speed limit or reliance on the hidden wrist.
+        fun contradictory(side: BodySide): Boolean {
+            val other = side.opposite()
+            val wrist = frame.imageLandmark(SideLandmarkIndices.wrist(side))
+            val elbow = frame.imageLandmark(SideLandmarkIndices.elbow(side))
+            val shoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(side))
+            val otherElbow = frame.imageLandmark(SideLandmarkIndices.elbow(other))
+            val otherShoulder = frame.imageLandmark(SideLandmarkIndices.shoulder(other))
+            val seen = thresholds.minLandmarkVisibility
+            return wrist.visibility >= seen && elbow.visibility >= seen && shoulder.visibility >= seen &&
+                otherElbow.visibility >= seen && otherShoulder.visibility >= seen &&
+                wrist.y > elbow.y && elbow.y > shoulder.y && otherElbow.y < otherShoulder.y &&
+                shoulder.y - otherShoulder.y > shoulders && elbow.y - otherElbow.y > elbows
+        }
+        return if (contradictory(BodySide.LEFT) || contradictory(BodySide.RIGHT)) frame.asNoPose() else frame
+    }
 
     fun dropGlitchFrames(
         frames: List<PoseFrame>,
@@ -69,7 +90,7 @@ object PoseGlitchFilter {
         liftType: LiftType? = null
     ): List<PoseFrame> {
         val uprightCleaned = if (liftType != null) {
-            frames.map { dropInvertedStandingTorso(it, liftType, thresholds) }
+            frames.map { dropStandingGlitch(it, liftType, thresholds) }
         } else {
             frames
         }
