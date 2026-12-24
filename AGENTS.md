@@ -11,4 +11,5 @@ Phase stills are decoded at the exact frame (OPTION_CLOSEST), never at the neare
 All persisted timestamps are in raw recording time (REC-4). Conversions happen only at the Gemini request/response boundary and the snippet cutter.
 If a library or API the PRD assumes is unavailable, stop and report the gap with a proposed substitute (Section 0 #8). Do not redesign around it silently.
 At the end of each milestone, produce docs/milestones/M<n>.md: what was built (by requirement id), gate results with numbers (coverage, fps, latency, token counts), known gaps, and the open items from PRD Section 19 that were encountered.
+Explicitly acknowledge design changes in docs/adr/ (see .agents/rules/adr-updates.md and docs/adr/README.md): every milestone plan must state its ADR impact; if an architectural decision changes or is newly introduced, add a new numbered ADR and mark any replaced ADR as Superseded without rewriting accepted history.
 Prefer correctness and silence over false corrections (CUE-7). When unsure how a coaching rule should behave, ask; do not invent biomechanics.
