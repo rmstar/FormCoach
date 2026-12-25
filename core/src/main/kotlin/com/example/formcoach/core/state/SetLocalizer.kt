@@ -164,11 +164,24 @@ object SetLocalizer {
         val leadInMs = (thresholds.leadInSecondsFor(liftType) * 1000.0).roundToLong()
         val leadOutMs = (thresholds.leadOutSec * 1000.0).roundToLong()
 
-        // REC-2 / REC-3 (owner decision 2026-11-21): the stored clip must not depend on how many reps were
-        // counted, because a rep the tracker misses at either end would be cut out of the video for good (and
-        // out of the AI review). The window therefore covers every moment the lifter is seen set up at the bar
-        // (start posture), from the first to the last, and never less than the counted reps. With no measured
-        // reps the whole recording is kept (above).
+        // REC-2 / REC-3 (owner decision 2026-11-21; tightened in M_TRIM2):
+        // The stored clip must never drop a missed rep at either end, so any separate sustained start-posture
+        // island (>= segTrimMinIslandSec separated by > segTrimIslandGapSec of movement/occlusion from the
+        // measured reps) still pulls the clip outward (and keeps segMissedRepTailSec on a trailing missed rep,
+        // M_TRIM1). Conversely, an unbroken static setup hold before Rep 1 (e.g. 15–23 s strapping into a
+        // deadlift) or continuous standing after re-racking belongs to the same start-posture island as the
+        // first/last measured rep and is anchored tightly to [firstRepStartMs - leadIn, setEndRawMs + leadOut]
+        // so long sets stay under the 60 s 8-fps boundary and cut wasted video tokens.
+        val firstRepStartMs = if (hasMeasuredReps) {
+            reportedSnap.completedReps.first().phaseTimestamps.repStartMs.coerceIn(firstRecordingMs, lastRecordingMs)
+        } else {
+            firstRecordingMs
+        }
+        val lastRepEndMs = if (hasMeasuredReps) {
+            reportedSnap.completedReps.last().phaseTimestamps.repEndMs.coerceIn(firstRepStartMs, lastRecordingMs)
+        } else {
+            lastRecordingMs
+        }
         val atBarTimesMs = if (hasMeasuredReps) {
             smoothedFrames.asSequence()
                 .filter { it.numPosesDetected >= 1 && stateMachine.isLiftStartPosture(it) }
@@ -177,18 +190,61 @@ object SetLocalizer {
         } else {
             emptyList()
         }
-        val trimAnchorStartMs = min(setStartRawMs, atBarTimesMs.firstOrNull() ?: setStartRawMs)
-        val lastAtBarMs = atBarTimesMs.lastOrNull()
-        val trimAnchorEndMs = max(setEndRawMs, lastAtBarMs ?: setEndRawMs)
+        val trimIslandGapMs = (thresholds.segTrimIslandGapSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
+        val trimMinIslandMs = (thresholds.segTrimMinIslandSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
+
+        val trimAnchorStartMs: Long
+        val trimAnchorEndMs: Long
+        val trailingSetupAnchorMs: Long?
+        if (!hasMeasuredReps) {
+            trimAnchorStartMs = firstRecordingMs
+            trimAnchorEndMs = lastRecordingMs
+            trailingSetupAnchorMs = null
+        } else if (trimIslandGapMs <= 0L) {
+            trimAnchorStartMs = min(setStartRawMs, atBarTimesMs.firstOrNull() ?: setStartRawMs)
+            val lastAtBarMs = atBarTimesMs.lastOrNull()
+            trimAnchorEndMs = max(setEndRawMs, lastAtBarMs ?: setEndRawMs)
+            trailingSetupAnchorMs = lastAtBarMs
+        } else {
+            val islands = buildStartPostureIslands(atBarTimesMs, trimIslandGapMs)
+
+            val setupIslandStartMs = islands
+                .filter { (startMs, endMs) ->
+                    startMs <= firstRepStartMs + trimIslandGapMs && endMs >= firstRepStartMs - trimIslandGapMs
+                }
+                .minOfOrNull { it.first }
+                ?: firstRepStartMs
+            val earliestSeparatePreIslandStartMs = islands
+                .firstOrNull { (startMs, endMs) ->
+                    endMs < setupIslandStartMs - trimIslandGapMs && (endMs - startMs) >= trimMinIslandMs
+                }?.first
+            trimAnchorStartMs = min(firstRepStartMs, earliestSeparatePreIslandStartMs ?: firstRepStartMs)
+
+            val finishIslandEndMs = islands
+                .filter { (startMs, endMs) ->
+                    startMs <= lastRepEndMs + trimIslandGapMs && endMs >= lastRepEndMs - trimIslandGapMs
+                }
+                .maxOfOrNull { it.second }
+                ?: lastRepEndMs
+            val latestSeparatePostIslandEndMs = islands
+                .lastOrNull { (startMs, endMs) ->
+                    startMs > finishIslandEndMs + trimIslandGapMs && (endMs - startMs) >= trimMinIslandMs
+                }?.second
+            trimAnchorEndMs = max(lastRepEndMs, latestSeparatePostIslandEndMs ?: lastRepEndMs)
+            trailingSetupAnchorMs = latestSeparatePostIslandEndMs
+        }
+
         val trailingSetupGapMs = (thresholds.segTrailingSetupGapSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
         val missedRepTailMs = (thresholds.segMissedRepTailSec.coerceAtLeast(0.0) * 1000.0).roundToLong()
-        // M_TRIM1 (REC-2 / REC-3 / SEG-4): when the lifter is still seen set up at the bar well past the last
-        // body-tracked rep (e.g. a paused deadlift where body tracking missed trailing reps), lastAtBarMs marks
-        // the start of a missed rep, not its end; keeping only leadOutSec (2 s) chops off the rep mid-pull.
+        // M_TRIM1 (REC-2 / REC-3 / SEG-4): when the lifter is still seen set up at the bar in a separate
+        // trailing island well past the last body-tracked rep (e.g. a paused deadlift where body tracking
+        // missed trailing reps), trailingSetupAnchorMs marks the start of a missed rep, not its end; keeping
+        // only leadOutSec (2 s) chops off the rep mid-pull.
+        val trailingRefEndMs = if (trimIslandGapMs <= 0L) setEndRawMs else lastRepEndMs
         val effectiveLeadOutMs = if (
             hasMeasuredReps &&
-            lastAtBarMs != null &&
-            lastAtBarMs > setEndRawMs + trailingSetupGapMs
+            trailingSetupAnchorMs != null &&
+            trailingSetupAnchorMs > trailingRefEndMs + trailingSetupGapMs
         ) {
             max(leadOutMs, missedRepTailMs)
         } else {
@@ -327,6 +383,32 @@ object SetLocalizer {
                 thresholds
             ) != null
         }
+    }
+
+    /**
+     * Groups monotonically ordered start-posture timestamps into continuous islands separated by gaps
+     * strictly greater than [gapMs].
+     */
+    internal fun buildStartPostureIslands(
+        atBarTimesMs: List<Long>,
+        gapMs: Long
+    ): List<Pair<Long, Long>> {
+        if (atBarTimesMs.isEmpty()) return emptyList()
+        val islands = mutableListOf<Pair<Long, Long>>()
+        var runStart = atBarTimesMs.first()
+        var runEnd = runStart
+        for (i in 1 until atBarTimesMs.size) {
+            val t = atBarTimesMs[i]
+            if (t - runEnd > gapMs) {
+                islands += runStart to runEnd
+                runStart = t
+                runEnd = t
+            } else {
+                runEnd = t
+            }
+        }
+        islands += runStart to runEnd
+        return islands
     }
 
     /**

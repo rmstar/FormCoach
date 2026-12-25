@@ -702,6 +702,19 @@ data class SegmentationRefinementThresholds(
     /** REC-2 / REC-3 / SEG-4 (M_TRIM1): tail duration (s) kept past a trailing start posture after missed reps. */
     val segMissedRepTailSec: Double = 10.0,
     /**
+     * REC-2 / REC-3 (M_TRIM2): minimum non-start-posture gap (s) separating distinct start-posture islands for
+     * trim anchoring (`0.0` disables island filtering and uses the legacy greedy first-to-last start-posture span).
+     * Prevents an unbroken pre-rep setup hold (e.g. strapping into a deadlift) or post-rerack standing stretch
+     * from dragging the stored clip past the 60 s 8-fps boundary while still keeping separate missed-rep islands.
+     */
+    val segTrimIslandGapSec: Double = 0.8,
+    /**
+     * REC-2 / REC-3 (M_TRIM2): minimum continuous duration (s) of a separate pre-rep or post-rep start-posture
+     * island required to pull the trim window outward past the measured rep span. Filters out brief walk-in or
+     * walk-to-camera posture blips while preserving sustained missed-rep setups.
+     */
+    val segTrimMinIslandSec: Double = 0.8,
+    /**
      * VAR-1 / CUE-7 (M_SQV2): minimum fraction of frames with a detected person required before inferring
      * Safety Squat Bar (SSB) from side-view wrist offset on-device.
      */
@@ -1243,6 +1256,8 @@ data class ThresholdConfig(
         "poseMinTrackingConfidence" to poseMinTrackingConfidence,
         "segTrailingSetupGapSec" to segTrailingSetupGapSec,
         "segMissedRepTailSec" to segMissedRepTailSec,
+        "segTrimIslandGapSec" to segTrimIslandGapSec,
+        "segTrimMinIslandSec" to segTrimMinIslandSec,
         "sqSsbMinPoseCoverage" to sqSsbMinPoseCoverage,
         "sqSsbMinNearWristVisibleFraction" to sqSsbMinNearWristVisibleFraction,
         "sqSsbMinElbowForwardOffsetCm" to sqSsbMinElbowForwardOffsetCm,
@@ -1439,6 +1454,8 @@ data class ThresholdConfig(
     val poseMinTrackingConfidence: Double get() = segRefinement.poseMinTrackingConfidence
     val segTrailingSetupGapSec: Double get() = segRefinement.segTrailingSetupGapSec
     val segMissedRepTailSec: Double get() = segRefinement.segMissedRepTailSec
+    val segTrimIslandGapSec: Double get() = segRefinement.segTrimIslandGapSec
+    val segTrimMinIslandSec: Double get() = segRefinement.segTrimMinIslandSec
     val sqSsbMinPoseCoverage: Double get() = segRefinement.sqSsbMinPoseCoverage
     val sqSsbMinNearWristVisibleFraction: Double get() = segRefinement.sqSsbMinNearWristVisibleFraction
     val sqSsbMinElbowForwardOffsetCm: Double get() = segRefinement.sqSsbMinElbowForwardOffsetCm
@@ -1772,6 +1789,8 @@ data class ThresholdConfig(
                     poseMinTrackingConfidence = map["poseMinTrackingConfidence"] ?: d.segRefinement.poseMinTrackingConfidence,
                     segTrailingSetupGapSec = map["segTrailingSetupGapSec"] ?: d.segRefinement.segTrailingSetupGapSec,
                     segMissedRepTailSec = map["segMissedRepTailSec"] ?: d.segRefinement.segMissedRepTailSec,
+                    segTrimIslandGapSec = map["segTrimIslandGapSec"] ?: d.segRefinement.segTrimIslandGapSec,
+                    segTrimMinIslandSec = map["segTrimMinIslandSec"] ?: d.segRefinement.segTrimMinIslandSec,
                     sqSsbMinPoseCoverage = map["sqSsbMinPoseCoverage"] ?: d.segRefinement.sqSsbMinPoseCoverage,
                     sqSsbMinNearWristVisibleFraction = map["sqSsbMinNearWristVisibleFraction"]
                         ?: d.segRefinement.sqSsbMinNearWristVisibleFraction,

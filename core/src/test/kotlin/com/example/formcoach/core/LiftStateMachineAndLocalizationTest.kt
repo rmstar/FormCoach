@@ -590,4 +590,123 @@ class LiftStateMachineAndLocalizationTest {
             sm.isLiftStartPosture(wristsAboveKnee)
         )
     }
+
+    @Test
+    fun `M_TRIM2 REC-2 REC-3 long static pre-rep setup and post-rerack standing are trimmed cleanly to rep span plus lead-in and lead-out`() {
+        // Real case (sets 8, 10, 11, 21, 41, 42): 15–23 s unbroken setup before rep 1 and 7–13 s continuous
+        // standing after the final rep pushed clips past 60 s (dropping Gemini sampling from 8 fps to 5 fps).
+        val base = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 4, leadInSec = 0.0, leadOutSec = 0.0)
+        )
+        val standingFrame = base.first()
+        val frames = mutableListOf<PoseFrame>()
+        var ts = 0L
+        fun appendStanding(seconds: Double, tracked: Boolean = true) {
+            repeat((seconds * 30).toInt()) {
+                frames += standingFrame.copy(
+                    frameIndex = frames.size,
+                    timestampMs = ts,
+                    numPosesDetected = if (tracked) 1 else 0
+                )
+                ts += 33L
+            }
+        }
+        // Brief 0.4 s walk-in posture blip (< segTrimMinIslandSec = 0.8 s), 2 s untracked walk, then 16 s static setup
+        appendStanding(0.4, tracked = true)
+        appendStanding(2.0, tracked = false)
+        appendStanding(16.0, tracked = true)
+        val repOffset = ts
+        for (f in base) {
+            frames += f.copy(frameIndex = frames.size, timestampMs = repOffset + f.timestampMs)
+        }
+        ts = frames.last().timestampMs + 33L
+        // 10 s continuous post-rerack standing, 1.5 s walk, and 0.4 s walk-to-camera posture blip
+        appendStanding(10.0, tracked = true)
+        appendStanding(1.5, tracked = false)
+        appendStanding(0.4, tracked = true)
+
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.BACK_SQUAT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals(4, localized.stateMachineSnapshot.repCount)
+        val firstRepStartMs = localized.stateMachineSnapshot.completedReps.first().phaseTimestamps.repStartMs
+        val lastRepEndMs = localized.stateMachineSnapshot.completedReps.last().phaseTimestamps.repEndMs
+
+        // Trim anchors tightly to [firstRepStart - 3s, lastRepEnd + 2s] rather than 0 s .. end of standing
+        assertTrue(
+            "Pre-rep static setup and brief walk-in blip should be trimmed (trimStart=${localized.requestedTrimStartRawMs}, expected near ${firstRepStartMs - 3000L})",
+            localized.requestedTrimStartRawMs >= firstRepStartMs - 3_200L &&
+                localized.requestedTrimStartRawMs <= firstRepStartMs - 2_800L
+        )
+        assertTrue(
+            "Post-rerack standing and brief walk-to-camera blip should be trimmed (trimEnd=${localized.requestedTrimEndRawMs}, expected near ${lastRepEndMs + 2000L})",
+            localized.requestedTrimEndRawMs >= lastRepEndMs + 1_800L &&
+                localized.requestedTrimEndRawMs <= lastRepEndMs + 2_200L
+        )
+
+        // Setting segTrimIslandGapSec = 0.0 restores legacy greedy start-to-end start-posture span
+        val legacyThresholds = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("segTrimIslandGapSec" to 0.0))
+        val legacy = SetLocalizer.localizeAndSegment(
+            frames,
+            LiftType.BACK_SQUAT,
+            175.0,
+            overrideScalePxPerCm = 3.5,
+            thresholds = legacyThresholds
+        )
+        assertEquals("Legacy mode (segTrimIslandGapSec=0) anchors back to frame 0", 0L, legacy.requestedTrimStartRawMs)
+        assertTrue("Legacy mode keeps post-rerack standing tail", legacy.requestedTrimEndRawMs > lastRepEndMs + 8_000L)
+    }
+
+    @Test
+    fun `M_TRIM2 REC-2 REC-3 separate sustained pre-rep missed-rep island is preserved and thresholds round-trip in Settings`() {
+        // Real case (set 50 bench / set 143 squat): body tracking missed early reps, leaving a sustained
+        // start-posture island separated by a real movement/occlusion gap before rep 1's setup island.
+        val base = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 2, leadInSec = 0.0, leadOutSec = 0.0)
+        )
+        val setupFrame = base.first()
+        val frames = mutableListOf<PoseFrame>()
+        var ts = 0L
+        fun append(seconds: Double, tracked: Boolean) {
+            repeat((seconds * 30).toInt()) {
+                frames += setupFrame.copy(
+                    frameIndex = frames.size,
+                    timestampMs = ts,
+                    numPosesDetected = if (tracked) 1 else 0
+                )
+                ts += 33L
+            }
+        }
+        append(5.0, tracked = false)
+        val earlyIslandStartMs = ts
+        append(1.5, tracked = true) // sustained separate setup island before missed rep 1
+        append(3.0, tracked = false) // missed rep occluded (> segTrimIslandGapSec)
+        val repOffset = ts
+        for (f in base) {
+            frames += f.copy(frameIndex = frames.size, timestampMs = repOffset + f.timestampMs)
+        }
+
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.DEADLIFT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals(2, localized.stateMachineSnapshot.repCount)
+        assertTrue(
+            "Separate sustained pre-rep island ($earlyIslandStartMs) must pull trimStart back to include missed early rep (got ${localized.requestedTrimStartRawMs})",
+            localized.requestedTrimStartRawMs <= earlyIslandStartMs - 1_800L
+        )
+
+        // Verify named thresholds, map round-trip, and Settings descriptors
+        val defaults = ThresholdConfig.DEFAULTS
+        assertEquals(0.8, defaults.segTrimIslandGapSec, 1e-9)
+        assertEquals(0.8, defaults.segTrimMinIslandSec, 1e-9)
+        val custom = ThresholdConfig.fromMap(
+            defaults.toMap() + ("segTrimIslandGapSec" to 1.2) + ("segTrimMinIslandSec" to 1.1)
+        )
+        assertEquals(1.2, custom.segTrimIslandGapSec, 1e-9)
+        assertEquals(1.1, custom.segTrimMinIslandSec, 1e-9)
+        assertEquals(1.2, ThresholdConfig.fromMap(custom.toMap()).segTrimIslandGapSec, 1e-9)
+        assertEquals(1.1, ThresholdConfig.fromMap(custom.toMap()).segTrimMinIslandSec, 1e-9)
+        val gapDesc = ThresholdConfig.DESCRIPTORS.single { it.key == "segTrimIslandGapSec" }
+        val minDesc = ThresholdConfig.DESCRIPTORS.single { it.key == "segTrimMinIslandSec" }
+        assertEquals("Segmentation", gapDesc.section)
+        assertEquals("s", gapDesc.unit)
+        assertEquals("Segmentation", minDesc.section)
+        assertEquals("s", minDesc.unit)
+    }
 }
