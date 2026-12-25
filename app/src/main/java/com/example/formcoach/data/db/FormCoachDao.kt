@@ -183,39 +183,6 @@ interface FormCoachDao {
     @Query("SELECT * FROM coach_reports ORDER BY created_at DESC, id DESC")
     fun observeAllCoachReports(): Flow<List<CoachReportEntity>>
 
-    /**
-     * GEM-8 (M_PRICE1): one-time correction of stored December 2026 AI review costs that were saved at
-     * November rates. Matches on set, model, exact token counts, old cost, and `created_at >= requestTimestampMs`
-     * so a November review whose row was copied later (e.g. by landmark reconciliation) is untouched unless a
-     * December request with those exact tokens exists in the usage ledger.
-     */
-    @Query(
-        """
-        UPDATE coach_reports
-        SET actual_cost_usd = :newCostUsd
-        WHERE set_id = :setId
-          AND model = :model
-          AND mode != 'rules_only'
-          AND prompt_tokens = :promptTokens
-          AND candidates_tokens = :candidatesTokens
-          AND thoughts_tokens = :thoughtsTokens
-          AND cached_tokens = :cachedTokens
-          AND created_at >= :requestTimestampMs
-          AND ABS(actual_cost_usd - :oldCostUsd) < 1e-9
-        """
-    )
-    suspend fun updateRepricedReportCost(
-        setId: Long,
-        model: String,
-        promptTokens: Int,
-        candidatesTokens: Int,
-        thoughtsTokens: Int,
-        cachedTokens: Int,
-        requestTimestampMs: Long,
-        oldCostUsd: Double,
-        newCostUsd: Double
-    ): Int
-
     /** S2S-1: every set stored under this lift; the previous-set rule picks from them. */
     @Query("SELECT * FROM sets WHERE lift = :lift")
     suspend fun getSetsForLift(lift: String): List<SetEntity>

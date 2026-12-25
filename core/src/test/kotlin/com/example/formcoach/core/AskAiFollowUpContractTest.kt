@@ -258,9 +258,6 @@ class AskAiFollowUpContractTest {
     @Test
     fun cost_followUpModelUsesItsOwnRates() {
         val estimator = CostEstimator()
-        val nov30 = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS - 1_000L
-        val dec12 = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS + 11 * 86_400_000L
-        val jan2 = GeminiPrices.FLASH_JAN_2027_EFFECTIVE_MS + 86_400_000L
         val usage = UsageMetadata(
             promptTokenCount = 1_000_000,
             candidatesTokenCount = 60_000,
@@ -271,16 +268,13 @@ class AskAiFollowUpContractTest {
             200_000 * GeminiPrices.HYDROGEN_STANDARD.cachedInputUsdPerMillion +
             100_000 * GeminiPrices.HYDROGEN_STANDARD.outputUsdPerMillion) / 1_000_000.0
         val model = ModelAndAppSettings.DEFAULT_ASK_AI_MODEL_ID
-        assertEquals(expected, estimator.calculateActualCostUsd(model, usage, atEpochMs = nov30), 1e-9)
-        assertEquals(expected, estimator.calculateActualCostUsd(model, usage, atEpochMs = dec12), 1e-9)
-        val estNov = estimator.estimateDebriefCost(clipDurationSec = 10.0, sampledFps = 8, keyframeCount = 0, modelId = model, atEpochMs = nov30)
-        val estDec = estimator.estimateDebriefCost(clipDurationSec = 10.0, sampledFps = 8, keyframeCount = 0, modelId = model, atEpochMs = dec12)
-        assertEquals(estNov.estimatedCostUsd, estDec.estimatedCostUsd, 1e-12)
-        // Other models use their dated rates.
+        assertEquals(expected, estimator.calculateActualCostUsd(model, usage), 1e-9)
+        val est = estimator.estimateDebriefCost(clipDurationSec = 10.0, sampledFps = 8, keyframeCount = 0, modelId = model)
+        assertTrue(est.estimatedCostUsd > 0.0)
+        // Other models use their latest standard rates.
         val oneMillionIn = UsageMetadata(promptTokenCount = 1_000_000, candidatesTokenCount = 0)
-        assertEquals(GeminiPrices.CARBON_THROUGH_NOV_2026.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn, nov30), 1e-9)
-        assertEquals(GeminiPrices.CARBON_FROM_DEC_2026.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn, dec12), 1e-9)
-        assertEquals(GeminiPrices.FLASH_THROUGH_DEC_2026.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, oneMillionIn, dec12), 1e-9)
-        assertEquals(GeminiPrices.FLASH_FROM_JAN_2027.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, oneMillionIn, jan2), 1e-9)
+        assertEquals(GeminiPrices.CARBON_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn), 1e-9)
+        assertEquals(GeminiPrices.HELIUM_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd("gemini-helium", oneMillionIn), 1e-9)
+        assertEquals(GeminiPrices.FLASH_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, oneMillionIn), 1e-9)
     }
 }

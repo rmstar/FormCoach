@@ -6,7 +6,6 @@ import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThinkingLevel
 import com.example.formcoach.core.gemini.CostEstimator
 import com.example.formcoach.core.gemini.GeminiContract
-import com.example.formcoach.core.gemini.GeminiPrices
 import com.example.formcoach.core.gemini.PlateAnchorContract
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -72,15 +71,13 @@ class GeminiRequestLayoutAndCacheControlTest {
             CostEstimator.DEFAULT_STATIC_PREFIX_TOKENS in 8_500..9_500
         )
 
-        val dec12 = GeminiPrices.CARBON_DEC_2026_EFFECTIVE_MS + 11 * 86_400_000L
         val textOnly = estimator.estimateDebriefCost(
             clipDurationSec = 0.0,
             sampledFps = 8,
             videoResolution = MediaResolution.LOW,
             keyframeCount = 0,
             thinkingLevel = ThinkingLevel.LOW,
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
-            atEpochMs = dec12
+            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID
         )
         assertEquals(
             CostEstimator.DEFAULT_STATIC_PREFIX_TOKENS + CostEstimator.DEFAULT_DYNAMIC_TEXT_TOKENS,
@@ -93,8 +90,7 @@ class GeminiRequestLayoutAndCacheControlTest {
             clipDurationSec = 0.0,
             sampledFps = 8,
             keyframeCount = 0,
-            textWordCount = 1_000,
-            atEpochMs = dec12
+            textWordCount = 1_000
         )
         assertEquals(1_300, explicit.textInputTokens)
     }

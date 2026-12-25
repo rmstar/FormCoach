@@ -35,7 +35,7 @@ data class CostEstimate(
 
 /**
  * PRD Section 9.1 (GEM-8) & Appendix E:
- * Calculates input/output token counts and USD costs using [GeminiPrices] for the request date,
+ * Calculates input/output token counts and USD costs using latest active [GeminiPrices] rates,
  * and calibrates the token estimator against actual `usage_metadata` returned by the API.
  */
 class CostEstimator(
@@ -52,8 +52,7 @@ class CostEstimator(
         textWordCount: Int? = null,
         thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
         modelId: String = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
-        cachedTokensEstimate: Int = 0,
-        atEpochMs: Long = System.currentTimeMillis()
+        cachedTokensEstimate: Int = 0
     ): CostEstimate {
         val frames = ceil(clipDurationSec.coerceAtLeast(0.0) * sampledFps.coerceAtLeast(1)).toInt()
         val videoTokens = frames * videoResolution.videoTokensPerFrame
@@ -79,8 +78,7 @@ class CostEstimator(
                 candidatesTokenCount = outputJsonTokens,
                 thoughtsTokenCount = thinkingTokens,
                 cachedContentTokenCount = cached
-            ),
-            atEpochMs = atEpochMs
+            )
         )
 
         return CostEstimate(
@@ -100,9 +98,8 @@ class CostEstimator(
 
     fun calculateActualCostUsd(
         modelId: String,
-        usage: UsageMetadata,
-        atEpochMs: Long = System.currentTimeMillis()
-    ): Double = GeminiPrices.calculateCostUsd(modelId, usage, atEpochMs)
+        usage: UsageMetadata
+    ): Double = GeminiPrices.calculateCostUsd(modelId, usage)
 
     /**
      * Calibrates the estimator against actual `usage_metadata` returned by Gemini (Appendix E.2).

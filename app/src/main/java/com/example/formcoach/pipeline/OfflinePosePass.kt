@@ -604,8 +604,7 @@ class OfflinePosePass(
             ),
             keyframeResolution = request.appSettings.keyframeMediaResolution,
             thinkingLevel = request.appSettings.thinkingLevel,
-            modelId = targetModelId,
-            atEpochMs = clock.nowMs()
+            modelId = targetModelId
         )
 
         val gateDecision = if (networkStatusProvider != null && settingsRepository != null) {
@@ -705,7 +704,7 @@ class OfflinePosePass(
                     costEstimate.totalInputTokens
                 }
                 actualCostUsd = if (resp.usageMetadata.promptTokenCount > 0) {
-                    costEstimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata, atEpochMs = billedAtMs)
+                    costEstimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
                 } else {
                     costEstimate.estimatedCostUsd
                 }
@@ -1654,8 +1653,7 @@ class OfflinePosePass(
             keyframeCount = phaseStills.size,
             keyframeResolution = settings.keyframeMediaResolution,
             thinkingLevel = thinking,
-            modelId = modelId,
-            atEpochMs = clock.nowMs()
+            modelId = modelId
         )
 
         val req = DebriefRequest(
@@ -1692,7 +1690,7 @@ class OfflinePosePass(
         val resp = client.generateDebrief(req, onStreamingSummary)
         val nowMs = clock.nowMs()
         val actualCost = if (resp.usedGemini && resp.usageMetadata.promptTokenCount > 0) {
-            estimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata, atEpochMs = nowMs)
+            estimator.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
         } else if (resp.usedGemini) {
             estimate.estimatedCostUsd
         } else 0.0
@@ -3073,8 +3071,7 @@ class OfflinePosePass(
                         val est = CostEstimator(settings.tokenCalibrationMultiplier)
                         val cost = est.calculateActualCostUsd(
                             locatorResp.modelUsed,
-                            locatorResp.usageMetadata,
-                            atEpochMs = nowMs
+                            locatorResp.usageMetadata
                         )
                         settingsRepository?.recordDetailedGeminiUsage(
                             entry = UsageLedgerEntry(

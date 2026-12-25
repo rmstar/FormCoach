@@ -299,7 +299,7 @@ class AskAiRobolectricTest {
         assertEquals(ModelAndAppSettings.DEFAULT_ASK_AI_MODEL_ID, stored.model)
         assertEquals(600, stored.promptTokenCount)
         assertEquals(50, stored.candidatesTokenCount)
-        val expectedCost = CostEstimator().calculateActualCostUsd(stored.model, UsageMetadata(600, 50), atEpochMs = stored.createdAt)
+        val expectedCost = CostEstimator().calculateActualCostUsd(stored.model, UsageMetadata(600, 50))
         assertTrue(expectedCost > 0.0)
         assertEquals(expectedCost, stored.costUsd, 1e-12)
         val entry = ledger().first()

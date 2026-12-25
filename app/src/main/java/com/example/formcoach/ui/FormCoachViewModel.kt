@@ -340,9 +340,6 @@ class FormCoachController(
         }
         scope.launch(Dispatchers.IO) {
             runCatching {
-                settingsRepository.repriceDecember2026UsageIfNeeded(database.dao())
-            }
-            runCatching {
                 val persistedSettings = settingsRepository.getAppSettings()
                 val persistedThresholds = settingsRepository.getThresholds()
                 val retention = StorageRetentionManager(context, database, clock)
@@ -1556,7 +1553,7 @@ class FormCoachController(
             val nowMs = clock.nowMs()
             val usage = response.usageMetadata
             val costUsd = if (response.usedGemini) {
-                CostEstimator().calculateActualCostUsd(response.modelUsed, usage, atEpochMs = nowMs)
+                CostEstimator().calculateActualCostUsd(response.modelUsed, usage)
             } else {
                 0.0
             }
