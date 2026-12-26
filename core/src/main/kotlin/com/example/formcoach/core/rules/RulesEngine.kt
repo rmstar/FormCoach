@@ -122,6 +122,23 @@ object SquatLockoutNotMeasured {
 }
 
 /**
+ * SQ-11 / CUE-7 (M_CUE3, ADR 19): squat lateral hip shift while the phone does not measure it
+ * ([ThresholdConfig.phoneMeasuresSquatHipShift] off, default since M_CUE3). Mirrors [SquatDepthNotMeasured]
+ * so review requests and pose drawings stay consistent without firing false directional cues.
+ */
+object SquatHipShiftNotMeasured {
+    const val FAULT_ID = "SQ-11"
+    const val REASON = "hip_shift_not_measured"
+    const val STORED_ENTRY = "$FAULT_ID:$REASON"
+    val ENTRY = NotEvaluatedReason(FAULT_ID, REASON)
+
+    fun appliesTo(notEvaluated: List<NotEvaluatedReason>): Boolean =
+        notEvaluated.any { it.faultId == FAULT_ID && it.reason == REASON }
+
+    fun appliesToStored(storedNotEvaluated: List<String>): Boolean = STORED_ENTRY in storedNotEvaluated
+}
+
+/**
  * Deterministic rules engine (PRD Section 7: DL-1..13, SQ-1..10, BP-1..9, OP-1..6, BASE-1..3).
  * Respects visibility gating (POSE-5), evaluates checks over phase windows (POSE-13),
  * and never attempts landmark detection for visual-only faults (DL-12, SQ-8, SQ-9, BP-8, BP-9).
@@ -1227,7 +1244,11 @@ object RulesEngine {
             }
         }
 
-        // 2. SQ-11 (2D Frontal Lateral Hip Shift Left or Right)
+        // 2. SQ-11 (2D Frontal Lateral Hip Shift Left or Right) — off by default (M_CUE3 / ADR 19)
+        if (!thresholds.phoneMeasuresSquatHipShift) {
+            notEval += SquatHipShiftNotMeasured.ENTRY
+            return
+        }
         val baseStandingShiftCm = topWindow.mapNotNull {
             Geometry.frontLateralHipShiftCm(it, scalePxPerCm, thresholds)
         }.average().takeIf { !it.isNaN() } ?: 0.0

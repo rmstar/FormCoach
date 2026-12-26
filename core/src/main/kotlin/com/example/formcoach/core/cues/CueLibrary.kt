@@ -402,6 +402,25 @@ object CueLibrary {
      * CUE-9: Complete list of fixed cue phrases to pre-synthesize into local audio files
      * at first launch and whenever the TTS voice changes for sub-100 ms playback.
      */
+    // M_CUE3: short imperative directional between-rep cues (<= 12 words, CUE-8) pre-cached in SoundPool (CUE-9).
+    const val SQ11_SHIFT_LEFT_CUE = "Push harder through your right foot, hips shifted left."
+    const val SQ11_SHIFT_RIGHT_CUE = "Push harder through your left foot, hips shifted right."
+    const val UNEVEN_PRESS_RIGHT_LAGGED_CUE = "Drive your right arm faster, it lagged behind."
+    const val UNEVEN_PRESS_LEFT_LAGGED_CUE = "Drive your left arm faster, it lagged behind."
+
+    fun directionalBetweenRepCueFor(faultId: String, measuredValue: Double?): String? {
+        if (measuredValue == null || !measuredValue.isFinite() || measuredValue == 0.0) return null
+        return when (faultId.trim().uppercase()) {
+            "SQ-11" -> if (measuredValue > 0.0) SQ11_SHIFT_LEFT_CUE else SQ11_SHIFT_RIGHT_CUE
+            "OP-8", "BP-8" -> if (measuredValue > 0.0) UNEVEN_PRESS_RIGHT_LAGGED_CUE else UNEVEN_PRESS_LEFT_LAGGED_CUE
+            else -> null
+        }
+    }
+
+    fun spokenBetweenRepCueFor(faultId: String, measuredValue: Double?): String? =
+        directionalBetweenRepCueFor(faultId, measuredValue)
+            ?: entryFor(faultId)?.let { it.betweenRepCue ?: it.liveCue }
+
     fun allCacheablePhrases(maxRepCount: Int = 20): List<String> {
         val phrases = linkedSetOf(
             FRAMING_READY_CUE,
@@ -410,7 +429,11 @@ object CueLibrary {
             RECORDING_STOP_CUE,
             CLEAN_REP_CUE,
             IMPROVED_REP_CUE,
-            MISSED_REP_END_SET_NOTE
+            MISSED_REP_END_SET_NOTE,
+            SQ11_SHIFT_LEFT_CUE,
+            SQ11_SHIFT_RIGHT_CUE,
+            UNEVEN_PRESS_RIGHT_LAGGED_CUE,
+            UNEVEN_PRESS_LEFT_LAGGED_CUE
         )
         for (entry in ENTRIES) {
             entry.liveCue?.let { phrases += it }

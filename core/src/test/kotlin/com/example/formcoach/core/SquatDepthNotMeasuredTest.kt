@@ -355,11 +355,23 @@ class SquatDepthNotMeasuredTest {
             val context = SquatDepthContext.forSet(lift, SquatDepthMode.PARALLEL, off)
             if (lift == LiftType.BACK_SQUAT) {
                 assertEquals(
-                    SquatDepthContext(SquatDepthMode.PARALLEL, measuredOnPhone = false, heelsMeasuredOnPhone = false, lockoutMeasuredOnPhone = false),
+                    SquatDepthContext(
+                        SquatDepthMode.PARALLEL,
+                        measuredOnPhone = false,
+                        heelsMeasuredOnPhone = false,
+                        lockoutMeasuredOnPhone = false,
+                        hipShiftMeasuredOnPhone = false
+                    ),
                     context
                 )
                 assertEquals(
-                    SquatDepthContext(SquatDepthMode.COMPETITION, measuredOnPhone = true, heelsMeasuredOnPhone = false, lockoutMeasuredOnPhone = false),
+                    SquatDepthContext(
+                        SquatDepthMode.COMPETITION,
+                        measuredOnPhone = true,
+                        heelsMeasuredOnPhone = false,
+                        lockoutMeasuredOnPhone = false,
+                        hipShiftMeasuredOnPhone = false
+                    ),
                     SquatDepthContext.forSet(lift, SquatDepthMode.COMPETITION, on)
                 )
             } else {

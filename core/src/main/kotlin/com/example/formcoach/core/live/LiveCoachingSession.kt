@@ -920,7 +920,7 @@ class LiveCoachingSession(
         } else {
             repEval.faults
                 .sortedByDescending { it.severity }
-                .firstNotNullOfOrNull { CueLibrary.entryFor(it.faultId)?.betweenRepCue ?: CueLibrary.entryFor(it.faultId)?.liveCue }
+                .firstNotNullOfOrNull { CueLibrary.spokenBetweenRepCueFor(it.faultId, it.measuredValue) }
         }
 
         repCards += LiveRepSummaryCard(
@@ -985,7 +985,7 @@ class LiveCoachingSession(
         val (rep, repEval) = pending
         val held = LiveCueViewHolds.heldFaultIds(liftType, activeCameraViewAngle)
         val topFault = repEval.faults.filter { it.faultId !in held }.maxByOrNull { it.severity }
-        val cueText = topFault?.let { CueLibrary.entryFor(it.faultId)?.betweenRepCue } ?: ""
+        val cueText = topFault?.let { CueLibrary.spokenBetweenRepCueFor(it.faultId, it.measuredValue) } ?: ""
         extraCueLogs += CueLogEntry(
             timestampMs = timestampMs,
             faultIdOrEvent = topFault?.faultId ?: "REP_${rep.repNumber}",

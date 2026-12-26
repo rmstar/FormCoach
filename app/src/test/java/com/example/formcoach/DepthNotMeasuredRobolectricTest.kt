@@ -151,7 +151,8 @@ class DepthNotMeasuredRobolectricTest {
                 SquatDepthMode.PARALLEL,
                 measuredOnPhone = false,
                 heelsMeasuredOnPhone = false,
-                lockoutMeasuredOnPhone = false
+                lockoutMeasuredOnPhone = false,
+                hipShiftMeasuredOnPhone = false
             ),
             request.squatDepth
         )
@@ -200,7 +201,8 @@ class DepthNotMeasuredRobolectricTest {
                 SquatDepthMode.COMPETITION,
                 measuredOnPhone = true,
                 heelsMeasuredOnPhone = false,
-                lockoutMeasuredOnPhone = false
+                lockoutMeasuredOnPhone = false,
+                hipShiftMeasuredOnPhone = false
             ),
             gemini.recordedRequests.last().squatDepth
         )

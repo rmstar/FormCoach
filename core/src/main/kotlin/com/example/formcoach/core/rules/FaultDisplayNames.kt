@@ -110,6 +110,38 @@ object FaultDisplayNames {
         RegexOption.IGNORE_CASE
     )
 
+    private val DIRECTION_WORD_REGEX = Regex("""\b(left|right)\b""", RegexOption.IGNORE_CASE)
+    private val TRIGGER_MEASURED_REGEX = Regex("""measured\s*=\s*([-+]?\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+
+    /** True when [text] explicitly names "left" or "right" (M_CUE3: preserves directional AI titles/cues). */
+    fun hasExplicitSide(text: String?): Boolean = text != null && DIRECTION_WORD_REGEX.containsMatchIn(text)
+
+    /**
+     * Returns the largest-magnitude non-zero finite value when every non-zero finite value shares the same sign
+     * (all left or all right), or null when empty or mixed across sides so a grouped label never picks one side.
+     */
+    fun consensusSignedValue(values: Iterable<Double?>): Double? {
+        var best: Double? = null
+        var sign = 0
+        for (v in values) {
+            if (v == null || !v.isFinite() || v == 0.0) continue
+            val s = if (v > 0.0) 1 else -1
+            if (sign == 0) {
+                sign = s
+            } else if (sign != s) {
+                return null
+            }
+            if (best == null || kotlin.math.abs(v) > kotlin.math.abs(best)) best = v
+        }
+        return best
+    }
+
+    /** Extracts a signed `measured=...` number recorded in [com.example.formcoach.core.cues.CueLogEntry.triggerValues]. */
+    fun parseMeasuredValueFromTriggerValues(triggerValues: String?): Double? {
+        if (triggerValues.isNullOrBlank()) return null
+        return TRIGGER_MEASURED_REGEX.find(triggerValues)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+    }
+
     fun directionalTitleFor(
         faultIdOrTitle: String,
         measuredValue: Double? = null,
@@ -268,27 +300,21 @@ object FaultDisplayNames {
             return "Keep your weight centered over your whole foot."
         }
         if (normId == "SQ-11") {
-            return when {
-                measuredValue != null && measuredValue > 0.0 ->
-                    "Push evenly through your right foot so your hips stay centered."
-                measuredValue != null && measuredValue < 0.0 ->
-                    "Push evenly through your left foot so your hips stay centered."
-                else ->
-                    "Push evenly through both feet so your hips stay centered."
+            com.example.formcoach.core.cues.CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
+            val cleanAi = fallbackCue?.let(::sanitizeUserText)?.takeIf {
+                it.isNotBlank() && !isSymptomOnlyCue(it, normId) && hasExplicitSide(it)
             }
+            return cleanAi ?: "Push evenly through both feet so your hips stay centered."
         }
         if (normId == "OP-3" && measuredValue != null && measuredValue >= 60.0) {
             return "Press all the way to full elbow lockout overhead."
         }
         if (normId == "OP-8" || normId == "BP-8") {
-            return when {
-                measuredValue != null && measuredValue > 0.0 ->
-                    "Drive evenly with your right arm to keep the bar level."
-                measuredValue != null && measuredValue < 0.0 ->
-                    "Drive evenly with your left arm to keep the bar level."
-                else ->
-                    "Press evenly with both arms to keep the bar level."
+            com.example.formcoach.core.cues.CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
+            val cleanAi = fallbackCue?.let(::sanitizeUserText)?.takeIf {
+                it.isNotBlank() && !isSymptomOnlyCue(it, normId) && hasExplicitSide(it)
             }
+            return cleanAi ?: "Press evenly with both arms to keep the bar level."
         }
         val cleanCue = fallbackCue?.let(::sanitizeUserText)?.takeIf { candidate ->
             candidate.isNotBlank() && !isSymptomOnlyCue(candidate, normId)

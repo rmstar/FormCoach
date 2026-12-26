@@ -675,7 +675,7 @@ class FormCoachUiFlowRobolectricTest {
         for (repNumber in 1..3) {
             composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_depth_not_measured_$repNumber"))
             composeRule.onNodeWithTag("rep_depth_not_measured_$repNumber", useUnmergedTree = true)
-                .assertTextEquals(RepCardDepthTexts.DEPTH_NOT_MEASURED)
+                .assertTextEquals(RepCardDepthTexts.DEPTH_NO_AI_FLAG)
             composeRule.onNodeWithTag("rep_flags_$repNumber", useUnmergedTree = true).assertTextEquals(RepCardDepthTexts.NO_FLAGS)
         }
         assertEquals("Depth: not measured", RepCardDepthTexts.DEPTH_NOT_MEASURED)

@@ -30,7 +30,8 @@ object NextSetFocusBuilder {
     fun build(
         issues: List<CoachReportIssueDto>,
         nextSetFocus: String?,
-        countedRepCount: Int
+        countedRepCount: Int,
+        measuredValuesByFaultId: Map<String, Double?> = emptyMap()
     ): List<NextSetFocusItem> {
         val items = mutableListOf<NextSetFocusItem>()
         val seenActions = mutableSetOf<String>()
@@ -43,13 +44,18 @@ object NextSetFocusBuilder {
             )
         for ((idx, issue) in prioritized) {
             if (items.size >= MAX_ITEMS) break
+            val measured = if (issue.source == com.example.formcoach.core.gemini.IssueSource.MEASURED) {
+                measuredValuesByFaultId[issue.id.trim().uppercase()]
+            } else {
+                null
+            }
             val action = cleanSentence(
-                FaultDisplayNames.directionalCueFor(issue.id, measuredValue = null, fallbackCue = issue.correctionCue)
+                FaultDisplayNames.directionalCueFor(issue.id, measuredValue = measured, fallbackCue = issue.correctionCue)
             )
             if (action.isBlank()) continue
             val key = normalizeKey(action)
             if (!seenActions.add(key)) continue
-            val title = FaultDisplayNames.titleFor(issue.id, issue.title)
+            val title = FaultDisplayNames.directionalTitleFor(issue.id, measuredValue = measured, fallbackTitle = issue.title)
             val repsLabel = compactRepLabel(issue.reps, countedRepCount)
             val context = listOfNotNull(repsLabel, title.takeIf { it.isNotBlank() }).joinToString(" • ").ifBlank { null }
             items += NextSetFocusItem(

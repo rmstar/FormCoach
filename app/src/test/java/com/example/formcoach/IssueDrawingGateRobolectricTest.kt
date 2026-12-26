@@ -37,7 +37,10 @@ class IssueDrawingGateRobolectricTest {
     )
     private val bottom = frames.maxBy { it.imageLandmark(LandmarkIndex.LEFT_HIP).y }
 
-    private fun showCard(viewAngle: CameraViewAngle) {
+    private fun showCard(
+        viewAngle: CameraViewAngle,
+        thresholds: com.example.formcoach.core.config.ThresholdConfig = com.example.formcoach.core.config.ThresholdConfig.DEFAULTS
+    ) {
         composeRule.setContent {
             IssueBeforeAndFaultComparisonCard(
                 faultId = "SQ-11",
@@ -46,7 +49,7 @@ class IssueDrawingGateRobolectricTest {
                 faultFrame = bottom,
                 overlaySpec = null,
                 videoFile = null,
-                drawingHiddenReason = FaultEvidenceCalculator.drawingHiddenReason("SQ-11", viewAngle)
+                drawingHiddenReason = FaultEvidenceCalculator.drawingHiddenReason("SQ-11", viewAngle, thresholds)
             )
         }
         composeRule.waitForIdle()
@@ -64,7 +67,8 @@ class IssueDrawingGateRobolectricTest {
 
     @Test
     fun `straight front or rear view keeps the drawing and its legend`() {
-        showCard(CameraViewAngle.FRONT_REAR)
+        val hipShiftOn = com.example.formcoach.core.config.ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0)
+        showCard(CameraViewAngle.FRONT_REAR, hipShiftOn)
         assertTrue(composeRule.onAllNodesWithTag("issue_drawing_hidden_reason").fetchSemanticsNodes().isEmpty())
         assertEquals(1, composeRule.onAllNodesWithText("Yours").fetchSemanticsNodes().size)
         assertEquals(1, composeRule.onAllNodesWithText("Target").fetchSemanticsNodes().size)

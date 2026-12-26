@@ -2923,8 +2923,23 @@ fun PostSetReviewScreen(
         val validFrames = reviewState.smoothedFrames.filter { it.numPosesDetected > 0 }
         if (validFrames.isNotEmpty()) SquatVariantClassifier.dominantViewAngle(validFrames, thresholds) else null
     }
+    val hasRealAiReview = RepCardDepthTexts.hasRealAiReview(reviewState.report?.mode)
     val aiDepthHighRepIndices: Set<Int> = remember(reviewState.report?.mode, issues) {
         RepCardDepthTexts.aiHighDepthRepIndices(reviewState.report?.mode, issues)
+    }
+    val aiHeelsFlaggedRepIndices: Set<Int> = remember(reviewState.report?.mode, issues) {
+        RepCardDepthTexts.aiFlaggedRepIndices(reviewState.report?.mode, issues, "SQ-4")
+    }
+    val aiLockoutFlaggedRepIndices: Set<Int> = remember(reviewState.report?.mode, issues) {
+        RepCardDepthTexts.aiFlaggedRepIndices(reviewState.report?.mode, issues, "SQ-6")
+    }
+    val faultsByRepId = remember(reviewState.faults) {
+        reviewState.faults.groupBy { it.repId }
+    }
+    val consensusMeasuredByFaultId: Map<String, Double?> = remember(reviewState.faults) {
+        reviewState.faults
+            .groupBy { it.faultId.trim().uppercase() }
+            .mapValues { (_, list) -> FaultDisplayNames.consensusSignedValue(list.map { it.measuredValue }) }
     }
 
     val measuredFaultIdsInSet: Set<String> = remember(reviewState.reps) {
@@ -2982,11 +2997,12 @@ fun PostSetReviewScreen(
     }
 
     // "Focus For Next Set": max 3 plain-English action items, highest-severity first, each tied to the reps it came from
-    val focusItems: List<NextSetFocusItem> = remember(issues, reviewState.report?.nextSetFocus, reviewState.reps) {
+    val focusItems: List<NextSetFocusItem> = remember(issues, reviewState.report?.nextSetFocus, reviewState.reps, consensusMeasuredByFaultId) {
         NextSetFocusBuilder.build(
             issues = issues,
             nextSetFocus = reviewState.report?.nextSetFocus,
-            countedRepCount = reviewState.reps.count { it.counted }
+            countedRepCount = reviewState.reps.count { it.counted },
+            measuredValuesByFaultId = consensusMeasuredByFaultId
         )
     }
     val videoIssueTargets: List<VideoIssueTarget> = remember(reviewState.faults, reviewState.reps, issues) {
@@ -4127,7 +4143,22 @@ fun PostSetReviewScreen(
                         else -> Color(0xFF00E5FF)
                     }
 
-                    val humanTitle = FaultDisplayNames.titleFor(issue.id, issue.title)
+                    val issueMeasuredValue = if (issue.source == IssueSource.MEASURED) {
+                        val normId = issue.id.trim().uppercase()
+                        val matchingRepIds = if (issue.reps.isNotEmpty()) {
+                            reviewState.reps.filter { it.repIndex in issue.reps }.map { it.id }.toSet()
+                        } else {
+                            emptySet()
+                        }
+                        val matchingFaults = reviewState.faults.filter { f ->
+                            f.faultId.trim().equals(normId, ignoreCase = true) &&
+                                (matchingRepIds.isEmpty() || f.repId in matchingRepIds)
+                        }
+                        FaultDisplayNames.consensusSignedValue(matchingFaults.map { it.measuredValue })
+                    } else {
+                        null
+                    }
+                    val humanTitle = FaultDisplayNames.directionalTitleFor(issue.id, issueMeasuredValue, issue.title)
                     val repNumbersLabel = if (issue.reps.isEmpty()) {
                         "Set"
                     } else if (issue.reps.size == 1) {
@@ -4312,7 +4343,7 @@ fun PostSetReviewScreen(
                             val cleanWhatISee = FaultDisplayNames.sanitizeUserText(issue.whatISee)
                             val cleanCue = FaultDisplayNames.directionalCueFor(
                                 faultId = issue.id,
-                                measuredValue = null,
+                                measuredValue = issueMeasuredValue,
                                 fallbackCue = issue.correctionCue
                             )
                             val cleanWhy = FaultDisplayNames.sanitizeUserText(issue.whyItMatters)
@@ -4876,7 +4907,11 @@ fun PostSetReviewScreen(
                         val faultIds = runCatching {
                             json.decodeFromString(ListSerializer(String.serializer()), rep.faultsSummaryJson)
                         }.getOrDefault(emptyList())
-                        val humanFaultNames = faultIds.map { FaultDisplayNames.shortLabelForFaultId(it) }
+                        val repFaultList = faultsByRepId[rep.id].orEmpty()
+                        val humanFaultNames = faultIds.map { id ->
+                            val measured = repFaultList.firstOrNull { it.faultId.equals(id, ignoreCase = true) }?.measuredValue
+                            FaultDisplayNames.shortLabelForFaultId(id, measured)
+                        }
                         // DPT-2 / M_CUE2: a squat rep whose depth, heels, or lockout the phone did not measure says so
                         // and is not called clean.
                         val storedNotEval = runCatching {
@@ -4887,7 +4922,16 @@ fun PostSetReviewScreen(
                         val lockoutNotMeasured = rep.counted && SquatLockoutNotMeasured.appliesToStored(storedNotEval)
                         val countedFromTop = rep.counted && RulesEngine.COUNTED_FROM_TOP_STORED_ENTRY in storedNotEval
                         val anyCheckNotMeasured = depthNotMeasured || heelsNotMeasured || lockoutNotMeasured || countedFromTop
-                        val heelsAndLockoutLine = RepCardDepthTexts.heelsAndLockoutLine(heelsNotMeasured, lockoutNotMeasured)
+                        val isFrontOrRearForRep = reviewCameraViewAngle == CameraViewAngle.FRONT_REAR
+                        val heelsAndLockoutLine = RepCardDepthTexts.heelsAndLockoutLine(
+                            heelsNotMeasured = heelsNotMeasured,
+                            lockoutNotMeasured = lockoutNotMeasured,
+                            repIndex = rep.repIndex,
+                            hasRealAiReview = hasRealAiReview,
+                            isFrontOrRearView = isFrontOrRearForRep,
+                            aiHeelsFlaggedReps = aiHeelsFlaggedRepIndices,
+                            aiLockoutFlaggedReps = aiLockoutFlaggedRepIndices
+                        )
                         // CUE-10: the rep card only quotes a cue that was actually spoken during the set
                         val matchingCue = reviewState.cueLogs.firstOrNull { log ->
                             log.spoken && (
@@ -4952,7 +4996,8 @@ fun PostSetReviewScreen(
                                     depthNotMeasuredOnPhone = depthNotMeasured,
                                     repIndex = rep.repIndex,
                                     aiDepthHighRepIndices = aiDepthHighRepIndices,
-                                    isFrontOrRearView = reviewCameraViewAngle == CameraViewAngle.FRONT_REAR
+                                    isFrontOrRearView = isFrontOrRearForRep,
+                                    hasRealAiReview = hasRealAiReview
                                 )
                                 if (repDepthLine != null) {
                                     val isAiHigh = repDepthLine == RepCardDepthTexts.DEPTH_HIGH_AI_REVIEW
@@ -5199,9 +5244,15 @@ fun PostSetReviewScreen(
                             // Spotted by the AI review: still draw what the lifter's own joints did at that point (when
                             // the issue has a drawing), labeled as AI-spotted; numbers are measured, not the AI's.
                             val aiIssue = issues.firstOrNull { it.id.uppercase() == selectedIssueTarget.faultId }
+                            val aiCue = aiIssue?.correctionCue?.let { FaultDisplayNames.sanitizeUserText(it) }?.takeIf { it.isNotBlank() }
+                            val resolvedAiCue = if (FaultDisplayNames.hasExplicitSide(aiCue)) {
+                                FaultDisplayNames.directionalCueFor(selectedIssueTarget.faultId, null, aiCue)
+                            } else {
+                                built.cue ?: aiCue
+                            }
                             built.copy(
                                 title = selectedIssueTarget.title,
-                                cue = built.cue ?: aiIssue?.correctionCue?.let { FaultDisplayNames.sanitizeUserText(it) }?.takeIf { it.isNotBlank() },
+                                cue = resolvedAiCue,
                                 isVisualOnly = true
                             )
                         } else {
@@ -5613,7 +5664,8 @@ fun PostSetReviewScreen(
                         Text("No live voice cues were spoken during this set.")
                     } else {
                         for (log in shownCueLogs) {
-                            val label = FaultDisplayNames.shortLabelForFaultId(log.faultIdOrEvent)
+                            val loggedMeasured = FaultDisplayNames.parseMeasuredValueFromTriggerValues(log.triggerValues)
+                            val label = FaultDisplayNames.shortLabelForFaultId(log.faultIdOrEvent, loggedMeasured)
                             val statusLabel = if (log.spoken) "Spoken aloud" else "Not spoken"
                             val lineText = if (appSettings.developerModeEnabled) {
                                 "[${log.timestampMs}ms] $label: \"${log.text}\" ($statusLabel • ${log.triggerValues})"

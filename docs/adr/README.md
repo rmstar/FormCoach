@@ -26,6 +26,7 @@ ADRs are immutable once accepted: when evidence or constraints change, a new ADR
 | [ADR 16](./0016-promote-gemini-helium-as-default-debrief-model.md) | Promote `gemini-helium` as the default post-set debrief model | Accepted | 2026-12-25 |
 | [ADR 17](./0017-calibrated-hybrid-debrief-prompt-and-candidate-flags.md) | Calibrated hybrid debrief prompt and allowlisted candidate flags | Accepted | 2026-12-25 |
 | [ADR 18](./0018-online-gemini-visual-plate-sizing-on-dfine-box.md) | Online Gemini visual plate sizing on on-device D-FINE boxes | Accepted | 2026-12-25 |
+| [ADR 19](./0019-suppress-unreliable-on-device-squat-hip-shift-check.md) | Suppress unreliable on-device squat lateral hip-shift check (`SQ-11`) by default | Accepted | 2026-12-26 |
 
 ## Authoring New ADRs
 

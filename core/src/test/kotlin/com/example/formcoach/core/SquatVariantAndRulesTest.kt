@@ -253,11 +253,29 @@ class SquatVariantAndRulesTest {
         assertEquals(CameraViewAngle.FRONT_REAR, clsFront.cameraViewAngle)
         assertEquals(3, smFront.snapshot().repCount)
 
+        // Default (ADR 19 / M_CUE3): on-device SQ-11 is off by default and records SQ-11:hip_shift_not_measured
+        val defaultFrontEval = RulesEngine.evaluateSet(
+            reps = smFront.snapshot().completedReps,
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = BodySide.LEFT,
+            scalePxPerCm = 3.5,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR
+        )
+        assertTrue(defaultFrontEval.repEvaluations.none { r -> r.faults.any { it.faultId == "SQ-11" } })
+        assertTrue(
+            defaultFrontEval.repEvaluations.all { r ->
+                r.notEvaluated.any { it.faultId == "SQ-11" && it.reason == "hip_shift_not_measured" }
+            }
+        )
+
+        // Opt-in (sq11PhoneHipShiftEnabled = 1.0): evaluates SQ-11 and preserves +cm = LEFT sign convention
+        val hipShiftOn = ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0)
         val frontEval = RulesEngine.evaluateSet(
             reps = smFront.snapshot().completedReps,
             liftType = LiftType.BACK_SQUAT,
             nearSide = BodySide.LEFT,
             scalePxPerCm = 3.5,
+            thresholds = hipShiftOn,
             cameraViewAngle = CameraViewAngle.FRONT_REAR
         )
         // Rep 1 clean; sagittal checks recorded in notEvaluated with reason "front_rear_view"

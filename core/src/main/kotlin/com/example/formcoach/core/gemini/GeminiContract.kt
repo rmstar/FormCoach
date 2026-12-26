@@ -652,7 +652,7 @@ object GeminiContract {
                 "When the set context has a PREVIOUS SET section describing an earlier set, say in `progress_vs_previous` what changed from that set to this one: which of its issues improved, persisted or got worse, and whether its focus was applied. Compare with that one set only, and only on what you can see or what is measured in this set. " +
                 "When the PREVIOUS SET section says there is none, set `progress_vs_previous` to null and do not compare this set with any other."
         )
-        sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot').")
+        sb.appendLine("GYM-LIFTER PLAIN LANGUAGE RULE: Your audience is people working out at the gym, NOT engineers. Write `summary`, `title`, `what_i_see`, `why_it_matters`, `positives`, and `next_set_focus` in clear, conversational everyday English. NEVER put internal fault codes ('DL-1', 'DL-4', 'DL-6', 'SQ-1', etc.) inside `title`, `summary`, `what_i_see`, or `positives` (put catalog codes ONLY in `issues[].id`), and NEVER write developer jargon like '105.2 vs threshold 165.0'. Always state spatial direction unambiguously (e.g., say 'the bar started too far out in front of your shins' or 'too close to your ankles', never ambiguous shorthand like 'bar over midfoot'). For any left/right asymmetry fault (`SQ-11` hip shift, `SQ-8` knee cave, `BP-8`/`OP-8` uneven lockout), ALWAYS state the lifter's LEFT or RIGHT side explicitly in BOTH `title` and `correction_cue`.")
         sb.appendLine("SAFETY & LANGUAGE RULES: Phrase every `correction_cue` as an imperative external action cue telling the lifter WHAT TO DO — never describing what went wrong (e.g., say 'Keep the bar close to your legs' instead of 'Bar drifted away from legs', 'Push the floor away so chest and hips rise together' instead of 'Hips shot up early'), at most 12 words. Provide one concrete drill per issue (<= 120 characters). Never give medical diagnoses, never tell the lifter to 'push through' pain or fatigue, and never issue a mid-rep 'stop' command. If anything looks acutely unsafe (e.g., severe lumbar flexion under load), set `safety_flag = true`, populate `safety_reason`, and recommend reducing load and/or consulting a qualified coach.")
         sb.appendLine(
             "LENGTH RULE: Keep every text field short. These are character counts including spaces; write one or two short sentences and stop: " +
@@ -856,7 +856,9 @@ data class SquatDepthContext(
     /** False while the phone does not measure squat heel lift ([ThresholdConfig.phoneMeasuresSquatHeels] off, M_CUE2). */
     val heelsMeasuredOnPhone: Boolean = true,
     /** False while the phone does not measure squat top lockout ([ThresholdConfig.phoneMeasuresSquatLockout] off, M_CUE2). */
-    val lockoutMeasuredOnPhone: Boolean = true
+    val lockoutMeasuredOnPhone: Boolean = true,
+    /** False while the phone does not measure squat lateral hip shift ([ThresholdConfig.phoneMeasuresSquatHipShift] off, M_CUE3). */
+    val hipShiftMeasuredOnPhone: Boolean = true
 ) {
     companion object {
         /** Null for every lift but the squat: nothing about squat phone checks is added to their requests. */
@@ -866,7 +868,8 @@ data class SquatDepthContext(
                     standard = standard,
                     measuredOnPhone = thresholds.phoneMeasuresSquatDepth,
                     heelsMeasuredOnPhone = thresholds.phoneMeasuresSquatHeels,
-                    lockoutMeasuredOnPhone = thresholds.phoneMeasuresSquatLockout
+                    lockoutMeasuredOnPhone = thresholds.phoneMeasuresSquatLockout,
+                    hipShiftMeasuredOnPhone = thresholds.phoneMeasuresSquatHipShift
                 )
             } else {
                 null
@@ -1068,6 +1071,12 @@ object GeminiDynamicPromptBuilder {
         "The phone did NOT measure heel lift (`SQ-4`) on this set (`SQ-4` is under `not_evaluated`). Judge heel lift " +
             "from the video only and report `SQ-4` (`source` = `visual`) only when a heel clearly rises off the floor."
 
+    /** SQ-11 / CUE-7 (M_CUE3, ADR 19): tells the review the phone did not measure squat lateral hip shift. */
+    const val SQUAT_HIP_SHIFT_NOT_MEASURED_LINE =
+        "The phone did NOT measure lateral hip shift (`SQ-11`) on this set (`SQ-11` is under `not_evaluated` when filmed " +
+            "from the front or back). Judge hip shift from the video only and report `SQ-11` (`source` = `visual`) only " +
+            "when the pelvis clearly shifts to one side — always naming the lifter's LEFT or RIGHT side."
+
     /** SQ-6 / CUE-7 (M_CUE2): tells the review the phone did not measure squat top lockout on this set. */
     const val SQUAT_LOCKOUT_NOT_MEASURED_LINE =
         "The phone did NOT measure squat top lockout (`SQ-6`) on this set (`SQ-6` is under `not_evaluated`). Do not infer " +
@@ -1109,6 +1118,9 @@ object GeminiDynamicPromptBuilder {
         }
         if (!depth.lockoutMeasuredOnPhone) {
             appendLine(SQUAT_LOCKOUT_NOT_MEASURED_LINE)
+        }
+        if (!depth.hipShiftMeasuredOnPhone) {
+            appendLine(SQUAT_HIP_SHIFT_NOT_MEASURED_LINE)
         }
     }
 

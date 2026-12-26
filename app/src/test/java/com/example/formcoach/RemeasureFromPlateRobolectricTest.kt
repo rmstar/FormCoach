@@ -415,9 +415,12 @@ class RemeasureFromPlateRobolectricTest {
             leadOutSec = 0.6,
             injectedFaults = listOf(FaultInjection("SQ-8", 0.28, setOf(2)), FaultInjection("SQ-11", 6.0, setOf(3)))
         )
+        // ADR 19 / M_CUE3: opt into phone SQ-11 so this test verifies PLT-11 preserves both SQ-8 and SQ-11 flags.
+        settingsRepo.updateThreshold("sq11PhoneHipShiftEnabled", 1.0)
+        val hipShiftOn = ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0)
         val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
         val pass = passFor(scene)
-        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_from_behind.mp4")
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_from_behind.mp4", thresholds = hipShiftOn)
         val dao = database.dao()
         assertEquals("PLATE_TRACKED", dao.getSetById(bundle.setId)!!.analysisSource)
 
@@ -560,9 +563,12 @@ class RemeasureFromPlateRobolectricTest {
             leadOutSec = 0.6,
             injectedFaults = listOf(FaultInjection("SQ-8", 0.28, setOf(2)), FaultInjection("SQ-11", 6.0, setOf(3)))
         )
+        // ADR 19 / M_CUE3: opt into phone SQ-11 so this test verifies stored-clip scoping on rep 3's SQ-11 flag.
+        settingsRepo.updateThreshold("sq11PhoneHipShiftEnabled", 1.0)
+        val hipShiftOn = ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0)
         val scene = PlateScene(SyntheticLiftGenerator.generateRawFrames(spec), ::shoulderY)
         val pass = passFor(scene)
-        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_short_clip.mp4")
+        val bundle = recordOffline(pass, scene.poseFrames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm, "squat_short_clip.mp4", thresholds = hipShiftOn)
         val dao = database.dao()
         val set = dao.getSetById(bundle.setId)!!
         assertEquals("PLATE_TRACKED", set.analysisSource)

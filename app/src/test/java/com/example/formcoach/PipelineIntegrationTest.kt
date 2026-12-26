@@ -655,7 +655,9 @@ class PipelineIntegrationTest {
                 liftVariant = LiftVariant.HIGH_BAR,
                 rawVideoFile = frontVideo,
                 preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(frontSpec),
-                overrideScalePxPerCm = frontSpec.scalePxPerCm
+                overrideScalePxPerCm = frontSpec.scalePxPerCm,
+                // ADR 19 / M_CUE3: opt into phone SQ-11 to verify directional FRONT_REAR SQ-11 reporting.
+                thresholds = ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0)
             )
         )
         val frontFaultIds = frontBundle.ruleEvaluation.repEvaluations.flatMap { it.faults.map { f -> f.faultId } }.toSet()

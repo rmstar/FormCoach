@@ -321,11 +321,17 @@ class SquatTrackingRobustnessTest {
 
     @Test
     fun `hip-shift and knee-cave pictures are only drawn from straight in front or behind`() {
+        val hipShiftOn = ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0)
         for (id in listOf("SQ-11", "SQ-8", "sq-11 ")) {
             assertEquals(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.OBLIQUE))
             assertEquals(FaultEvidenceCalculator.FRONT_OR_BACK_ONLY_REASON, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.SIDE))
-            assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.FRONT_REAR))
+            assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason(id, CameraViewAngle.FRONT_REAR, hipShiftOn))
         }
+        assertEquals(
+            com.example.formcoach.core.overlay.RepAnnotationBuilder.HIP_SHIFT_NOT_MEASURED_REASON,
+            FaultEvidenceCalculator.drawingHiddenReason("SQ-11", CameraViewAngle.FRONT_REAR)
+        )
+        assertEquals(null, FaultEvidenceCalculator.drawingHiddenReason("SQ-8", CameraViewAngle.FRONT_REAR))
         // Other drawings are not affected by this rule. (The depth picture has its own, DPT-4: it is drawn only with
         // the phone's depth reading switched on, as here.)
         for (id in listOf("SQ-2", "DL-7", "SQ-1", "OP-1")) {

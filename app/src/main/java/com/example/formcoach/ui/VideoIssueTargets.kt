@@ -71,10 +71,11 @@ fun buildVideoIssueTargets(
         }
         .groupBy { it.first.faultId.uppercase() }
         .map { (id, rows) ->
+            val consensus = FaultDisplayNames.consensusSignedValue(rows.map { it.first.measuredValue })
             VideoIssueTarget(
                 key = id,
                 faultId = id,
-                title = FaultDisplayNames.directionalTitleFor(id),
+                title = FaultDisplayNames.directionalTitleFor(id, consensus),
                 severity = rows.maxOf { it.first.severity },
                 reps = rows.map { it.third }.distinctBy { it.repIndex }.sortedBy { it.repIndex }
             )

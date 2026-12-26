@@ -3,6 +3,7 @@ package com.example.formcoach.core.overlay
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.rules.SquatDepthNotMeasured
 import com.example.formcoach.core.rules.SquatHeelsNotMeasured
+import com.example.formcoach.core.rules.SquatHipShiftNotMeasured
 import com.example.formcoach.core.rules.SquatLockoutNotMeasured
 import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
@@ -62,6 +63,7 @@ object FaultEvidenceCalculator {
             id == SquatHeelsNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHeels -> RepAnnotationBuilder.HEELS_NOT_MEASURED_REASON
             id == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout -> RepAnnotationBuilder.LOCKOUT_NOT_MEASURED_REASON
             id in FRONT_OR_BACK_ONLY_DRAWINGS && cameraViewAngle != CameraViewAngle.FRONT_REAR -> FRONT_OR_BACK_ONLY_REASON
+            id == SquatHipShiftNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHipShift -> RepAnnotationBuilder.HIP_SHIFT_NOT_MEASURED_REASON
             else -> null
         }
     }
@@ -75,7 +77,8 @@ object FaultEvidenceCalculator {
         val suppressed = !spec.isVisualOnly && (
             (id == SquatDepthNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatDepth) ||
                 (id == SquatHeelsNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHeels) ||
-                (id == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout)
+                (id == SquatLockoutNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatLockout) ||
+                (id == SquatHipShiftNotMeasured.FAULT_ID && !thresholds.phoneMeasuresSquatHipShift)
             )
         return if (suppressed) {
             FaultEvidenceOverlaySpec(faultId = spec.faultId, title = spec.title, isVisualOnly = false)

@@ -502,7 +502,9 @@ class DepthStep2AndStillsRobolectricTest {
             .assertTextEquals(RepCardDepthTexts.DEPTH_HIGH_AI_REVIEW)
         composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_depth_not_measured_3"))
         composeRule.onNodeWithTag("rep_depth_not_measured_3", useUnmergedTree = true)
-            .assertTextEquals(RepCardDepthTexts.DEPTH_NOT_MEASURED)
+            .assertTextEquals(RepCardDepthTexts.DEPTH_NO_AI_FLAG)
+        composeRule.onNodeWithTag("rep_checks_not_measured_3", useUnmergedTree = true)
+            .assertTextEquals(RepCardDepthTexts.HEELS_AND_LOCKOUT_NO_AI_FLAG)
 
         // Open rear-view squat -> displays rear-view note, rep cards stay "Depth: not measured"
         composeRule.onNodeWithTag("nav_history").performClick()
@@ -530,5 +532,113 @@ class DepthStep2AndStillsRobolectricTest {
         assertEquals(16, settingsRepository.getThresholds().maxPhaseStills)
         settingsRepository.resetThresholdsToDefaults()
         assertEquals(24, settingsRepository.getThresholds().maxPhaseStills)
+    }
+
+    @Test
+    fun `M_CUE3 RepCardDepthTexts 3A copy, buildVideoIssueTargets consensus, and directional SQ-11 UI`() {
+        // 1. Option 3A helper matrix
+        org.junit.Assert.assertFalse(RepCardDepthTexts.hasRealAiReview(null))
+        org.junit.Assert.assertFalse(RepCardDepthTexts.hasRealAiReview("rules_only"))
+        assertTrue(RepCardDepthTexts.hasRealAiReview("deep"))
+        assertEquals(
+            RepCardDepthTexts.DEPTH_NO_AI_FLAG,
+            RepCardDepthTexts.depthLineForRep(true, 3, setOf(1), isFrontOrRearView = false, hasRealAiReview = true)
+        )
+        assertEquals(
+            RepCardDepthTexts.DEPTH_NOT_MEASURED,
+            RepCardDepthTexts.depthLineForRep(true, 3, emptySet(), isFrontOrRearView = false, hasRealAiReview = false)
+        )
+        assertEquals(
+            RepCardDepthTexts.DEPTH_NOT_MEASURED,
+            RepCardDepthTexts.depthLineForRep(true, 3, emptySet(), isFrontOrRearView = true, hasRealAiReview = true)
+        )
+        assertEquals(
+            RepCardDepthTexts.HEELS_AND_LOCKOUT_NO_AI_FLAG,
+            RepCardDepthTexts.heelsAndLockoutLine(true, true, repIndex = 1, hasRealAiReview = true, isFrontOrRearView = false)
+        )
+        // If AI flagged SQ-4 on rep 2, do NOT falsely display "no AI flag" on rep 2
+        assertEquals(
+            RepCardDepthTexts.HEELS_AND_LOCKOUT_NOT_MEASURED,
+            RepCardDepthTexts.heelsAndLockoutLine(
+                true, true, repIndex = 2, hasRealAiReview = true, isFrontOrRearView = false, aiHeelsFlaggedReps = setOf(2)
+            )
+        )
+        assertEquals(
+            RepCardDepthTexts.HEELS_AND_LOCKOUT_NOT_MEASURED,
+            RepCardDepthTexts.heelsAndLockoutLine(true, true, repIndex = 1, hasRealAiReview = true, isFrontOrRearView = true)
+        )
+
+        // 2. End-to-end rear-view squat with sq11PhoneHipShiftEnabled = 1.0: verify opt-in fault + directional rep cards
+        val rearSpec = SyntheticSetSpec(
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.HIGH_BAR,
+            cameraViewAngle = CameraViewAngle.FRONT_REAR,
+            repCount = 2,
+            injectedFaults = listOf(com.example.formcoach.core.dev.FaultInjection("SQ-11", 6.0, setOf(1)))
+        )
+        val video = File(tempDir, "rear_sq11.mp4").also { VideoProcessor.writeSyntheticTestMp4IfNeeded(it) }
+        val bundle = runBlocking {
+            pass().processRecordedSet(
+                SetProcessingRequest(
+                    liftType = LiftType.BACK_SQUAT,
+                    liftVariant = LiftVariant.HIGH_BAR,
+                    rawVideoFile = video,
+                    preRecordedFrames = SyntheticLiftGenerator.generateRawFrames(rearSpec),
+                    overrideScalePxPerCm = rearSpec.scalePxPerCm,
+                    thresholds = ThresholdConfig.DEFAULTS.withOverride("sq11PhoneHipShiftEnabled", 1.0),
+                    runGeminiDebrief = false
+                )
+            )
+        }
+        val dao = database.dao()
+        val storedReps = runBlocking { dao.getRepsForSet(bundle.setId) }
+        val rep1 = storedReps.first { it.repIndex == 1 }
+        val rep2 = storedReps.first { it.repIndex == 2 }
+        // Add a right-side (-6.0) fault & spoken cue log with measured=9.64 to verify both consensus & Voice Cues dialog
+        val leftFault = runBlocking { dao.getFaultsForSet(bundle.setId).first { it.faultId == "SQ-11" } }
+        val rightFault = leftFault.copy(id = 0L, repId = rep2.id, measuredValue = -6.0)
+        // Same-sign consensus -> directional title; mixed-sign -> neutral fallback
+        val sameSign = com.example.formcoach.ui.buildVideoIssueTargets(listOf(leftFault), storedReps, emptyList())
+        assertEquals("Hips shifted toward your left side", sameSign.single { it.faultId == "SQ-11" }.title)
+        val mixedSign = com.example.formcoach.ui.buildVideoIssueTargets(listOf(leftFault, rightFault), storedReps, emptyList())
+        assertEquals("Hips shifted to one side", mixedSign.single { it.faultId == "SQ-11" }.title)
+
+        runBlocking {
+            dao.insertCueLogs(
+                listOf(
+                    com.example.formcoach.data.db.CueLogEntity(
+                        setId = bundle.setId,
+                        timestampMs = 4_000L,
+                        faultIdOrEvent = "SQ-11",
+                        text = com.example.formcoach.core.cues.CueLibrary.SQ11_SHIFT_LEFT_CUE,
+                        triggerValues = "measured=9.64, threshold=3.5",
+                        delivered = true,
+                        suppressedReason = null,
+                        spoken = true
+                    )
+                )
+            )
+        }
+
+        controller.acknowledgeDisclaimer(175.0, "")
+        composeRule.setContent { FormCoachApp(controller = controller, startOnHomeIfAcknowledged = true) }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_home").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("nav_history").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("history_set_item_${bundle.setId}").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("history_set_item_${bundle.setId}").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("screen_post_set_review").fetchSemanticsNodes().isNotEmpty() &&
+                controller.reviewDetailState.value.setEntity?.id == bundle.setId &&
+                controller.reviewDetailState.value.faults.isNotEmpty()
+        }
+        composeRule.onNodeWithTag("tab_reps").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_flags_1"))
+        composeRule.onNodeWithTag("rep_flags_1", useUnmergedTree = true)
+            .assertTextEquals("⚠ Hips shifted toward your left side")
     }
 }

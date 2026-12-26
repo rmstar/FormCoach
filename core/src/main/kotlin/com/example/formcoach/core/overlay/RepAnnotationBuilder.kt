@@ -77,6 +77,9 @@ object RepAnnotationBuilder {
     /** SQ-6 / CUE-7 (M_CUE2): shown in place of the squat lockout drawing while the phone does not measure it. */
     const val LOCKOUT_NOT_MEASURED_REASON = "The phone does not measure squat top lockout, so nothing is drawn for this."
 
+    /** SQ-11 / CUE-7 (M_CUE3, ADR 19): shown in place of the hip-shift drawing while the phone does not measure it. */
+    const val HIP_SHIFT_NOT_MEASURED_REASON = "The phone does not measure squat hip shift, so nothing is drawn for this."
+
     const val LEGEND_HIPS_RISE = "Red = what you did • green dashed = where you started (at lift-off)."
     const val LEGEND_VERTICAL = "Red = your torso • light dashed line = straight up (vertical)."
     const val LEGEND_DEPTH = "Light dashed line = knee level • red arrow = how far your hip is from it."
@@ -97,8 +100,9 @@ object RepAnnotationBuilder {
     private const val TICK_HALF_WIDTH = 0.035
     private const val LIVE_WINDOW_PAD_MS = 300L
 
-    fun cueFor(faultId: String): String? =
-        CueLibrary.entryFor(faultId.uppercase())?.let { it.betweenRepCue ?: it.liveCue ?: it.tip }
+    fun cueFor(faultId: String, measuredValue: Double? = null): String? =
+        CueLibrary.spokenBetweenRepCueFor(faultId, measuredValue)
+            ?: CueLibrary.entryFor(faultId.uppercase())?.tip
 
     fun build(
         faultId: String,
@@ -116,8 +120,8 @@ object RepAnnotationBuilder {
         val id = faultId.uppercase()
         val base = RepAnnotation(
             faultId = id,
-            title = FaultDisplayNames.directionalTitleFor(id),
-            cue = cueFor(id),
+            title = FaultDisplayNames.directionalTitleFor(id, measuredValue),
+            cue = cueFor(id, measuredValue),
             isVisualOnly = id in RulesEngine.VISUAL_ONLY_FAULT_IDS
         )
         if (id !in DRAWN_FAULT_IDS || repFrames.isEmpty()) return base

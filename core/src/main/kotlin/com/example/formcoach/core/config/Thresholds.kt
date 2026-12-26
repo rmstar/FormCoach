@@ -356,6 +356,13 @@ data class ReviewOverlayThresholds(
      * or drawn); 1 = phone reading active. Off because normal standing starts fell under 165° on 41% of saved squat reps.
      */
     val sq6PhoneLockoutEnabled: Double = 0.0,
+    /**
+     * SQ-11 / CUE-7 (M_CUE3, ADR 19): whether the phone measures squat lateral hip shift (SQ-11) from its own
+     * body tracking in FRONT_REAR view. 0 (default) = not measured on the phone (records `SQ-11:hip_shift_not_measured`,
+     * never spoken or drawn; Gemini checks visually post-set); 1 = phone reading active. Off because BlazePose
+     * ankle-collapse spikes and rear-view bottom hip-dot drift flagged 75/104 (72%) counted rear-view squat reps.
+     */
+    val sq11PhoneHipShiftEnabled: Double = 0.0,
     /** PLT-4/PLT-8: 1.0 enables Gemini + barbell plate tracking as the primary post-set measurement. */
     val pltEnabled: Double = 1.0,
     /** PLT-3/PLT-8: IWF-standard bumper / 45 lb plate diameter in cm used for direct barbell scale. */
@@ -1176,6 +1183,7 @@ data class ThresholdConfig(
         "sq1PhoneDepthEnabled" to sq1PhoneDepthEnabled,
         "sq4PhoneHeelsEnabled" to sq4PhoneHeelsEnabled,
         "sq6PhoneLockoutEnabled" to sq6PhoneLockoutEnabled,
+        "sq11PhoneHipShiftEnabled" to sq11PhoneHipShiftEnabled,
         "pltEnabled" to pltEnabled,
         "pltStandardPlateDiameterCm" to pltStandardPlateDiameterCm,
         "pltMinTrackConfidence" to pltMinTrackConfidence,
@@ -1369,6 +1377,9 @@ data class ThresholdConfig(
     val sq6PhoneLockoutEnabled: Double get() = reviewOverlay.sq6PhoneLockoutEnabled
     /** SQ-6 / CUE-7 (M_CUE2): true when the phone's own squat lockout reading is in use ([sq6PhoneLockoutEnabled] on). */
     val phoneMeasuresSquatLockout: Boolean get() = sq6PhoneLockoutEnabled >= 0.5
+    val sq11PhoneHipShiftEnabled: Double get() = reviewOverlay.sq11PhoneHipShiftEnabled
+    /** SQ-11 / CUE-7 (M_CUE3, ADR 19): true when the phone's own squat lateral hip-shift reading is in use. */
+    val phoneMeasuresSquatHipShift: Boolean get() = sq11PhoneHipShiftEnabled >= 0.5
     val pltEnabled: Double get() = reviewOverlay.pltEnabled
     val pltStandardPlateDiameterCm: Double get() = reviewOverlay.pltStandardPlateDiameterCm
     val pltMinTrackConfidence: Double get() = reviewOverlay.pltMinTrackConfidence
@@ -1713,6 +1724,7 @@ data class ThresholdConfig(
                     sq1PhoneDepthEnabled = map["sq1PhoneDepthEnabled"] ?: d.reviewOverlay.sq1PhoneDepthEnabled,
                     sq4PhoneHeelsEnabled = map["sq4PhoneHeelsEnabled"] ?: d.reviewOverlay.sq4PhoneHeelsEnabled,
                     sq6PhoneLockoutEnabled = map["sq6PhoneLockoutEnabled"] ?: d.reviewOverlay.sq6PhoneLockoutEnabled,
+                    sq11PhoneHipShiftEnabled = map["sq11PhoneHipShiftEnabled"] ?: d.reviewOverlay.sq11PhoneHipShiftEnabled,
                     pltEnabled = map["pltEnabled"] ?: d.reviewOverlay.pltEnabled,
                     pltStandardPlateDiameterCm = map["pltStandardPlateDiameterCm"] ?: d.reviewOverlay.pltStandardPlateDiameterCm,
                     pltMinTrackConfidence = map["pltMinTrackConfidence"] ?: d.reviewOverlay.pltMinTrackConfidence,

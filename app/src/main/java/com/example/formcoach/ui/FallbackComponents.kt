@@ -40,6 +40,8 @@ import kotlinx.serialization.json.Json
 /** DPT-2 / M_CUE2: what the rep card says for squat checks the phone did not measure. */
 object RepCardDepthTexts {
     const val DEPTH_NOT_MEASURED = "Depth: not measured"
+    /** DPT-6 / M_CUE3 (Option 3A): side/oblique rep after a real AI review that did not flag `SQ-1` (never praises depth). */
+    const val DEPTH_NO_AI_FLAG = "Depth: not measured on phone · no AI flag"
     /** DPT-6 (M_DEPTH3): shown on a side/oblique squat rep card when the AI video review flagged shallow depth (`SQ-1`). */
     const val DEPTH_HIGH_AI_REVIEW = "Depth: high (AI review)"
     /** DPT-6 (M_DEPTH3): shown on a front/rear squat review screen where depth cannot be judged visually. */
@@ -47,45 +49,75 @@ object RepCardDepthTexts {
     const val HEELS_NOT_MEASURED = "Heels: not measured"
     const val LOCKOUT_NOT_MEASURED = "Stand tall: not measured"
     const val HEELS_AND_LOCKOUT_NOT_MEASURED = "Heels & stand tall: not measured"
+    /** M_CUE3 (Option 3A): side/oblique rep after a real AI review that did not flag `SQ-4` / `SQ-6`. */
+    const val HEELS_NO_AI_FLAG = "Heels: not measured on phone · no AI flag"
+    const val LOCKOUT_NO_AI_FLAG = "Stand tall: not measured on phone · no AI flag"
+    const val HEELS_AND_LOCKOUT_NO_AI_FLAG = "Heels & stand tall: not measured on phone · no AI flag"
 
     /** In place of "Clean rep": nothing was flagged, but one or more squat checks were not measured. */
     const val NO_FLAGS = "No flags"
 
-    fun heelsAndLockoutLine(heelsNotMeasured: Boolean, lockoutNotMeasured: Boolean): String? = when {
-        heelsNotMeasured && lockoutNotMeasured -> HEELS_AND_LOCKOUT_NOT_MEASURED
-        heelsNotMeasured -> HEELS_NOT_MEASURED
-        lockoutNotMeasured -> LOCKOUT_NOT_MEASURED
-        else -> null
+    /** True when a real cloud/AI video review completed (never empty or `rules_only`). */
+    fun hasRealAiReview(reportMode: String?): Boolean =
+        !reportMode.isNullOrBlank() && reportMode != "rules_only"
+
+    fun heelsAndLockoutLine(
+        heelsNotMeasured: Boolean,
+        lockoutNotMeasured: Boolean,
+        repIndex: Int = -1,
+        hasRealAiReview: Boolean = false,
+        isFrontOrRearView: Boolean = false,
+        aiHeelsFlaggedReps: Set<Int> = emptySet(),
+        aiLockoutFlaggedReps: Set<Int> = emptySet()
+    ): String? {
+        val showNoAiFlag = hasRealAiReview && !isFrontOrRearView &&
+            (!heelsNotMeasured || repIndex !in aiHeelsFlaggedReps) &&
+            (!lockoutNotMeasured || repIndex !in aiLockoutFlaggedReps)
+        return when {
+            heelsNotMeasured && lockoutNotMeasured -> if (showNoAiFlag) HEELS_AND_LOCKOUT_NO_AI_FLAG else HEELS_AND_LOCKOUT_NOT_MEASURED
+            heelsNotMeasured -> if (showNoAiFlag) HEELS_NO_AI_FLAG else HEELS_NOT_MEASURED
+            lockoutNotMeasured -> if (showNoAiFlag) LOCKOUT_NO_AI_FLAG else LOCKOUT_NOT_MEASURED
+            else -> null
+        }
+    }
+
+    /**
+     * Extracts 1-based rep indices where a real AI video review (never `rules_only` and never legacy
+     * `source = MEASURED` echoes) reported [faultId].
+     */
+    fun aiFlaggedRepIndices(reportMode: String?, issues: List<CoachReportIssueDto>, faultId: String): Set<Int> {
+        if (!hasRealAiReview(reportMode)) return emptySet()
+        return issues
+            .filter { it.id.equals(faultId, ignoreCase = true) && it.source != IssueSource.MEASURED }
+            .flatMap { it.reps }
+            .toSet()
     }
 
     /**
      * DPT-6 (M_DEPTH3): extracts 1-based rep indices where a real AI video review (never rules-only) reported
      * `SQ-1`. Legacy `source = MEASURED` issues that only echoed old phone depth numbers are ignored.
      */
-    fun aiHighDepthRepIndices(reportMode: String?, issues: List<CoachReportIssueDto>): Set<Int> {
-        if (reportMode.isNullOrBlank() || reportMode == "rules_only") return emptySet()
-        return issues
-            .filter { it.id.equals("SQ-1", ignoreCase = true) && it.source != IssueSource.MEASURED }
-            .flatMap { it.reps }
-            .toSet()
-    }
+    fun aiHighDepthRepIndices(reportMode: String?, issues: List<CoachReportIssueDto>): Set<Int> =
+        aiFlaggedRepIndices(reportMode, issues, "SQ-1")
 
     /**
-     * DPT-6 (M_DEPTH3): rep-card depth line when the phone did not measure squat depth. On side/oblique views
-     * where the AI review flagged `SQ-1` on [repIndex], surfaces [DEPTH_HIGH_AI_REVIEW]; otherwise stays
-     * [DEPTH_NOT_MEASURED] (never praises depth).
+     * DPT-6 (M_DEPTH3 / M_CUE3): rep-card depth line when the phone did not measure squat depth. On side/oblique views
+     * where the AI review flagged `SQ-1` on [repIndex], surfaces [DEPTH_HIGH_AI_REVIEW]; when a real AI review ran on a
+     * side/oblique view without flagging `SQ-1`, surfaces [DEPTH_NO_AI_FLAG] (neutral, never praises depth); otherwise
+     * stays [DEPTH_NOT_MEASURED].
      */
     fun depthLineForRep(
         depthNotMeasuredOnPhone: Boolean,
         repIndex: Int,
         aiDepthHighRepIndices: Set<Int>,
-        isFrontOrRearView: Boolean
+        isFrontOrRearView: Boolean,
+        hasRealAiReview: Boolean = false
     ): String? {
         if (!depthNotMeasuredOnPhone) return null
-        return if (!isFrontOrRearView && repIndex in aiDepthHighRepIndices) {
-            DEPTH_HIGH_AI_REVIEW
-        } else {
-            DEPTH_NOT_MEASURED
+        return when {
+            !isFrontOrRearView && repIndex in aiDepthHighRepIndices -> DEPTH_HIGH_AI_REVIEW
+            !isFrontOrRearView && hasRealAiReview -> DEPTH_NO_AI_FLAG
+            else -> DEPTH_NOT_MEASURED
         }
     }
 
