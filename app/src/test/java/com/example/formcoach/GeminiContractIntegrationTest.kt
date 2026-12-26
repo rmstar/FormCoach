@@ -208,9 +208,10 @@ class GeminiContractIntegrationTest {
 
     @Test
     fun `Golden Gemini request test verifies GEM-1 GEM-3 GEM-5 GEM-15 GEM-16 GEM-17 and GEM-19`() {
-        // 1. Deep debrief static mode (gemini-4-carbon, 8 fps, LOW video resolution, MEDIUM stills, LOW thinking)
+        // 1. Deep debrief static mode (gemini-helium default, 8 fps, LOW video resolution, MEDIUM stills, LOW thinking)
         val deepReq = buildSampleDebriefRequest(mode = DebriefMode.DEEP, samplingFps = 8, agenticVideoMode = false)
-        assertEquals("gemini-4-carbon", deepReq.modelId)
+        assertEquals(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, deepReq.modelId)
+        assertEquals("gemini-helium", deepReq.modelId)
         val payload = GeminiRequestPayloadBuilder.buildGenerateContentJson(deepReq)
 
         // GEM-19 (M_COST1): Fixed coaching text sent once in systemInstruction (not duplicated in contents),

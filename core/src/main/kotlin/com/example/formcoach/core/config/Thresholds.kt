@@ -141,6 +141,8 @@ enum class CameraFacing {
 @Serializable
 data class ModelAndAppSettings(
     val debriefModelId: String = DEFAULT_DEBRIEF_MODEL_ID,
+    /** True once the lifter explicitly edits debriefModelId in Settings; allows safe default upgrades on older installs. */
+    val debriefModelUserSelected: Boolean = false,
     val flashModelId: String = DEFAULT_FLASH_MODEL_ID,
     val samplingFpsShortClip: Int = DEFAULT_SAMPLING_FPS_SHORT,
     val samplingFpsLongClip: Int = DEFAULT_SAMPLING_FPS_LONG,
@@ -200,7 +202,8 @@ data class ModelAndAppSettings(
     }
 
     companion object {
-        const val DEFAULT_DEBRIEF_MODEL_ID = "gemini-4-carbon"
+        const val DEFAULT_DEBRIEF_MODEL_ID = "gemini-helium"
+        const val LEGACY_CARBON_MODEL_ID = "gemini-4-carbon"
         const val LEGACY_ARGON_MODEL_ID = "gemini-4-argon"
         const val DEFAULT_FLASH_MODEL_ID = "gemini-3.8-flash"
         /** ASK-7. Listed by the API for this project's key on 2026-11-16 (generateContent supported). */

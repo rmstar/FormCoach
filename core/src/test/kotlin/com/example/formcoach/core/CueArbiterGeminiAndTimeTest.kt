@@ -298,7 +298,7 @@ class CueArbiterGeminiAndTimeTest {
             keyframeResolution = MediaResolution.MEDIUM,
             textWordCount = 7_692,
             thinkingLevel = ThinkingLevel.LOW,
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID
+            modelId = "gemini-4-carbon"
         )
         assertEquals(480, estCarbon.videoFramesCount)
         assertEquals(33_600, estCarbon.videoInputTokens)
@@ -306,6 +306,18 @@ class CueArbiterGeminiAndTimeTest {
         assertEquals(54_800.0, estCarbon.totalInputTokens.toDouble(), 25.0)
         assertEquals(4_500, estCarbon.totalOutputTokens)
         assertEquals(0.309, estCarbon.estimatedCostUsd, 0.01)
+
+        val estDefaultHelium = estimator.estimateDebriefCost(
+            clipDurationSec = 60.0,
+            sampledFps = 8,
+            videoResolution = MediaResolution.LOW,
+            keyframeCount = 20,
+            keyframeResolution = MediaResolution.MEDIUM,
+            textWordCount = 7_692,
+            thinkingLevel = ThinkingLevel.LOW,
+            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID
+        )
+        assertEquals(0.116, estDefaultHelium.estimatedCostUsd, 0.01)
 
         val estFlash = estimator.estimateDebriefCost(
             clipDurationSec = 60.0,

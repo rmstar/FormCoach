@@ -6800,7 +6800,7 @@ fun SettingsScreen(
                         value = debriefModelInput,
                         onValueChange = {
                             debriefModelInput = it
-                            onUpdateSettings { s -> s.copy(debriefModelId = it) }
+                            onUpdateSettings { s -> s.copy(debriefModelId = it, debriefModelUserSelected = true) }
                         },
                         label = { Text("Deep Debrief Model ID") },
                         singleLine = true,

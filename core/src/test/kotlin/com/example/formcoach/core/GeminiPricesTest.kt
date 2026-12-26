@@ -58,14 +58,14 @@ class GeminiPricesTest {
     fun `cached tokens, thinking tokens, and real phone reviews price accurately`() {
         // Real Carbon review (set 105): 72,872 in, 1,119 out -> $0.313868
         val carbonCost = GeminiPrices.calculateCostUsd(
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            modelId = "gemini-4-carbon",
             usage = UsageMetadata(promptTokenCount = 72_872, candidatesTokenCount = 1_119)
         )
         assertEquals(0.313868, carbonCost, 1e-9)
 
         // Cached Carbon review (set 102): 66,142 in (64,093 cached), 1,055 out -> $0.0421146
         val cachedCost = GeminiPrices.calculateCostUsd(
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            modelId = "gemini-4-carbon",
             usage = UsageMetadata(
                 promptTokenCount = 66_142,
                 candidatesTokenCount = 1_055,
@@ -85,9 +85,10 @@ class GeminiPricesTest {
         )
         assertEquals(0.0065985, locatorCost, 1e-9)
 
-        // Helium debrief: 40,000 in, 1,000 cand + 1,000 thoughts -> 0.060 + 0.015 = $0.075
+        // Default debrief model (gemini-helium): 40,000 in, 1,000 cand + 1,000 thoughts -> 0.060 + 0.015 = $0.075
+        assertEquals("gemini-helium", ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID)
         val heliumCost = GeminiPrices.calculateCostUsd(
-            modelId = "gemini-helium",
+            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
             usage = UsageMetadata(
                 promptTokenCount = 40_000,
                 candidatesTokenCount = 1_000,
@@ -136,7 +137,7 @@ class GeminiPricesTest {
             keyframeCount = 16,
             keyframeResolution = MediaResolution.MEDIUM,
             thinkingLevel = ThinkingLevel.LOW,
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID
+            modelId = "gemini-4-carbon"
         )
         val heliumEst = estimator.estimateDebriefCost(
             clipDurationSec = 40.0,
@@ -145,18 +146,18 @@ class GeminiPricesTest {
             keyframeCount = 16,
             keyframeResolution = MediaResolution.MEDIUM,
             thinkingLevel = ThinkingLevel.LOW,
-            modelId = "gemini-helium"
+            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID
         )
         assertEquals(carbonEst.totalInputTokens, heliumEst.totalInputTokens)
         // Helium ($1.50/$7.50) is exactly 37.5% of Carbon ($4.00/$20.00)
         assertEquals(carbonEst.estimatedCostUsd * 0.375, heliumEst.estimatedCostUsd, 1e-12)
 
-        // Cached estimate lowers pre-send cost: 10k tokens drop from $4/1M ($0.04) to $0.20/1M ($0.002) -> delta = $0.038
+        // Cached estimate lowers pre-send cost: 10k tokens on Carbon drop from $4/1M ($0.04) to $0.20/1M ($0.002) -> delta = $0.038
         val carbonCached = estimator.estimateDebriefCost(
             clipDurationSec = 40.0,
             sampledFps = 8,
             keyframeCount = 16,
-            modelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            modelId = "gemini-4-carbon",
             cachedTokensEstimate = 10_000
         )
         assertEquals(carbonEst.estimatedCostUsd - 0.038, carbonCached.estimatedCostUsd, 1e-12)

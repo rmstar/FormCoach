@@ -273,8 +273,8 @@ class AskAiFollowUpContractTest {
         assertTrue(est.estimatedCostUsd > 0.0)
         // Other models use their latest standard rates.
         val oneMillionIn = UsageMetadata(promptTokenCount = 1_000_000, candidatesTokenCount = 0)
-        assertEquals(GeminiPrices.CARBON_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn), 1e-9)
-        assertEquals(GeminiPrices.HELIUM_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd("gemini-helium", oneMillionIn), 1e-9)
+        assertEquals(GeminiPrices.HELIUM_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, oneMillionIn), 1e-9)
+        assertEquals(GeminiPrices.CARBON_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd("gemini-4-carbon", oneMillionIn), 1e-9)
         assertEquals(GeminiPrices.FLASH_STANDARD.inputUsdPerMillion, estimator.calculateActualCostUsd(ModelAndAppSettings.DEFAULT_FLASH_MODEL_ID, oneMillionIn), 1e-9)
     }
 }

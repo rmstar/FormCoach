@@ -789,13 +789,14 @@ Prefill / decode / TTFT: a language-model request runs in two phases. Prefill re
 Phase stills ("keyframes" in this document): JPEG still images decoded from the set recording at the key instants of each rep — setup, the first ~150 ms of the concentric, the mid-point (bar-at-knee / squat bottom / mid-press) and lockout — and sent to the model as separate image parts at medium media resolution. They exist so the model sees the instants that matter at higher fidelity than the low-resolution sampled video frames, regardless of the sampling rate. Not to be confused with codec keyframes (I-frames / sync frames), which are the self-contained frames a video encoder inserts roughly once per second; decoding "the nearest sync frame" instead of the exact frame can return an image up to a second away from the requested instant.
 Implicit context caching: the server reuses the computation for the leading run of tokens that is identical to a recent request (prefix matching), billing those tokens at a reduced rate and skipping their prefill. It only works if the static part of the prompt comes first and the per-request part last (GEM-19).
 Appendix E — Cost and latency model for the Gemini debrief
-E.1 Prices (Gemini Developer API pricing page, Standard tier, checked 2026-12-12)
+E.1 Prices (Gemini Developer API pricing page, Standard tier, checked 2026-12-24)
 Model	Input, per 1M tokens	Output incl. thinking, per 1M tokens	Cached input, per 1M tokens	Notes
-gemini-4-carbon	$2.00 through 30 Nov 2026; $4.00 from 1 Dec 2026	$10.00 through 30 Nov 2026; $20.00 from 1 Dec 2026	$0.10 through 30 Nov 2026; $0.20 from 1 Dec 2026	Default AI review model; Paid tier only (Batch tier is half price; not used for 1-minute debriefs)
-gemini-4-argon	Same as gemini-4-carbon	Same as gemini-4-carbon	Same as gemini-4-carbon	Legacy model; deprecated effective 15 Dec 2026 (routes to gemini-4-carbon)
+gemini-helium	$1.50	$7.50	$0.075	Default AI review model (promoted in M_HELIUM1 / ADR 16 after beating Carbon on 14 human-labelled sets at 59% lower cost)
+gemini-4-carbon	$4.00	$20.00	$0.20	Optional flagship fallback if selected in Settings; unknown model IDs still price conservatively as Carbon
+gemini-4-argon	Same as gemini-4-carbon	Same as gemini-4-carbon	Same as gemini-4-carbon	Legacy model; deprecated effective 15 Dec 2026 (migrated to default debrief model)
 gemini-4-neon	$3.00	$15.00	$0.15	Optional if selected in Settings; Paid tier only
 gemini-4-hydrogen	$1.50	$7.50	$0.075	Ask AI follow-ups and cloud plate locator
-gemini-3.8-flash	$0.75 through 31 Dec 2026; $1.50 from 1 Jan 2027	$3.75 through 31 Dec 2026; $7.50 from 1 Jan 2027	$0.075 through 31 Dec 2026; $0.15 from 1 Jan 2027	Quick Summary (developer mode)
+gemini-3.8-flash	$1.50	$7.50	$0.15	Quick Summary (developer mode)
 
 Effective dates in `GeminiPrices` use Pacific Standard Time (UTC-08:00) because the pricing page lists calendar dates without a time zone. Unknown model IDs are priced conservatively as `gemini-4-carbon`. Note from the Gemini caching page (checked 2026-12-12): starting 12 Jan 2027, implicit cache writes on Gemini 4 models carry a 1.25× input surcharge unless the request opts out (`"cacheControl": {"mode": "OFF"}`), which FormCoach sends on every Gemini request (`GEM-19`, `M_COST1`).
 

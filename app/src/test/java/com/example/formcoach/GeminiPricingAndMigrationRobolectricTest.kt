@@ -171,7 +171,8 @@ class GeminiPricingAndMigrationRobolectricTest {
             SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 2, leadOutSec = 0.5)
         )
         val carbonSettings = ModelAndAppSettings(
-            debriefModelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            debriefModelId = "gemini-4-carbon",
+            debriefModelUserSelected = true,
             plateDetectionMode = PlateDetectionMode.OFFLINE_ONLY,
             retainUntrimmedRecordingHours = 24
         )
@@ -196,11 +197,15 @@ class GeminiPricingAndMigrationRobolectricTest {
             thoughtsTokenCount = carbonReport.thoughtsTokenCount,
             cachedContentTokenCount = carbonReport.cachedTokenCount
         )
-        val expectedCarbonCost = GeminiPrices.calculateCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, usage)
+        val expectedCarbonCost = GeminiPrices.calculateCostUsd("gemini-4-carbon", usage)
         assertEquals(expectedCarbonCost, carbonReport.actualCostUsd, 1e-12)
 
-        // 2. Helium debrief ($1.50/$7.50 = 37.5% of Carbon on identical tokens)
-        val heliumSettings = carbonSettings.copy(debriefModelId = "gemini-helium")
+        // 2. Default Helium debrief ($1.50/$7.50 = 37.5% of Carbon on identical tokens)
+        assertEquals("gemini-helium", ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID)
+        val heliumSettings = carbonSettings.copy(
+            debriefModelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID,
+            debriefModelUserSelected = false
+        )
         val heliumBundle = pass.processRecordedSet(
             SetProcessingRequest(
                 liftType = LiftType.DEADLIFT,
@@ -212,7 +217,7 @@ class GeminiPricingAndMigrationRobolectricTest {
             )
         )
         val heliumReport = database.dao().getLatestReportForSet(heliumBundle.setId)!!
-        val expectedHeliumCost = GeminiPrices.calculateCostUsd("gemini-helium", usage)
+        val expectedHeliumCost = GeminiPrices.calculateCostUsd(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, usage)
         assertEquals(expectedCarbonCost * 0.375, expectedHeliumCost, 1e-12)
         assertEquals(expectedHeliumCost, heliumReport.actualCostUsd, 1e-12)
 
@@ -410,5 +415,29 @@ class GeminiPricingAndMigrationRobolectricTest {
         } finally {
             controllerScope.cancel()
         }
+    }
+
+    @Test
+    fun `M_HELIUM1 implicit legacy Carbon default upgrades to gemini-helium while explicit user choice is preserved`() = runBlocking {
+        // 1. Older install saved implicit "gemini-4-carbon" with debriefModelUserSelected=false -> upgrades to gemini-helium
+        settingsRepository.updateAppSettings {
+            ModelAndAppSettings(debriefModelId = ModelAndAppSettings.LEGACY_CARBON_MODEL_ID, debriefModelUserSelected = false)
+        }
+        val upgraded = settingsRepository.getAppSettings()
+        assertEquals(ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID, upgraded.debriefModelId)
+        assertEquals("gemini-helium", upgraded.debriefModelId)
+
+        // 2. Lifter explicitly chooses "gemini-4-carbon" in Settings -> preserved across reads
+        settingsRepository.updateAppSettings {
+            it.copy(debriefModelId = ModelAndAppSettings.LEGACY_CARBON_MODEL_ID, debriefModelUserSelected = true)
+        }
+        val explicitCarbon = settingsRepository.getAppSettings()
+        assertEquals("gemini-4-carbon", explicitCarbon.debriefModelId)
+
+        // 3. Retired "gemini-4-argon" still migrates to the current default
+        settingsRepository.updateAppSettings {
+            it.copy(debriefModelId = ModelAndAppSettings.LEGACY_ARGON_MODEL_ID, debriefModelUserSelected = true)
+        }
+        assertEquals("gemini-helium", settingsRepository.getAppSettings().debriefModelId)
     }
 }

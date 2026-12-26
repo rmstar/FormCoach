@@ -230,7 +230,10 @@ class SettingsRepository(
         } else {
             val decoded = runCatching { json.decodeFromString(ModelAndAppSettings.serializer(), raw) }
                 .getOrDefault(ModelAndAppSettings())
-            val migratedModel = if (decoded.debriefModelId == ModelAndAppSettings.LEGACY_ARGON_MODEL_ID) {
+            val migratedModel = if (
+                decoded.debriefModelId == ModelAndAppSettings.LEGACY_ARGON_MODEL_ID ||
+                (!decoded.debriefModelUserSelected && decoded.debriefModelId == ModelAndAppSettings.LEGACY_CARBON_MODEL_ID)
+            ) {
                 decoded.copy(debriefModelId = ModelAndAppSettings.DEFAULT_DEBRIEF_MODEL_ID)
             } else {
                 decoded
