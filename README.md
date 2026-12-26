@@ -36,7 +36,8 @@ This personal prototype uses user-entered developer API keys stored in Android K
 
 ## Architecture Overview
 
-- **`:core` (Pure Kotlin, `TEST-4`, ≥ 90% JaCoCo line coverage enforced — currently `91.7%+`):**
+- **Interactive System Design & ADRs:** Open [docs/system-design/index.html](docs/system-design/index.html) in any browser for the full interactive architecture document (all 18 ADRs, rejected alternatives, latency/bitrate/token calculators, animated pipelines, and 21 external primary-source citations), or browse individual ADRs in [docs/adr/README.md](docs/adr/README.md).
+- **`:core` (Pure Kotlin, `TEST-4`, ≥ 90% JaCoCo line coverage enforced — currently `95.1%`):**
   - **Pose & Framing (`POSE-1..13`, `FRM-1..9`):** `OneEuroFilter` smoothing, visibility-hold gating, near-side selection, standing & lying-bench `px/cm` scale calibration (`Geometry.benchScalePxPerCm`), index-finger occlusion gating (`BP-6`), and lift-specific `FramingEvaluator`.
   - **State & Variant Auto-Detection (`SEG-1..7`):** `LiftStateMachine`, `SetLocalizer` (`0 s / 15 s / 90 s` lead-in invariance `REC-7`), `SquatVariantClassifier` (`High Bar`, `Low Bar`, `SSB`, `Box Barbell`, `Box SSB`), `BenchVariantClassifier` (`Flat`, `Paused`, `Close-Grip`, `Incline`), and `OverheadPressVariantClassifier` (`Strict`, `Push Press`).
   - **Rules, Cues, Overlays, VBT & Voice (`Section 7–11`):** `RulesEngine` (`DL-1..13`, `SQ-1..12`, `BP-1..10`, `OP-1..8`), `BaselineCalculator` (`BASE-1..3`), `CueArbiter` (`CUE-1..12`), `CorrectedPoseGhostCalculator` (`OVL-8`), `ReferenceRepGhostCalculator` (`OVL-4`), `LongitudinalTrendsCalculator` (Best/First/Last rep speed, Velocity Loss %, MVT reserve, Grind Ratio, Squat Depth & Stacked Fault trends), `PostRepEnrichmentCoordinator` (`GEM-12..14`), and `VoiceCommandParser`.

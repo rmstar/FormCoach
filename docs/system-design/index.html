@@ -1,0 +1,1410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FormCoach — System Design Document</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./data.js"></script>
+  <script defer src="./simulators.js"></script>
+  <script defer src="./diagrams.js"></script>
+  <script defer src="./app.js"></script>
+  <script defer src="./comments.js"></script>
+</head>
+<body>
+  <!-- Single-line Top Navigation -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" id="mobile-menu-btn" class="icon-btn mobile-menu-btn" aria-label="Toggle table of contents">☰ Menu</button>
+      <div class="brand-badge">FormCoach</div>
+      <span class="brand-sub">System Design Document</span>
+    </div>
+    <div class="topbar-right">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="9" cy="9" r="6"></circle>
+          <path d="M13.5 13.5L17.5 17.5" stroke-linecap="round"></path>
+        </svg>
+        <input id="global-search" class="search-input" type="search" placeholder="Search decisions &amp; sources (⌘K)…" aria-label="Search decisions and sources" />
+        <button type="button" id="search-clear" class="search-clear" aria-label="Clear search">✕</button>
+      </div>
+      <button type="button" id="comments-toggle-btn" class="icon-btn" aria-label="Open review comments">
+        💬 Comments <span id="comments-open-badge" class="badge-count" style="display:none;">0</span>
+      </button>
+      <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle color theme">☾ Dark</button>
+    </div>
+  </header>
+
+  <!-- Review Comments Slide-Over Drawer -->
+  <div id="comments-backdrop" class="comments-backdrop"></div>
+  <aside id="comments-drawer" class="comments-drawer" aria-label="Review comments">
+    <div class="comments-drawer-head">
+      <div>
+        <strong style="font-size:0.96rem;">Review Comments</strong>
+        <div style="margin-top:4px;"><span id="comments-sync-pill" class="pill pill-neutral">Checking sync…</span></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button" id="comments-refresh-btn" class="icon-btn" title="Refresh replies">↻</button>
+        <button type="button" id="comments-close-btn" class="icon-btn" aria-label="Close comments">✕</button>
+      </div>
+    </div>
+
+    <div class="comments-filter-bar">
+      <button type="button" class="seg-opt comment-filter-tab active" data-filter="open">Open (0)</button>
+      <button type="button" class="seg-opt comment-filter-tab" data-filter="resolved">Resolved (0)</button>
+      <button type="button" class="seg-opt comment-filter-tab" data-filter="all">All (0)</button>
+    </div>
+
+    <div id="comment-composer-box" class="comments-composer-wrap"></div>
+    <div id="comments-thread-list" class="comments-thread-list"></div>
+
+    <div class="comments-drawer-foot">
+      <button type="button" id="comments-copy-btn" class="btn btn-primary" style="flex:1;justify-content:center;">Copy open comments</button>
+      <button type="button" id="comments-export-btn" class="btn" title="Download comments.json">Export JSON</button>
+    </div>
+  </aside>
+
+  <div id="drawer-backdrop" class="drawer-backdrop"></div>
+
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside id="sidebar" class="sidebar" aria-label="Document contents">
+      <div class="sidebar-label">Contents</div>
+      <nav>
+        <ul class="toc-list">
+          <li><a class="toc-link active" href="#sec-overview">System overview &amp; three loops</a></li>
+          <li><a class="toc-link" href="#sec-adrs">Architecture decisions (18 ADRs)</a></li>
+          <li><a class="toc-link" href="#sec-math">Latency, video size &amp; cost math</a></li>
+          <li><a class="toc-link" href="#sec-models">Gemini models &amp; prompt reference</a></li>
+          <li><a class="toc-link" href="#sec-timebase">Recording clock &amp; video trimming</a></li>
+          <li><a class="toc-link" href="#sec-vision">Body pose &amp; barbell plate vision</a></li>
+          <li><a class="toc-link" href="#sec-reconcile">Merging three rep counters</a></li>
+          <li><a class="toc-link" href="#sec-live">Live voice coaching &amp; rules</a></li>
+          <li><a class="toc-link" href="#sec-resources">Resource footprint, battery &amp; disk</a></li>
+          <li><a class="toc-link" href="#sec-storage">Storage, schema &amp; testing gates</a></li>
+          <li><a class="toc-link" href="#sec-extensibility">Extensibility: new lifts &amp; machines</a></li>
+          <li><a class="toc-link" href="#sec-roadmap">Path to on-device AI &amp; open gaps</a></li>
+          <li><a class="toc-link" href="#sec-sources">Primary sources (21)</a></li>
+        </ul>
+      </nav>
+      <div class="sidebar-meta">
+        <strong>How to read this doc</strong>
+        Start with the top-level sections for the big picture. Hover any dotted term for a quick definition, and open any expandable panel for formulas, prompts, database diagrams, or clickable GitHub source links.
+      </div>
+    </aside>
+
+    <!-- Main Document Column -->
+    <main class="main-content">
+      <!-- Opening Document Sheet -->
+      <header class="doc-opening">
+        <h1>FormCoach System Design</h1>
+        <p>
+          FormCoach is an Android barbell coaching app for solo lifters performing
+          <strong>Deadlift, Back Squat, Bench Press, and Overhead Press</strong> (14 lift variations) filmed from a phone on a tripod 2.5 to 4 meters away.
+          During the set, the phone counts reps and speaks brief voice cues completely offline. After the set finishes, it measures true bar speed locally by tracking the barbell weight plate and sends a short silent clip to a cloud multimodal AI (Gemini) for a visual form review while you rest.
+        </p>
+        <p>
+          One rule governs every trade-off in this system: <strong>prefer silence over wrong advice</strong>. Whenever a camera angle, occlusion, or tracking glitch makes a measurement untrustworthy, the app hides the bad number instead of guessing.
+        </p>
+        <div id="kpi-grid" class="summary-strip"></div>
+      </header>
+
+      <!-- ================================================================
+           SECTION 1: SYSTEM OVERVIEW & THREE-LOOP ARCHITECTURE
+           ================================================================ -->
+      <section id="sec-overview" class="doc-section">
+        <div class="section-header">
+          <h2>System overview &amp; three-loop architecture</h2>
+        </div>
+        <p class="section-intro">
+          Coaching heavy barbell sets pulls the architecture in two opposite directions. During a lift, the
+          <span class="term-tip" tabindex="0">concentric<span class="term-tip-card" role="tooltip"><strong>Concentric vs. eccentric phase</strong><em>Concentric:</em> lifting the bar against gravity as muscles shorten (standing up in a squat, pressing up, pulling off the floor). <em>Eccentric:</em> lowering the bar under control as muscles lengthen.</span></span>
+          lifting phase lasts less than a second to three seconds, so voice feedback must be instant, reliable in basement gyms with no cell signal, and free of AI hallucinations. Yet subtle form faults like lower-back rounding or side-view knee cave cannot be seen reliably from a simple on-device stick figure.<a class="cite" href="#cite-1" data-cite="1">[1]</a>
+        </p>
+
+        <!-- Updated Nano Banana Editorial Visual 1: Realistic Rear-3/4 Inside-the-Cage Setup -->
+        <figure class="editorial-figure">
+          <div class="figure-canvas">
+            <img src="./assets/gym-setup.webp" width="1280" height="720" alt="Solo athlete squatting inside a four-post steel power rack facing away from a tripod-mounted smartphone at a rear three-quarter angle" />
+            <svg class="figure-overlay" viewBox="0 0 1280 720" aria-hidden="true">
+              <!-- Leader 1: Tripod phone (left margin) -->
+              <circle cx="388" cy="326" r="5.5" fill="#2563eb" />
+              <polyline points="388,326 268,215 242,215" fill="none" stroke="#2563eb" stroke-width="2" />
+              <text x="22" y="209" fill="#111318" font-size="21" font-weight="700" font-family="Inter, system-ui, sans-serif">Phone on tripod</text>
+              <text x="22" y="235" fill="#5c6574" font-size="16.5" font-family="Inter, system-ui, sans-serif">Rear-3/4 angle · 2.5–4 m</text>
+              <text x="22" y="256" fill="#5c6574" font-size="16.5" font-family="Inter, system-ui, sans-serif">Films compact 720p clip</text>
+
+              <!-- Leader 2: 45 cm bumper plate (right margin top) -->
+              <circle cx="844" cy="314" r="5.5" fill="#2563eb" />
+              <polyline points="844,314 964,215 990,215" fill="none" stroke="#2563eb" stroke-width="2" />
+              <text x="998" y="209" fill="#111318" font-size="21" font-weight="700" font-family="Inter, system-ui, sans-serif">45 cm bumper plate</text>
+              <text x="998" y="235" fill="#5c6574" font-size="16.5" font-family="Inter, system-ui, sans-serif">Rigid physical ruler for</text>
+              <text x="998" y="256" fill="#5c6574" font-size="16.5" font-family="Inter, system-ui, sans-serif">accurate offline bar speed</text>
+
+              <!-- Leader 3: Body pose (right margin bottom) -->
+              <circle cx="695" cy="435" r="5.5" fill="#0f766e" />
+              <polyline points="695,435 964,500 990,500" fill="none" stroke="#0f766e" stroke-width="2" />
+              <text x="998" y="494" fill="#111318" font-size="21" font-weight="700" font-family="Inter, system-ui, sans-serif">33-joint body pose</text>
+              <text x="998" y="520" fill="#5c6574" font-size="16.5" font-family="Inter, system-ui, sans-serif">Drives live offline rep</text>
+              <text x="998" y="541" fill="#5c6574" font-size="16.5" font-family="Inter, system-ui, sans-serif">counting &amp; voice cues</text>
+            </svg>
+          </div>
+          <figcaption class="figure-caption">
+            <strong>Physical setup:</strong> A realistic solo home-gym setup inside a power cage, filmed from a rear-3/4 angle so one camera captures both the athlete's 33 body joints (for live offline cues) and the rigid barbell plate (for accurate post-set bar speed and 2D bar path).
+          </figcaption>
+        </figure>
+
+        <!-- Interactive Three-Loop Control Architecture -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Three decoupled loops (click any box to inspect)</h3>
+              <p class="panel-sub">Fast offline logic runs while you lift; post-set barbell plate tracking runs first locally (staging accurate rep bottom timestamps), followed by the cloud video debrief while you rest.</p>
+            </div>
+          </div>
+
+          <div class="diagram-stage">
+            <svg id="three-loop-svg" viewBox="0 0 880 345" width="880" height="345" role="img" aria-label="Three-Loop System Architecture Diagram">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)"></path>
+                </marker>
+                <marker id="arrow-pri" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path>
+                </marker>
+                <marker id="arrow-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--emerald)"></path>
+                </marker>
+              </defs>
+
+              <!-- Loop Band Backgrounds -->
+              <rect x="10" y="10" width="860" height="98" rx="10" fill="var(--emerald-soft)" stroke="var(--border)" />
+              <text x="24" y="30" fill="var(--emerald)" font-size="12" font-weight="700">Loop 1: Live during the set (strictly offline · under 300 ms budget · zero AI hallucinations)</text>
+
+              <rect x="10" y="118" width="860" height="74" rx="10" fill="var(--bg-elevated)" stroke="var(--border)" stroke-dasharray="5 5" />
+              <text x="128" y="138" fill="var(--text-muted)" font-size="12" font-weight="600">Loop 2: Optional post-rep cloud check (triggered on rep completion · off by default)</text>
+
+              <rect x="10" y="202" width="860" height="133" rx="10" fill="var(--primary-soft)" stroke="var(--border)" />
+              <text x="128" y="222" fill="var(--primary)" font-size="12" font-weight="700">Loop 3: After the set finishes (25–45 s while resting · plate tracker runs first, then cloud review)</text>
+
+              <!-- Animated Connector Paths -->
+              <path d="M 218 68 L 288 68" stroke="var(--emerald)" stroke-width="2.2" class="flow-line" marker-end="url(#arrow-em)" />
+              <path d="M 548 68 L 616 68" stroke="var(--emerald)" stroke-width="2.2" class="flow-line" marker-end="url(#arrow-em)" />
+              <!-- Loop 2 arrow cleanly drops from Live Voice Coach / rep-completed event -->
+              <path d="M 737 96 L 737 146" stroke="var(--text-muted)" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow)" />
+              <text x="530" y="128" fill="var(--text-muted)" font-size="10.5">rep-completed + 3–5 keyframes</text>
+              <!-- Loop 3 sequential flow: Camera saved clip -> Plate Tracker -> Cloud AI -> Rep Merger -->
+              <path d="M 82 96 L 82 244" stroke="var(--primary)" stroke-width="2.2" class="flow-line-slow" marker-end="url(#arrow-pri)" />
+              <path d="M 284 278 L 336 278" stroke="var(--primary)" stroke-width="2.2" class="flow-line-slow" marker-end="url(#arrow-pri)" />
+              <path d="M 588 278 L 638 278" stroke="var(--primary)" stroke-width="2.2" class="flow-line-slow" marker-end="url(#arrow-pri)" />
+
+              <!-- Loop 1 Nodes -->
+              <g class="svg-node" data-node="camera" tabindex="0" role="button">
+                <rect x="26" y="42" width="192" height="54" rx="9" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                <text x="38" y="64" fill="var(--text)" font-size="13" font-weight="700">Camera Capture</text>
+                <text x="38" y="82" fill="var(--text-muted)" font-size="12">Live feed + compact silent clip</text>
+              </g>
+
+              <g class="svg-node" data-node="pose" tabindex="0" role="button">
+                <rect x="292" y="42" width="256" height="54" rx="9" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                <text x="304" y="64" fill="var(--text)" font-size="13" font-weight="700">Body Pose Tracker</text>
+                <text x="304" y="82" fill="var(--text-muted)" font-size="12">33 body joints · adaptive smoothing</text>
+              </g>
+
+              <g class="svg-node" data-node="liveCoach" tabindex="0" role="button">
+                <rect x="620" y="42" width="234" height="54" rx="9" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                <text x="632" y="64" fill="var(--text)" font-size="13" font-weight="700">Live Voice Coach</text>
+                <text x="632" y="82" fill="var(--text-muted)" font-size="12">Counts reps · silent while lifting</text>
+              </g>
+
+              <!-- Loop 2 Node (positioned cleanly below Live Voice Coach) -->
+              <g class="svg-node" data-node="postRep" tabindex="0" role="button">
+                <rect x="572" y="148" width="282" height="36" rx="8" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.3" stroke-dasharray="4 3" />
+                <text x="590" y="170" fill="var(--text-secondary)" font-size="12" font-weight="600">Optional Post-Rep Cloud Check (3–5 stills)</text>
+              </g>
+
+              <!-- Loop 3 Nodes -->
+              <g class="svg-node" data-node="plate" tabindex="0" role="button">
+                <rect x="26" y="246" width="258" height="72" rx="9" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                <text x="38" y="269" fill="var(--text)" font-size="13" font-weight="700">Barbell Plate Tracker</text>
+                <text x="38" y="287" fill="var(--text-muted)" font-size="12">Offline 2D bar path, speed &amp; bottoms</text>
+                <text x="38" y="305" fill="var(--emerald)" font-size="11.5" font-weight="600">Runs first · ≤ 0.04 m/s vs video recheck</text>
+              </g>
+
+              <g class="svg-node" data-node="cloudReview" tabindex="0" role="button">
+                <rect x="340" y="246" width="248" height="72" rx="9" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                <text x="352" y="269" fill="var(--text)" font-size="13" font-weight="700">Cloud AI Video Debrief</text>
+                <text x="352" y="287" fill="var(--text-muted)" font-size="12">Trimmed video + exact bottom stills</text>
+                <text x="352" y="305" fill="var(--primary)" font-size="11.5" font-weight="600">Streams summary ~9–14 s earlier</text>
+              </g>
+
+              <g class="svg-node" data-node="reconcile" tabindex="0" role="button">
+                <rect x="642" y="246" width="212" height="72" rx="9" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                <text x="654" y="269" fill="var(--text)" font-size="13" font-weight="700">Rep Merger &amp; Storage</text>
+                <text x="654" y="287" fill="var(--text-muted)" font-size="12">Merges 3 counters · saves locally</text>
+                <text x="654" y="305" fill="var(--violet)" font-size="11.5" font-weight="600">Conservative trust rules · SQLite</text>
+              </g>
+            </svg>
+          </div>
+
+          <div id="loop-inspector" class="inspector-box" aria-live="polite"></div>
+        </div>
+
+        <!-- Plain-English Sports Science Summary + Collapsible Research & Architecture Zippies -->
+        <div class="takeaway-grid">
+          <div class="takeaway-item">
+            <strong>Why track bar speed?</strong>
+            <p>
+              As muscles tire across a set, bar speed drops predictably—correlating strongly with how many reps you have left in reserve.<a class="cite" href="#cite-13" data-cite="13">[13]</a><a class="cite" href="#cite-14" data-cite="14">[14]</a><a class="cite" href="#cite-15" data-cite="15">[15]</a>
+              Crucially, velocity-to-effort curves are <strong>both lift-specific and individual-specific</strong> (tracked via per-lift personal baselines) and assume <strong>maximal lifting intent</strong> on every rep (intentionally slow tempo reps are not speed-scored for RPE).
+            </p>
+          </div>
+          <div class="takeaway-item">
+            <strong>Why short external cues?</strong>
+            <p>
+              Motor-learning studies show lifters respond better to short external cues (<em>"Push the floor away"</em>) than complex anatomical instructions, and learn faster from freeze-frames with a clear pointer than from unguided video.<a class="cite" href="#cite-16" data-cite="16">[16]</a><a class="cite" href="#cite-17" data-cite="17">[17]</a>
+            </p>
+          </div>
+          <div class="takeaway-item">
+            <strong>Why separate core math from Android?</strong>
+            <p>
+              Keeping all math, rules, and API contracts in a plain Kotlin library lets hundreds of automated unit tests and our growing corpus of real gym recordings replay on a laptop in seconds without touching camera hardware or paying cloud fees.
+            </p>
+          </div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Glossary of tools, libraries &amp; terms <span class="zippy-tag">(CameraX, BlazePose, D-FINE, ONNX, CIE-Lab/NCC, BT.709, Room, Robolectric…)</span></span></summary>
+          <div class="zippy-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead><tr><th>Term / tool</th><th>Category</th><th>Plain-English explanation</th></tr></thead>
+                <tbody id="glossary-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Implementation details: why Cloud AI waits for Plate Tracking, two-module split &amp; sports-science numbers</span></summary>
+          <div class="zippy-body">
+            <p style="margin-top:0;">
+              <strong>Why Cloud AI runs AFTER Barbell Plate Tracking (not in parallel):</strong> On side-view squats and bench presses where weight plates hide the lifter's body, live body tracking often misses reps or mis-times rep bottoms. Running offline plate tracking first (1.6–4.4 s detection + 2D tracking locally on Pixel 9) gives accurate rep bottom timestamps so <code>PhaseStillSelector</code> can decode and attach exact bottom still photos to the very first Gemini request—instead of sending blind/wrong stills or paying for a second cloud call.
+            </p>
+            <p>
+              <strong>Module boundary (ADR 2):</strong> The repo splits into <code>:core</code> (pure Kotlin with zero Android imports; ≥ 90% line coverage enforced, compiler warnings treated as errors) and <code>:app</code> (Jetpack Compose UI, CameraX, MediaPipe GPU, ONNX Runtime, Room SQLite, and OkHttp). Three interfaces (<a href="https://github.com/rmstar/FormCoach/blob/main/app/src/main/java/com/example/formcoach/pipeline/FrameSource.kt" target="_blank" rel="noopener"><code>FrameSource</code></a>, <a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/time/Clock.kt" target="_blank" rel="noopener"><code>Clock</code></a>, <a href="https://github.com/rmstar/FormCoach/blob/main/app/src/main/java/com/example/formcoach/gemini/GeminiClient.kt" target="_blank" rel="noopener"><code>GeminiClient</code></a>) allow deterministic replay on saved gym files.
+            </p>
+            <p style="margin-bottom:0;">
+              <strong>Sports-science correlations:</strong> Velocity-Based Training (<span class="term-tip" tabindex="0">VBT<span class="term-tip-card" role="tooltip"><strong>Velocity-Based Training (VBT)</strong>Using measured barbell lifting speed (in meters per second) to track fatigue and auto-regulate load. Requires maximal concentric intent and personal per-lift baselines.</span></span>) studies report strong linear relationships between percentage velocity loss and reps completed (<em>r</em> = 0.93–0.97 in bench press and squat),<a class="cite" href="#cite-14" data-cite="14">[14]</a> strong inverse correlation between average lifting speed and perceived exertion <span class="term-tip" tabindex="0">RPE<span class="term-tip-card" role="tooltip"><strong>RPE &amp; RIR</strong><em>RPE</em> (Rate of Perceived Exertion, 1–10) and <em>RIR</em> (Reps in Reserve) measure proximity to failure—e.g. RPE 8 ≈ 2 reps in reserve. Speed-to-RPE curves are lift- and lifter-specific.</span></span> in powerlifters (<em>r</em> = -0.79 to -0.87),<a class="cite" href="#cite-15" data-cite="15">[15]</a> and consistent personal velocity thresholds per reps-in-reserve.<a class="cite" href="#cite-13" data-cite="13">[13]</a>
+            </p>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 2: ALL 18 ARCHITECTURE DECISIONS (ADRs)
+           ================================================================ -->
+      <section id="sec-adrs" class="doc-section">
+        <div class="section-header">
+          <h2>Architecture decisions &amp; rejected alternatives (18 ADRs)</h2>
+        </div>
+        <p class="section-intro">
+          Every major engineering trade-off is stored alongside the codebase as an immutable Architecture Decision Record.<a class="cite" href="#cite-18" data-cite="18">[18]</a>
+          Two early decisions were later replaced when real gym measurements proved them wrong:
+          <strong>ADR 7 → ADR 12</strong> (repeated prompts rarely triggered cache discounts) and
+          <strong>ADR 9 → ADR 10</strong> (cloud plate detection was replaced by an offline on-phone detector). Expand any decision below to see what alternatives were rejected and why.
+        </p>
+
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+          <div id="adr-domain-chips" class="segmented"></div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span id="adr-count" style="font-size:var(--text-sm);color:var(--text-muted);">Showing 18 of 18 decisions</span>
+            <select id="adr-status-filter" style="width:auto;" aria-label="Filter decisions by status">
+              <option value="All">All statuses</option>
+              <option value="Accepted">Accepted (16)</option>
+              <option value="Superseded">Replaced (2)</option>
+            </select>
+            <button type="button" id="adr-expand-all" class="btn">Expand all</button>
+          </div>
+        </div>
+
+        <div id="adr-list" class="adr-list"></div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 3: LATENCY, VIDEO SIZE & COST MATH LAB
+           ================================================================ -->
+      <section id="sec-math" class="doc-section">
+        <div class="section-header">
+          <h2>Latency, video size &amp; cloud cost math</h2>
+        </div>
+        <p class="section-intro">
+          Post-set coaching must start talking while you are still resting between sets (60 to 180 seconds), without running up an unpredictable cloud bill.
+          Two levers dominate wait time and cost: <strong>recording compact 720p video directly on the phone</strong> (skipping slow re-encoding and giant uploads)<a class="cite" href="#cite-8" data-cite="8">[8]</a><a class="cite" href="#cite-11" data-cite="11">[11]</a> and <strong>sending the coaching prompt once while opting out of implicit cache-write fees</strong>.<a class="cite" href="#cite-5" data-cite="5">[5]</a><a class="cite" href="#cite-12" data-cite="12">[12]</a>
+        </p>
+
+        <!-- Calculator 1 -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Interactive latency comparison: upload size &amp; wait time</h3>
+              <p class="panel-sub">Adjust clip length and gym Wi-Fi upload speed to compare recording compact 720p video against uploading default 1080p video or re-encoding on the phone afterward.</p>
+            </div>
+          </div>
+
+          <div class="controls-grid">
+            <div class="control-group">
+              <label class="control-label" for="lat-dur"><span>Clip duration</span> <span id="lat-dur-val" class="control-value">60 s</span></label>
+              <input id="lat-dur" type="range" min="15" max="90" step="5" value="60" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="lat-uplink"><span>Gym Wi-Fi upload speed</span> <span id="lat-uplink-val" class="control-value">10 Mbps</span></label>
+              <input id="lat-uplink" type="range" min="2" max="50" step="1" value="10" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="lat-model"><span>Cloud AI model</span></label>
+              <select id="lat-model">
+                <option value="helium" selected>gemini-helium (Default · ADR 16)</option>
+                <option value="carbon">gemini-4-carbon (Flagship)</option>
+                <option value="neon">gemini-4-neon</option>
+                <option value="hydrogen">gemini-4-hydrogen (503s)</option>
+                <option value="flash">gemini-3.8-flash</option>
+              </select>
+            </div>
+            <div class="control-group" style="justify-content:center;">
+              <label class="toggle-check">
+                <input id="lat-stream" type="checkbox" checked />
+                <span>Stream spoken summary first (<span class="term-tip" tabindex="0">SSE<span class="term-tip-card" role="tooltip"><strong>Server-Sent Events (SSE)</strong>A standard HTTP stream that sends text chunks as the AI writes them, letting the phone speak the 2-sentence summary ~9–14 s earlier (p50–p90 across 156 logged Carbon runs; up to 25+ s on long replies) than waiting for full JSON.</span></span>)</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="lat-waterfall"></div>
+
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-swatch seg-trim"></span>Instant trim (&lt; 1 s)</span>
+            <span class="legend-item"><span class="legend-swatch seg-transcode"></span>Phone re-encoding</span>
+            <span class="legend-item"><span class="legend-swatch seg-upload"></span>Upload to cloud</span>
+            <span class="legend-item"><span class="legend-swatch seg-ttfs"></span>Wait for first spoken summary</span>
+            <span class="legend-item"><span class="legend-swatch seg-tail"></span>Remaining JSON tail</span>
+          </div>
+
+          <details class="zippy" style="margin-bottom:0;">
+            <summary><span class="zippy-label">Show exact bitrate formulas, measured SSE savings &amp; why Gemini Live API was rejected</span></summary>
+            <div class="zippy-body">
+              <p class="mono" style="margin-top:0;font-size:0.82rem;">Payload (MB) = (Duration_s × Bitrate_Mbps) / 8 &nbsp;|&nbsp; Upload (s) = (Duration_s × Bitrate_Mbps) / Uplink_Mbps</p>
+              <p id="lat-live-math" style="margin-top:4px;"></p>
+              <p style="margin-bottom:0;">
+                <strong>Why not stream live video directly to Gemini Live API?</strong> Gemini Live API samples incoming video at only <strong>1 frame per second at 768×768</strong> (<a href="https://ai.google.dev/gemini-api/docs/live" target="_blank" rel="noopener">Gemini Live API docs ↗</a>).<a class="cite" href="#cite-6" data-cite="6">[6]</a> Pushing a barbell up takes as little as 0.8 seconds and faults like early hip rise unfold in 0.15 to 0.4 seconds—so 1 fps captures 0 or 1 picture of the effort while failing completely offline.
+              </p>
+            </div>
+          </details>
+        </div>
+
+        <!-- Calculator 2 (Latest Pricing Only — as of Dec 2026) -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Interactive cloud cost modeler (latest pricing as of Dec 2026)</h3>
+              <p class="panel-sub">Explore how video frame rate, sharp still photos, prompt deduplication, and cache-write opt-out change per-set and monthly cost using <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener">latest published Gemini API rates ↗</a>.<a class="cite" href="#cite-12" data-cite="12">[12]</a></p>
+            </div>
+          </div>
+
+          <div class="controls-grid">
+            <div class="control-group">
+              <label class="control-label" for="cost-dur"><span>Clip duration</span> <span id="cost-dur-val" class="control-value">45 s</span></label>
+              <input id="cost-dur" type="range" min="15" max="90" step="5" value="45" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-fps"><span>Video frame rate</span></label>
+              <select id="cost-fps">
+                <option value="1">1 fps (API default — misses faults)</option>
+                <option value="4">4 fps</option>
+                <option value="5">5 fps (60–90 s default)</option>
+                <option value="8" selected>8 fps (≤ 60 s default)</option>
+                <option value="15">15 fps (high temporal)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-vres"><span>Video detail</span></label>
+              <select id="cost-vres">
+                <option value="LOW" selected>Low (70 tokens/frame)</option>
+                <option value="MEDIUM">Medium (70 tokens/frame)</option>
+                <option value="HIGH">High (280 tokens/frame — 4×)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-stills"><span>Sharp phase photos</span> <span id="cost-stills-val" class="control-value">16 stills</span></label>
+              <input id="cost-stills" type="range" min="0" max="24" step="2" value="16" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-sres"><span>Photo detail</span></label>
+              <select id="cost-sres">
+                <option value="LOW">Low (280 tokens/photo)</option>
+                <option value="MEDIUM" selected>Medium (560 tokens/photo — 768 px)</option>
+                <option value="HIGH">High (1,120 tokens/photo)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-model"><span>Cloud model (Dec 2026 rates)</span></label>
+              <select id="cost-model">
+                <option value="helium" selected>gemini-helium ($1.50 / $7.50 · Default)</option>
+                <option value="carbon">gemini-4-carbon ($4.00 / $20.00)</option>
+                <option value="neon">gemini-4-neon ($3.00 / $15.00)</option>
+                <option value="hydrogen">gemini-4-hydrogen ($1.50 / $7.50)</option>
+                <option value="flash">gemini-3.8-flash ($1.50 / $7.50)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-prompt"><span>Prompt layout</span></label>
+              <select id="cost-prompt">
+                <option value="single" selected>Single-copy (8,985 tok · ADR 12)</option>
+                <option value="duplicated">Old duplicated (29,300 tok · ADR 7)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-cache"><span>Cache-write mode</span></label>
+              <select id="cost-cache">
+                <option value="OFF" selected>Opt-out OFF (1.0× · ADR 12)</option>
+                <option value="DEFAULT">Default implicit cache (1.25× fee)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-think"><span>Reasoning tokens</span></label>
+              <select id="cost-think">
+                <option value="0">0 tokens (minimal)</option>
+                <option value="3000" selected>3,000 tokens (Low default)</option>
+                <option value="7254">7,254 tokens (measured Medium)</option>
+                <option value="8000">8,000 tokens (Medium est.)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="cost-readout-grid">
+            <div class="stat-tile">
+              <div class="label">Estimated review cost</div>
+              <div id="cost-total-usd" class="val tabular">$0.0000</div>
+              <div id="cost-total-sub" class="sub"></div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">Total input tokens</div>
+              <div id="cost-in-tok" class="val tabular">0</div>
+              <div id="cost-in-sub" class="sub"></div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">Output + reasoning</div>
+              <div id="cost-out-tok" class="val tabular">0</div>
+              <div id="cost-out-sub" class="sub"></div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">48 sets / month</div>
+              <div id="cost-monthly" class="val tabular">$0.00</div>
+              <div id="cost-monthly-sub" class="sub"></div>
+            </div>
+          </div>
+
+          <div style="font-size:var(--text-sm);font-weight:600;color:var(--text-muted);margin-bottom:6px;">Where the input tokens go</div>
+          <div id="cost-token-bar" class="bar-track"></div>
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-swatch seg-video"></span>Sampled video</span>
+            <span class="legend-item"><span class="legend-swatch seg-stills"></span>Sharp bottom photos</span>
+            <span class="legend-item"><span class="legend-swatch seg-static"></span>Coaching rules (8.9k)</span>
+            <span class="legend-item"><span class="legend-swatch seg-dynamic"></span>Set metrics JSON (2.4k)</span>
+            <span class="legend-item"><span class="legend-swatch seg-waste"></span>Removed ADR 7 padding (20.3k)</span>
+          </div>
+
+          <details class="zippy" style="margin-bottom:0;">
+            <summary><span class="zippy-label">Why we opt out of implicit caching (<code>cacheControl: OFF</code>) &amp; removed 20.4k tokens</span></summary>
+            <div class="zippy-body">
+              <p style="margin-top:0;">
+                <strong>What the 1.25× cache-write surcharge is:</strong> On Gemini 4 models, Google's automatic ("implicit") caching charges a <strong>1.25× input-token fee</strong> whenever a request writes a new prompt prefix into Google's cache, hoping to pay that back later via a 95% read discount on repeated requests (<a href="https://ai.google.dev/gemini-api/docs/caching" target="_blank" rel="noopener">Gemini Context Caching docs ↗</a>).<a class="cite" href="#cite-21" data-cite="21">[21]</a>
+              </p>
+              <p style="margin-bottom:0;">
+                <strong>Why it lost money for FormCoach:</strong> Across <strong>107 live reviews</strong> and <strong>173 controlled study calls</strong>, implicit caching only hit on <strong>2 of 107 live reviews</strong> (exact retries of the same set) and <strong>0 of 173 distinct workout sets</strong>—because every workout set attaches a unique video clip and unique rep JSON. Sending our coaching instructions once with 1 worked example (instead of twice with 18 copies) removed <strong>~20,400 wasted tokens</strong> (~$0.082 saved per Carbon review), and sending <code>"cacheControl": {"mode": "OFF"}</code> opts out of automatic cache writes so every set stays billed at <strong>1.0×</strong> instead of 1.25×.
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 4 (NEW): GEMINI MODEL COMPARISON & REFERENCE PROMPTS
+           ================================================================ -->
+      <section id="sec-models" class="doc-section">
+        <div class="section-header">
+          <h2>Gemini model comparison &amp; prompt reference</h2>
+        </div>
+        <p class="section-intro">
+          Following our Stage 1 human-labelled 22-set fault benchmark (14 test sets + 8 clean holdout sets), FormCoach promoted <code>gemini-helium</code> at <code>LOW</code> thinking to the default post-set debrief model (<strong>ADR 16</strong>) and upgraded to the <strong>Calibrated Hybrid prompt</strong> (<strong>ADR 17</strong>)—cutting false positives by <strong>93%</strong> (28 → 2), nearly tripling precision (<strong>24.3% → 71.4%</strong>), keeping <strong>11/12 (92%) clean sets clean</strong> (8/8 on the holdout), cutting median total latency by <strong>29%</strong> (18.4 s → 13.0 s), and reducing cost to <strong>$0.083/set</strong> (55% cheaper than Carbon). Below is how every Gemini tier compares, followed by the 22-set Calibrated Hybrid results and reference prompts.<a class="cite" href="#cite-12" data-cite="12">[12]</a>
+        </p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Performance &amp; cost comparison across Gemini tiers &amp; thinking levels</h3>
+              <p class="panel-sub">Scored head-to-head across the exact 14 human-labelled gym sets (18 scorable catalog faults, 4 clean sets) using the production single-copy prompt (~40.8k input tokens) and latest verified Dec 2026 rates.</p>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin:0;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Model &amp; thinking</th>
+                  <th>List price / Est. set</th>
+                  <th>Rep count (phone right)</th>
+                  <th>Rep count (occluded / hard)</th>
+                  <th>Summary wait</th>
+                  <th>Availability &amp; Fault F1</th>
+                  <th>Engineering takeaway</th>
+                </tr>
+              </thead>
+              <tbody id="model-comparison-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="callout callout-ok">
+          <strong>Shipped (ADR 17 / M_HYBRID1): 22-set Calibrated Hybrid prompt results on <code>gemini-helium</code></strong>
+          Scoring all 22 human-labelled sets (14 fault-bearing test sets + 8 clean holdout sets; 234 scorable cells, 12 clean sets) revealed that <strong>70–86% of every cloud model's false positives</strong> were echoed straight from noisy phone fault flags (16.7% raw phone precision; 20.0% after ADR 13; only <code>BP-6</code>, <code>SQ-3</code>, and <code>DL-7</code> stayed 100% precise across all 22 sets while <code>DL-10</code> dropped to 20.0% on the clean holdout). In a 66-call head-to-head benchmark on <code>gemini-helium</code> (<code>0</code> busy errors), switching to our <strong>Calibrated Hybrid prompt</strong> (<code>LOW</code> thinking)—omitting <code>bar_path_cm</code> and raw <code>key_angles</code>, forwarding only allowlisted <code>candidate_flags</code> (<code>BP-6</code>, <code>SQ-3</code>, <code>DL-7</code>), replacing the authoritative <code>GROUND TRUTH RULE</code> with a <code>VISUAL VERIFICATION RULE</code> that allows <code>issues: []</code> on clean sets, and guarding SSB box squats against false <code>SQ-12</code> calls—cut false positives by <strong>93% (28 → 2)</strong>, raised precision from <strong>24.3% → 71.4%</strong>, lifted combined 22-set F1 from <strong>32.7% → 40.0%</strong>, kept <strong>11/12 (92%) clean sets clean</strong> (<strong>8/8</strong> with 0 scorable FPs on the holdout, <strong>0/5</strong> SSB <code>SQ-12</code> FPs), trimmed <strong>5,751</strong> input tokens/set, sped up median total latency by <strong>29% (18.4 s → 13.0 s; TTFS 11.2 s)</strong>, and lowered cost by <strong>12% ($0.094 → $0.083/set)</strong>. The legacy prompt remains 1-tap toggleable in Settings (<code>gemCalibratedHybridPromptEnabled</code>).
+        </div>
+
+        <h3>Production prompts sent to Gemini (for reference)</h3>
+        <p style="margin-top:0;color:var(--text-secondary);max-width:68ch;">
+          Expand any panel below to inspect the exact prompts assembled by <a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/gemini/GeminiContract.kt" target="_blank" rel="noopener"><code>GeminiContract.kt</code></a> and <a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/gemini/PlateAnchorContract.kt" target="_blank" rel="noopener"><code>PlateAnchorContract.kt</code></a> and sent to Gemini's REST API.
+        </p>
+        <div id="gemini-prompts-container"></div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 5: RECORDING CLOCK & VIDEO TRIMMING
+           ================================================================ -->
+      <section id="sec-timebase" class="doc-section">
+        <div class="section-header">
+          <h2>Recording clock &amp; lossless video trimming</h2>
+        </div>
+        <p class="section-intro">
+          When you train alone, every recording includes 5 to 90 seconds of walking from the tripod to the barbell and walking back.
+          To prevent timestamps from breaking whenever a clip is trimmed or recovered, FormCoach stores <strong>every timestamp relative to frame 0 of the original recording</strong> and converts to trimmed-clip time only when talking to Gemini or cutting highlight stills.<a class="cite" href="#cite-9" data-cite="9">[9]</a>
+        </p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Interactive recording timeline: trimming &amp; exact-frame capture</h3>
+              <p class="panel-sub">Click Play, drag the slider, or switch between exact-frame decoding and fast <span class="term-tip" tabindex="0">keyframe<span class="term-tip-card" role="tooltip"><strong>Video keyframe (I-frame) vs. exact frame</strong>Compressed MP4 video saves full independent pictures ("keyframes") roughly once per second and only pixel differences between them. Jumping to the nearest keyframe is instant but up to ±500 ms early; decoding forward frame-by-frame hits the exact squat bottom.</span></span> snapping.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" id="tb-play" class="btn btn-primary">Play 60 s set</button>
+              <select id="tb-still-mode" style="width:auto;" aria-label="Still extraction mode">
+                <option value="exact" selected>Exact-frame decode (Chosen)</option>
+                <option value="sync">Nearest keyframe snap (Rejected)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="diagram-stage">
+            <svg viewBox="0 0 760 150" width="760" height="150" role="img" aria-label="Canonical recording timeline diagram">
+              <text x="10" y="34" fill="var(--text-muted)" font-size="11.5" font-weight="700">Raw</text>
+              <rect x="60" y="18" width="660" height="24" rx="5" fill="var(--bg-elevated)" stroke="var(--border-strong)" />
+              <rect x="60" y="18" width="198" height="24" rx="5" fill="var(--bg-subtle)" />
+              <text x="115" y="34" fill="var(--text-muted)" font-size="11">Walk-in (0–18 s)</text>
+              <rect x="258" y="18" width="270" height="24" fill="var(--primary-soft)" stroke="var(--primary)" />
+              <text x="310" y="34" fill="var(--primary)" font-size="11.5" font-weight="700">Active set clip (18.0–42.6 s)</text>
+              <text x="562" y="34" fill="var(--text-muted)" font-size="11">Walk-out (42.6–60 s)</text>
+
+              <line x1="258" y1="45" x2="258" y2="96" stroke="var(--emerald)" stroke-width="2" stroke-dasharray="3 3" />
+              <text x="192" y="61" fill="var(--emerald)" font-size="11" font-weight="700">Instant keyframe cut (18.0 s)</text>
+
+              <text x="10" y="88" fill="var(--text-muted)" font-size="11.5" font-weight="700">Clip</text>
+              <rect x="258" y="72" width="270" height="24" rx="5" fill="var(--emerald-soft)" stroke="var(--emerald)" />
+              <text x="268" y="88" fill="var(--emerald)" font-size="11" font-weight="700">0.0 s</text>
+              <text x="488" y="88" fill="var(--emerald)" font-size="11" font-weight="700">24.6 s</text>
+
+              <rect x="304" y="75" width="38" height="18" rx="3" fill="var(--primary)" opacity="0.72" />
+              <rect x="352" y="75" width="40" height="18" rx="3" fill="var(--primary)" opacity="0.95" />
+              <rect x="402" y="75" width="40" height="18" rx="3" fill="var(--primary)" opacity="0.72" />
+              <rect x="452" y="75" width="42" height="18" rx="3" fill="var(--primary)" opacity="0.72" />
+              <text x="364" y="88" fill="#fff" font-size="10.5" font-weight="700">R2</text>
+
+              <circle cx="372.6" cy="84" r="4" fill="var(--amber)" />
+              <line x1="372.6" y1="98" x2="372.6" y2="120" stroke="var(--amber)" stroke-width="1.6" />
+              <text x="315" y="135" fill="var(--amber)" font-size="11" font-weight="700">Rep 2 bottom: 28.42 s</text>
+
+              <line id="tb-playhead" x1="372.6" y1="8" x2="372.6" y2="112" stroke="var(--rose)" stroke-width="2.4" />
+            </svg>
+          </div>
+
+          <div style="margin:12px 0;">
+            <input id="tb-scrub" type="range" min="0" max="60" step="0.01" value="28.4" aria-label="Scrub recording timeline" />
+          </div>
+          <div id="tb-readout" class="cost-readout-grid"></div>
+          <div id="tb-still-compare" style="margin-top:10px;"></div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Implementation details: what gets trimmed, real corpus set durations, encoder lag &amp; 24-hour backups</span></summary>
+          <div class="zippy-body">
+            <ul style="margin:0;">
+              <li><strong>What gets trimmed out (lossless trim):</strong> <a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/state/SetLocalizer.kt" target="_blank" rel="noopener"><code>SetLocalizer</code></a> trims away idle walk-in time before you get set over the bar and walk-out time after you rack or set the bar down—keeping a short safety buffer before rep 1 and after the final rep. "Lossless" means copying the already-compressed video packets cleanly between keyframes in under 1 second without re-encoding pixels.</li>
+              <li><strong>How long are real trimmed sets?</strong> Measuring strictly from first rep start to last rep end (excluding walk-in/walk-out), <strong>0 of 134 measured sets exceeded 60 s</strong> (median <strong>23.5 s</strong>, max <strong>55.7 s</strong>). Previously, unbroken 15–23 s pre-rep setups (e.g. strapping into a deadlift) and 7–14 s post-rerack standing stretches pushed 6 measured replay sets past 60 s (dropping Gemini from 8 fps to 5 fps). Grouping start-posture frames into islands (requiring a ≥ 0.8 s movement gap and ≥ 0.8 s sustained hold before extending outside the measured reps) trims unbroken setup/standing holds cleanly to <code>[firstRepStart − leadIn, lastRepEnd + leadOut]</code>—bringing <strong>all 6 of 6</strong> long measured replay sets under 60 s (8 fps) and cutting <strong>~16%</strong> of trimmed clip length while still preserving every separate missed-rep setup island.</li>
+              <li><strong>Removing ~0.24 s camera startup lag:</strong> Android's live frame analyzer starts emitting pose frames 180–340 ms before the MP4 video encoder writes frame 0. <a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/time/RecordingClockAligner.kt" target="_blank" rel="noopener"><code>RecordingClockAligner</code></a> shifts live landmarks onto frame 0 so skeleton overlays stay synced with video playback.</li>
+              <li><strong>Protecting paused reps &amp; 24-hour safety backups:</strong> Anchoring trims only on counted reps once clipped off the final rep of a paused deadlift mid-pause at 30.6 s. Adding a trailing setup-posture guard restored the full 39.2 s clip, and keeping the full untrimmed recording alongside the trimmed clip for 24 hours lets clipped reps be recovered without refilming (while deleting a set deletes both files atomically via <a href="https://github.com/rmstar/FormCoach/blob/main/app/src/main/java/com/example/formcoach/data/StorageRetentionManager.kt" target="_blank" rel="noopener"><code>StorageRetentionManager</code></a> so orphan recovery never re-imports a deleted video).</li>
+              <li><strong>Exact Android APIs:</strong> Lossless keyframe trimming uses Media3 <code>Transformer</code> (<code>setStartsAtKeyFrame(true)</code>); exact phase stills use <a href="https://developer.android.com/reference/android/media/MediaMetadataRetriever" target="_blank" rel="noopener"><code>MediaMetadataRetriever.OPTION_CLOSEST</code> ↗</a>.</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 6: ON-DEVICE VISION — BODY POSE & BARBELL PLATES
+           ================================================================ -->
+      <section id="sec-vision" class="doc-section">
+        <div class="section-header">
+          <h2>On-device vision: body pose &amp; barbell plate tracking</h2>
+        </div>
+        <p class="section-intro">
+          FormCoach runs two distinct computer-vision systems directly on the phone with zero internet connection.
+          <span class="term-tip" tabindex="0">MediaPipe BlazePose<span class="term-tip-card" role="tooltip"><strong>MediaPipe BlazePose GHUM</strong>Google's Apache-2.0 mobile pose model that locates 33 human body joints (including heels and toes) in real time on phone GPUs and CPUs.</span></span>
+          tracks body joints for live rep phases, while an offline
+          <span class="term-tip" tabindex="0">D-FINE<span class="term-tip-card" role="tooltip"><strong>D-FINE via ONNX Runtime</strong>An Apache-2.0 object-detection neural network trained to locate ANY round barbell weight plate in a frame, executed locally via ONNX Runtime.</span></span>
+          detector and our pure-Kotlin 2D visual tracker follow the round barbell plate 30 times per second to measure true bar speed and 2D bar path.<a class="cite" href="#cite-1" data-cite="1">[1]</a><a class="cite" href="#cite-3" data-cite="3">[3]</a>
+        </p>
+
+        <!-- Custom Nano Banana Editorial Visual 2: Squat Anatomy Cutaway -->
+        <figure class="editorial-figure">
+          <div class="figure-canvas">
+            <img src="./assets/squat-anatomy.webp" width="1080" height="720" alt="Side profile of a barbell athlete at the bottom of a parallel back squat showing clear waistband, hip crease, horizontal thigh, and 45 cm bumper plate" />
+            <svg class="figure-overlay" viewBox="0 0 1080 720" aria-hidden="true">
+              <line x1="340" y1="418" x2="730" y2="418" stroke="#0f766e" stroke-width="2" stroke-dasharray="7 6" />
+              <text x="742" y="424" fill="#0f766e" font-size="18" font-weight="700" font-family="Inter, system-ui, sans-serif">Top of knee (parallel)</text>
+
+              <circle cx="388" cy="186" r="5.5" fill="#2563eb" />
+              <polyline points="388,186 248,118 228,118" fill="none" stroke="#2563eb" stroke-width="2" />
+              <text x="26" y="112" fill="#111318" font-size="19" font-weight="700" font-family="Inter, system-ui, sans-serif">45 cm bumper plate</text>
+              <text x="26" y="136" fill="#5c6574" font-size="16" font-family="Inter, system-ui, sans-serif">Rigid physical ruler</text>
+              <text x="26" y="156" fill="#5c6574" font-size="16" font-family="Inter, system-ui, sans-serif">≤ 0.04 m/s vs video</text>
+
+              <circle cx="442" cy="390" r="6" fill="#be123c" />
+              <line x1="442" y1="390" x2="442" y2="418" stroke="#be123c" stroke-width="2.5" />
+              <polyline points="442,390 286,338 258,338" fill="none" stroke="#be123c" stroke-width="2" />
+              <text x="26" y="332" fill="#be123c" font-size="19" font-weight="700" font-family="Inter, system-ui, sans-serif">Body-pose hip estimate</text>
+              <text x="26" y="356" fill="#5c6574" font-size="16" font-family="Inter, system-ui, sans-serif">Sits on shorts waistband</text>
+              <text x="26" y="376" fill="#5c6574" font-size="16" font-family="Inter, system-ui, sans-serif">+7 to 19 cm too high</text>
+
+              <circle cx="468" cy="418" r="6" fill="#0f766e" />
+              <polyline points="468,418 320,524 258,524" fill="none" stroke="#0f766e" stroke-width="2" />
+              <text x="26" y="518" fill="#0f766e" font-size="19" font-weight="700" font-family="Inter, system-ui, sans-serif">True hip crease</text>
+              <text x="26" y="542" fill="#5c6574" font-size="16" font-family="Inter, system-ui, sans-serif">Passes parallel, yet phone</text>
+              <text x="26" y="562" fill="#5c6574" font-size="16" font-family="Inter, system-ui, sans-serif">flagged 37 / 41 good reps</text>
+            </svg>
+          </div>
+          <figcaption class="figure-caption">
+            <strong>Why body pose alone wasn't enough:</strong> Because the pose model places its hip dot on the shorts waistband (7–19 cm too high), on-device squat depth falsely flagged 37 of 41 valid squats. And when we tried estimating bar speed from the lifter's wrists, two effects broke accuracy (-30% to +61% error): wrists bend or get hidden behind plates instead of moving rigidly with the bar, and objects closer to the camera (the near barbell plate) look bigger than the lifter standing further back—distorting height-based speed scaling.
+          </figcaption>
+        </figure>
+
+        <!-- Interactive Lab: Adaptive Smoothing -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Interactive lab: smoothing jitter without slowing down fast lifts</h3>
+              <p class="panel-sub">Even when a lifter stands still, camera-based joint tracking wobbles slightly from frame to frame (illustrated below with ±2 cm synthetic jitter, mirroring the real 2–6 cm/s standing wobble seen on Pixel 9) and can jump on one-frame glitches. A speed-adaptive <span class="term-tip" tabindex="0">One-Euro filter<span class="term-tip-card" role="tooltip"><strong>One-Euro Filter (Casiez et al., CHI 2012)</strong>A simple low-pass filter whose cutoff frequency rises automatically with movement speed: heavy smoothing when still, near-zero lag during fast barbell ascents.</span></span> (<a href="https://doi.org/10.1145/2207676.2208639" target="_blank" rel="noopener">CHI 2012 paper ↗</a>) stays smooth at rest yet tracks a fast 0.9 s upward lift ("ascent") tightly.<a class="cite" href="#cite-2" data-cite="2">[2]</a></p>
+            </div>
+          </div>
+
+          <div class="controls-grid" style="margin-bottom:10px;">
+            <div class="control-group">
+              <label class="control-label" for="oe-mincut"><span>Resting smoothness (min cutoff)</span> <span id="oe-mincut-val" class="control-value">1.2 Hz</span></label>
+              <input id="oe-mincut" type="range" min="0.4" max="3.0" step="0.1" value="1.2" />
+              <span class="control-hint">Lower Hz = smoother when standing still, but more drag when motion begins.</span>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="oe-beta"><span>Speed responsiveness (β)</span> <span id="oe-beta-val" class="control-value">0.040</span></label>
+              <input id="oe-beta" type="range" min="0.000" max="0.120" step="0.005" value="0.040" />
+              <span class="control-hint">Higher β = loosens smoothing faster when the bar speeds up, cutting lag during quick ascents.</span>
+            </div>
+            <div class="control-group" style="justify-content:center;gap:6px;">
+              <label class="toggle-check"><input id="oe-glitch" type="checkbox" checked /><span>Inject single-frame tracking glitches</span></label>
+              <label class="toggle-check"><input id="oe-show-fixed" type="checkbox" checked /><span>Compare vs fixed low-pass filter (lags)</span></label>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="one-euro-canvas" width="520" height="225" aria-label="Adaptive smoothing waveform comparison"></canvas>
+          </div>
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--emerald);"></span>Adaptive filter + glitch guard</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--amber);"></span>Fixed filter (lags behind bar)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--rose);"></span>Raw pose + spikes</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:var(--text-muted);"></span>True bar motion</span>
+          </div>
+          <div id="oe-stats" class="callout" style="margin:10px 0 0;"></div>
+        </div>
+
+        <!-- 7-Step Offline Barbell Plate Tracking Pipeline -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">How offline barbell plate tracking works (click any step)</h3>
+              <p class="panel-sub">Tracks ANY round barbell plate in 2D (X and Y) to measure bar speed, bar path, and occluded rep counts (94 of 103 real gym sets counted accurately across angles)—entirely offline.</p>
+            </div>
+          </div>
+          <div id="plate-steps-grid" class="pipeline-steps"></div>
+          <div id="plate-step-detail" class="callout" style="margin-bottom:0;"></div>
+        </div>
+
+        <div class="callout callout-ok" style="margin-top:14px;">
+          <strong>Shipped (ADR 18 / M_PSZ3): Box-guided online visual sizing for non-45 cm plates</strong>
+          When a set finishes online and the phone's plate box was not already matched by a manual pick or an offline color-ring signature, FormCoach highlights the phone's exact moving-plate box with a bright cyan outline on one sharp frame and asks Gemini <em>only</em> for the plate's outer diameter in centimeters (~<strong>$0.0056/set</strong>, never blocking pre-debrief staging). Because the cloud model never picks its own bounding box, it cannot jump onto a spare plate on the rack or the far side of the bar. Standard 45 cm confirmations within 2% reuse early offline reps with zero re-tracking; smaller plate discoveries re-track once and persist their calibrated size so they are never re-queried. Offline or low-confidence sets fall back silently to the phone's offline ruler.
+        </div>
+
+        <!-- Collapsible Deep Comparison Tables -->
+        <details class="zippy">
+          <summary><span class="zippy-label">Implementation details: online plate-sizing probe &amp; guardrails <span class="zippy-tag">(15-plate + brand-free 8-plate benchmark, ADR 18)</span></span></summary>
+          <div class="zippy-body">
+            <p style="margin-top:0;">Before shipping, we tested three Gemini models on 15 real mounted-plate images ($0.2208, 45 calls) and a brand-free 8-plate follow-up ($0.0871, 16 calls; $0.3079 total) at <code>MEDIA_RESOLUTION_HIGH</code> and <code>ThinkingLevel.LOW</code>. We use <code>gemini-4-hydrogen</code> first and fall back to <code>gemini-helium</code>, intentionally skipping <code>gemini-3.8-flash</code> because it misread full-size 45 cm bumpers as 31–35 cm.</p>
+            <div class="table-wrap" style="margin:0 0 12px;">
+              <table>
+                <thead><tr><th>Model</th><th>15-plate OK</th><th>Within 10%</th><th>Mean err</th><th>Median wait</th><th>Avg cost / call</th><th>Brand-free 8-plate (within 10%)</th></tr></thead>
+                <tbody>
+                  <tr class="row-chosen"><td><strong>gemini-4-hydrogen</strong> (Primary)</td><td>15/15</td><td>15/15</td><td>0.43%</td><td>2,501 ms</td><td>$0.0056</td><td>7/8 (0.0–2.4%; one 39.8 cm compact 45 lb grip read as 45.0 cm)</td></tr>
+                  <tr class="row-chosen"><td><strong>gemini-helium</strong> (Fallback)</td><td>15/15</td><td>15/15</td><td>0.48%</td><td>4,364 ms</td><td>$0.0056</td><td>7/8 (identical estimates; same 39.8 cm grip outlier)</td></tr>
+                  <tr><td>gemini-3.8-flash (Excluded)</td><td>14/15</td><td>12/15</td><td>5.01%</td><td>6,638 ms</td><td>$0.0037</td><td>Excluded (misread 45 cm bumpers as 31.0 cm &amp; 35.0 cm; 1 failure)</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <ul style="margin:0;padding-left:18px;">
+              <li><strong>Frame &amp; contract:</strong> Decodes <code>anchor.timestampMs</code> with <code>OPTION_CLOSEST</code> (≤ 1024 px, JPEG quality 90), draws a dark-halo cyan stroke slightly outside the box so the plate face stays untouched, sets <code>cacheControl: {"mode": "OFF"}</code>, and omits <code>box_2d</code> from the schema (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/gemini/PlateAnchorContract.kt" target="_blank" rel="noopener"><code>PlateAnchorContract.kt</code></a>, <a href="https://github.com/rmstar/FormCoach/blob/main/app/src/main/java/com/example/formcoach/pipeline/VideoPlateTrackRunner.kt" target="_blank" rel="noopener"><code>VideoPlateTrackRunner.kt</code></a>).</li>
+              <li><strong>Acceptance &amp; persistence:</strong> Accepts only <code>HIGH</code>/<code>MEDIUM</code> confidence in 10.0–48.0 cm (snapping near-45 cm values to 45.0 cm), writes <code>cloud-sized &lt;N&gt;cm plate (&lt;desc&gt;)</code> into <code>sets.ai_plate_box_json</code>, and logs usage under <code>mode = "plate_sizer"</code>. Controlled via Settings toggle <code>pltCloudVisualSizingEnabled</code> (default <code>1.0</code> under <em>Plate Tracking</em>).</li>
+              <li><strong>Known limits:</strong> Compact ~40 cm 45 lb rubber-grip plates may read as 45.0 cm under the brand-free prompt (editable via the 1-tap manual plate picker), and <code>MEDIUM</code>-confidence replies diverging &gt; 35% from a reliable standing-height pose scale still invoke the tracker's existing safety guard.</li>
+            </ul>
+          </div>
+        </details>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Compare all 6 body-pose models evaluated <span class="zippy-tag">(MediaPipe vs ML Kit, MoveNet, YOLO11, RTMPose, Sapiens)</span></span></summary>
+          <div class="zippy-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead><tr><th>Pose model</th><th>Joints</th><th>Coords</th><th>Mobile runtime</th><th>License</th><th>Verdict</th></tr></thead>
+                <tbody id="pose-backends-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Compare all 5 plate-sizing methods evaluated <span class="zippy-tag">(Visual color rings vs body height vs 5 cm bar sleeve)</span></span></summary>
+          <div class="zippy-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead><tr><th style="width:28%;">Sizing strategy</th><th style="width:34%;">Measured result</th><th>Verdict</th></tr></thead>
+                <tbody id="plate-sizing-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+
+        <!-- Single-Camera Limitations & Ideal Setups -->
+        <div class="panel" id="single-camera-limits" style="margin-top:18px;">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Fundamental limits of a single camera — and what an ideal setup looks like</h3>
+              <p class="panel-sub">A single phone camera on a tripod is the most practical setup for a solo lifter, but monocular (one-lens) geometry imposes five hard physical limits that directly shape FormCoach's architecture.</p>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin:0 0 14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:23%;">Single-camera limit</th>
+                  <th style="width:39%;">Why it happens (physics &amp; gym evidence)</th>
+                  <th>How FormCoach works around it</th>
+                </tr>
+              </thead>
+              <tbody id="single-cam-limits-body"></tbody>
+            </table>
+          </div>
+          <details class="zippy" style="margin:0;">
+            <summary><span class="zippy-label">What would an ideal setup look like? <span class="zippy-tag">(Single oblique phone vs 2-camera vs bar sensor vs pro stereo lab)</span></span></summary>
+            <div class="zippy-body">
+              <p style="margin-top:0;">If hardware and setup friction were no object, eliminating monocular ambiguity requires either a second orthogonal viewpoint or a bar-mounted sensor. Below is how each step up compares against FormCoach's solo-lifter sweet spot:</p>
+              <div class="table-wrap" style="margin:0;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:28%;">Hardware setup</th>
+                      <th style="width:38%;">What it solves</th>
+                      <th>Real-world trade-offs</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ideal-setups-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 7: MERGING THREE REP COUNTERS
+           ================================================================ -->
+      <section id="sec-reconcile" class="doc-section">
+        <div class="section-header">
+          <h2>Merging three rep counters without inventing bad data</h2>
+        </div>
+        <p class="section-intro">
+          Every recorded set can be counted by up to three observers: <strong>body pose</strong> (joints &amp; live counts), <strong>barbell plate tracking</strong> (true 2D bar speed &amp; occlusion-proof counts), and the <strong>cloud AI video review</strong> (visual form &amp; independent count cross-check).
+          Because each observer fails in different scenarios, FormCoach applies five clear, deterministic merge rules that protect clean measurements and suppress speeds whenever tracking breaks.
+        </p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Interactive rep-reconciliation simulator</h3>
+              <p class="panel-sub">Pick a real-gym preset or adjust the counters to watch the exact trust verdict and step-by-step decision path update live.</p>
+            </div>
+          </div>
+
+          <div id="rec-presets" class="segmented" style="margin-bottom:14px;"></div>
+
+          <div class="controls-grid">
+            <div class="control-group">
+              <label class="control-label" for="rec-body"><span>Body pose count</span> <span id="rec-body-val" class="control-value">5 reps</span></label>
+              <input id="rec-body" type="range" min="0" max="10" step="1" value="5" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="rec-plate-mode"><span>Plate tracker mode</span></label>
+              <select id="rec-plate-mode">
+                <option value="none">No plate track</option>
+                <option value="auto" selected>Automatic plate detector</option>
+                <option value="manual">Manual hand-picked plate</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="rec-plate"><span>Plate count</span> <span id="rec-plate-val" class="control-value">5 reps</span></label>
+              <input id="rec-plate" type="range" min="0" max="10" step="1" value="5" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="rec-ai"><span>Cloud AI count</span> <span id="rec-ai-val" class="control-value">5 reps</span></label>
+              <input id="rec-ai" type="range" min="-1" max="10" step="1" value="5" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="rec-false"><span>AI-flagged non-reps</span> <span id="rec-false-val" class="control-value">0</span></label>
+              <input id="rec-false" type="range" min="0" max="4" step="1" value="0" />
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="rec-outside"><span>AI reps outside phone window</span> <span id="rec-outside-val" class="control-value">0</span></label>
+              <input id="rec-outside" type="range" min="0" max="4" step="1" value="0" />
+            </div>
+            <div class="control-group" style="justify-content:center;gap:6px;grid-column:1 / -1;">
+              <div style="display:flex;flex-wrap:wrap;gap:16px;">
+                <label class="toggle-check"><input id="rec-conflict" type="checkbox" /><span>AI timed a rep overlapping the one it called false</span></label>
+                <label class="toggle-check"><input id="rec-clip" type="checkbox" /><span>Plate touched the screen edge during reps</span></label>
+                <label class="toggle-check"><input id="rec-wrong" type="checkbox" /><span>AI saw a different lift than selected</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div id="rec-verdict" class="verdict-panel" aria-live="polite"></div>
+
+          <!-- Requested Reference Zippy: Data Sources & Complete Merge Rules -->
+          <details class="zippy">
+            <summary><span class="zippy-label">Reference: what each of the 3 data sources measures &amp; complete merge rules <span class="zippy-tag">(Body vs. Plate vs. Cloud AI priority)</span></span></summary>
+            <div class="zippy-body">
+              <h4 style="margin:0 0 6px;font-size:0.86rem;color:var(--text);">What each source provides</h4>
+              <div class="table-wrap" style="margin:0 0 14px;">
+                <table>
+                  <thead><tr><th>Data source</th><th>What it measures</th><th>Strengths</th><th>Failure modes</th></tr></thead>
+                  <tbody id="data-sources-body"></tbody>
+                </table>
+              </div>
+              <h4 style="margin:0 0 6px;font-size:0.86rem;color:var(--text);">Ordered reconciliation rules &amp; rationale</h4>
+              <div class="table-wrap" style="margin:0;">
+                <table>
+                  <thead><tr><th style="width:24%;">Rule (in order)</th><th style="width:42%;">Exact decision logic</th><th>Why this priority?</th></tr></thead>
+                  <tbody id="merge-rules-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+
+          <details class="zippy" style="margin-bottom:0;">
+            <summary><span class="zippy-label">Benchmark impact across 71 lifter-confirmed gym sets</span></summary>
+            <div class="zippy-body">
+              In our 71-set confirmed real-gym evaluation study (<a href="https://github.com/rmstar/FormCoach/blob/main/docs/REP_COUNT_RULE.md" target="_blank" rel="noopener"><code>REP_COUNT_RULE.md</code> ↗</a>), body tracking alone got <strong>56/71</strong> right. Adding plate tracking lifted accuracy to 60/71, and adding two precision safeguards—refusing to delete a rep the AI itself timed, and keeping agreeing Body + AI counts over a lone automatic plate error—raised combined accuracy to <strong>65/71 with zero regressions</strong>.
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           SECTION 8: LIVE VOICE COACHING & EMPIRICAL RULE PRUNING
+           ================================================================ -->
+      <section id="sec-live" class="doc-section">
+        <div class="section-header">
+          <h2>Live voice coaching, timing safety &amp; turning off noisy rules</h2>
+        </div>
+        <p class="section-intro">
+          Under a heavy barbell, talking at the wrong moment or giving a false correction breaks concentration and trust.
+          FormCoach enforces <strong>hard silence during every <span class="term-tip" tabindex="0">concentric<span class="term-tip-card" role="tooltip"><strong>Concentric vs. eccentric phase</strong><em>Concentric:</em> lifting the bar against gravity (peak strain—strict silence enforced). <em>Eccentric:</em> controlled lowering of the bar (Mode B may give brief pacing cues here).</span></span> lifting effort</strong>, plays pre-synthesized voice clips in under 20 ms via <span class="term-tip" tabindex="0">SoundPool<span class="term-tip-card" role="tooltip"><strong>Android SoundPool</strong>A low-latency audio player that keeps short WAV voice clips (generated once via Android Text-to-Speech on first launch) ready in RAM, starting playback in under 20 ms.</span></span>, requires at least 80% body visibility before speaking, and turns off on-device rules that fail real-gym testing.<a class="cite" href="#cite-16" data-cite="16">[16]</a>
+        </p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Playable 6-second rep cycle &amp; voice-cue arbiter</h3>
+              <p class="panel-sub">Click Play, drag the slider, or toggle coaching mode, speaker vs. Bluetooth earbuds (~200 ms lag), and body visibility to see when cues speak or stay quiet.</p>
+            </div>
+            <button type="button" id="cue-play" class="btn btn-primary">Play 6 s rep cycle</button>
+          </div>
+
+          <div class="controls-grid">
+            <div class="control-group">
+              <label class="control-label" for="cue-mode"><span>Coaching mode</span></label>
+              <select id="cue-mode">
+                <option value="A" selected>Mode A — Between reps (Recommended)</option>
+                <option value="B">Mode B — Lowering + between reps</option>
+                <option value="C">Mode C — Rep count only (silent cues)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cue-audio"><span>Audio output</span></label>
+              <select id="cue-audio">
+                <option value="speaker" selected>Phone speaker (&lt; 20 ms delay)</option>
+                <option value="bluetooth">Bluetooth earbuds (~150–250 ms lag)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cue-cov"><span>Rep body visibility</span> <span id="cue-cov-val" class="control-value">92%</span></label>
+              <input id="cue-cov" type="range" min="35" max="100" step="1" value="92" />
+            </div>
+          </div>
+
+          <div class="diagram-stage">
+            <svg viewBox="0 0 760 110" width="760" height="110" role="img" aria-label="Live coaching rep cycle timeline">
+              <rect x="40" y="22" width="136" height="54" rx="6" fill="var(--primary-soft)" stroke="var(--primary)" />
+              <text x="58" y="45" fill="var(--primary)" font-size="11.5" font-weight="700">Setup &amp; arm</text>
+              <text x="58" y="62" fill="var(--text-muted)" font-size="10.5">0.0 – 1.2 s</text>
+
+              <rect x="176" y="22" width="181" height="54" rx="6" fill="var(--cyan-soft)" stroke="var(--cyan)" />
+              <text x="200" y="45" fill="var(--cyan)" font-size="11.5" font-weight="700">Lowering (eccentric)</text>
+              <text x="200" y="62" fill="var(--text-muted)" font-size="10.5">1.2 – 2.8 s (Mode B only)</text>
+
+              <rect x="357" y="22" width="147" height="54" rx="6" fill="var(--rose-soft)" stroke="var(--rose)" />
+              <text x="372" y="45" fill="var(--rose)" font-size="11.5" font-weight="700">Lifting effort</text>
+              <text x="372" y="62" fill="var(--rose)" font-size="10.5" font-weight="600">Hard silence</text>
+
+              <rect x="504" y="22" width="216" height="54" rx="6" fill="var(--emerald-soft)" stroke="var(--emerald)" />
+              <text x="520" y="45" fill="var(--emerald)" font-size="11.5" font-weight="700">Rest pause (&lt; 8 cm/s)</text>
+              <text x="520" y="62" fill="var(--text-muted)" font-size="10.5">4.1 – 6.0 s (count + cue)</text>
+
+              <line id="cue-playhead" x1="560" y1="8" x2="560" y2="94" stroke="var(--text)" stroke-width="2.5" />
+            </svg>
+          </div>
+
+          <div style="margin:10px 0;">
+            <input id="cue-scrub" type="range" min="0" max="6" step="0.01" value="4.6" aria-label="Scrub rep cycle" />
+          </div>
+          <div id="cue-live-status" class="callout" style="margin:0;"></div>
+
+          <div class="takeaway-grid" style="margin-bottom:0;border-bottom:none;padding-bottom:0;">
+            <div class="takeaway-item">
+              <strong>Tapping Start always starts live coaching</strong>
+              <p>Earlier builds only started the video camera when you tapped Start and waited for a strict framing check before turning on live counting—so the voice coach stayed silent on most sets (only 17% started). Connecting Start directly into live coaching fixed this so live counting activates on 92% of sets (49/53 in replay).</p>
+            </div>
+            <div class="takeaway-item">
+              <strong>Recognizing the pause between reps</strong>
+              <p>Even when you stand still holding a barbell, camera tracking wobbles by 2–6 cm/s. Originally the app waited for bar speed to drop below 2 cm/s before speaking a cue, so it missed 4 out of 5 real rest pauses (32 of 173). Raising the "paused" speed limit to 8 cm/s—safely above jitter yet far below lifting speed—recognized 128 of 173 rest pauses.</p>
+            </div>
+            <div class="takeaway-item">
+              <strong>Automatic muting from thumbs-down</strong>
+              <p>Thumbs-down ratings are saved permanently in the local SQLite <code>feedback</code> table. Repeatedly downvoting a cue automatically silences it live and asks cloud reviews to deprioritize it (reversible in Settings).</p>
+            </div>
+          </div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Why 5 noisy on-device rules were turned off or tightened <span class="zippy-tag">(empirical failure evidence, ADR 13 &amp; 14)</span></span></summary>
+          <div class="zippy-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead><tr><th style="width:20%;">Check</th><th style="width:36%;">Measured failure in real workouts</th><th>Engineering fix</th><th>ADR</th></tr></thead>
+                <tbody id="rule-pruning-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 9 (NEW): DEVICE RESOURCE FOOTPRINT, BATTERY & STORAGE BUDGET
+           ================================================================ -->
+      <section id="sec-resources" class="doc-section">
+        <div class="section-header">
+          <h2>Device resource footprint, battery &amp; storage budget</h2>
+        </div>
+        <p class="section-intro">
+          Running live 30 fps camera recording, real-time body-pose tracking on the phone GPU, and local MP4 video storage simultaneously puts real load on mobile CPU, memory, thermals, battery, and flash storage. Below are the exact figures measured on a physical Pixel 9 (<a href="https://github.com/rmstar/FormCoach/blob/main/docs/milestones/M6.md" target="_blank" rel="noopener"><code>M6.md</code> ↗</a>) alongside our storage retention caps and battery-profiling protocol.<a class="cite" href="#cite-20" data-cite="20">[20]</a>
+        </p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">CPU, memory, thermals, battery &amp; disk footprint (Pixel 9)</h3>
+              <p class="panel-sub">Distinguishes hardware-measured Pixel 9 numbers from analytical bounds and tests that still need a 60-minute physical gym soak.</p>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin:0;">
+            <table>
+              <thead><tr><th style="width:22%;">Resource</th><th style="width:24%;">Measured / Budget</th><th style="width:14%;">Status</th><th>Details &amp; safeguards</th></tr></thead>
+              <tbody id="resource-metrics-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Estimated maximum disk space under retention policies</h3>
+              <p class="panel-sub">Based on our real corpus median of <strong>9.99 MB / set</strong> (mean 10.66 MB; 60 s worst case = 18.75 MB), plus the temporary 24-hour untrimmed safety backup (which auto-deletes after 24 hours). A low-storage warning banner triggers automatically whenever free phone storage falls below <strong>2.0 GB</strong> (<a href="https://github.com/rmstar/FormCoach/blob/main/app/src/main/java/com/example/formcoach/data/StorageRetentionManager.kt" target="_blank" rel="noopener"><code>StorageRetentionManager.kt</code></a>).</p>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin:0;">
+            <table>
+              <thead><tr><th style="width:26%;">Retention setting</th><th>Training cadence</th><th>Typical storage</th><th>Worst case (all 60 s)</th><th>Behavior</th></tr></thead>
+              <tbody id="retention-scenarios-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">How to measure real 60-minute battery drain accurately on Android <span class="zippy-tag">(<code>adb dumpsys batterystats</code> + thermal soak protocol)</span></span></summary>
+          <div class="zippy-body">
+            <p style="margin-top:0;">
+              Short 1-minute hardware tests cannot capture steady-state screen + camera + GPU + modem battery drain. To measure FormCoach's exact mAh consumption and thermal curve over a real 60-minute workout on Pixel 9 (budget: <strong>≤ 40% battery drop at 50% screen brightness</strong>), use Android's built-in power profiler (<a href="https://developer.android.com/topic/performance/power/setup-battery-historian" target="_blank" rel="noopener">Battery Historian / batterystats docs ↗</a>):
+            </p>
+            <pre class="code-block-cmd"># 1. Charge phone, unplug USB (or use wireless adb), and reset Android battery counters
+adb shell dumpsys batterystats --reset
+adb shell dumpsys battery | grep -E "level|temperature"
+
+# 2. Run a real 60-minute gym session (50% brightness, live coaching + post-set uploads)
+#    Optionally log thermal status every 60 s during the session:
+adb shell dumpsys thermalservice | grep -E "Current status|VIRTUAL-SKIN|soc_therm"
+
+# 3. After 60 minutes, inspect per-app estimated mAh + wake locks + camera/GPU active time
+adb shell dumpsys battery | grep -E "level|temperature"
+adb shell dumpsys batterystats com.example.formcoach | head -n 60
+adb bugreport formcoach_60min_battery.zip</pre>
+            <p style="margin-bottom:0;margin-top:10px;">
+              <strong>Built-in battery &amp; heat savers already active:</strong> During an active set, FormCoach dims the camera preview with an opaque dark overlay (<code>#D905070A</code>) to cut OLED pixel emission while keeping live HUD numbers readable, disables audio capture on the video encoder, and automatically downshifts from 720p Full Pose → 540p Lite Pose at Android <code>THERMAL_STATUS_SEVERE</code> (pausing MP4 encoding at <code>CRITICAL</code> while preserving live voice coaching).
+            </p>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 10: STORAGE, PRIVACY, DATABASE SCHEMA & TESTING GATES
+           ================================================================ -->
+      <section id="sec-storage" class="doc-section">
+        <div class="section-header">
+          <h2>Storage, privacy, database schema &amp; testing gates</h2>
+        </div>
+        <p class="section-intro">
+          FormCoach v1 runs strictly on the user's phone—no accounts, no cloud database, and no third-party analytics.
+          At the end of every set, the app saves the trimmed video, a temporary 24-hour untrimmed backup, compressed body-joint tracks, structured SQLite records (set metadata, per-rep metrics, detected faults, live cue logs, cloud AI report, and highlight clips), and any lifter thumbs-up/down feedback.
+        </p>
+
+        <div class="takeaway-grid">
+          <div class="takeaway-item">
+            <strong>Privacy by default</strong>
+            <p>Audio is stripped from every video before upload, network uploads obey your Wi-Fi policy, and personal API keys stay encrypted in Android Keystore.</p>
+          </div>
+          <div class="takeaway-item">
+            <strong>Safe local database evolution</strong>
+            <p>All structured workout data lives in <span class="term-tip" tabindex="0">Room (SQLite)<span class="term-tip-card" role="tooltip"><strong>Android Room (SQLite)</strong>Google's type-safe database library over SQLite on Android. Every schema change uses an explicit SQL migration rather than wiping user data.</span></span> (<a href="https://github.com/rmstar/FormCoach/blob/main/app/src/main/java/com/example/formcoach/data/db/FormCoachDatabase.kt" target="_blank" rel="noopener"><code>FormCoachDatabase.kt</code></a>) with explicit SQL migrations and zero wipe-on-error fallbacks.</p>
+          </div>
+          <div class="takeaway-item">
+            <strong>Public-release auth &amp; customer billing</strong>
+            <p>Migrating from personal API keys to <span class="term-tip" tabindex="0">Firebase AI Logic &amp; App Check<span class="term-tip-card" role="tooltip"><strong>Firebase AI Logic &amp; App Check</strong>Google's mobile SDK plus Play Integrity hardware checks, letting public Play Store apps call Gemini safely without shipping API keys in the APK.</span></span> (<a href="https://firebase.google.com/docs/ai-logic" target="_blank" rel="noopener">docs ↗</a>) bills token usage to the <strong>app developer's Firebase Blaze account</strong> (never directly to the customer's Google account), so a public app recovers cloud costs via subscriptions (Google Play Billing), freemium tiers, or per-user monthly review quotas.<a class="cite" href="#cite-20" data-cite="20">[20]</a></p>
+          </div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Entity-Relationship (ER) diagram &amp; interactive explorer of all 13 SQLite tables <span class="zippy-tag">(Room schema + Android downgrade lock)</span></span></summary>
+          <div class="zippy-body">
+            <p style="margin-top:0;">
+              <strong>What gets saved per set:</strong> Each recorded set writes one row in <code>sets</code> (linking to the trimmed MP4 clip, 24 h untrimmed copy, and <code>.jsonl</code> joint-track file), child rows in <code>reps</code> and <code>faults</code>, spoken/suppressed entries in <code>cue_logs</code>, and—once Gemini replies—a row in <code>coach_reports</code> plus fault highlight files in <code>snippets</code>. Android's integer <code>versionCode</code> is locked ≥ schema version so accidental older APK sideloads cannot wipe history.
+            </p>
+
+            <!-- Crisp Responsive SVG Entity-Relationship Diagram (All 13 Tables) -->
+            <div class="er-svg-wrap">
+              <svg viewBox="0 0 920 430" role="img" aria-label="Entity-Relationship diagram of all 13 FormCoach SQLite tables">
+                <defs>
+                  <marker id="er-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"></path>
+                  </marker>
+                </defs>
+
+                <!-- Relationship connectors (FK -> PK) -->
+                <!-- lifter_profiles -> sessions & baselines -->
+                <path d="M 190 54 L 244 54" stroke="var(--primary)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 105 90 L 105 148" stroke="var(--primary)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <!-- sessions -> sets -->
+                <path d="M 335 90 L 335 148" stroke="var(--primary)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <!-- sets -> reps, cue_logs, coach_reports, issue_questions, ground_truth_rep_labels, set_eval_ratings -->
+                <path d="M 435 190 L 498 84" stroke="var(--primary)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 435 195 L 498 168" stroke="var(--primary)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 435 205 L 498 258" stroke="var(--primary)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 390 244 L 498 360" stroke="var(--primary)" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 290 244 L 118 326" stroke="var(--primary)" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 335 244 L 315 326" stroke="var(--primary)" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#er-arrow)" />
+                <!-- reps -> faults -->
+                <path d="M 678 68 L 728 68" stroke="var(--emerald)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <!-- coach_reports -> snippets, feedback, set_eval_ratings -->
+                <path d="M 678 248 L 728 190" stroke="var(--violet)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 678 268 L 728 282" stroke="var(--violet)" stroke-width="1.6" fill="none" marker-end="url(#er-arrow)" />
+                <path d="M 500 286 L 415 352" stroke="var(--violet)" stroke-width="1.3" stroke-dasharray="4 3" fill="none" marker-end="url(#er-arrow)" />
+
+                <!-- Column 1: Profile & Eval -->
+                <g>
+                  <rect x="20" y="20" width="170" height="70" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <rect x="20" y="20" width="170" height="24" rx="8" fill="var(--primary-soft)" />
+                  <text x="30" y="37" fill="var(--primary)" font-size="11.5" font-weight="700" font-family="monospace">lifter_profiles</text>
+                  <text x="30" y="59" fill="var(--text-secondary)" font-size="10.5">PK id · height_cm</text>
+                  <text x="30" y="75" fill="var(--text-muted)" font-size="10">units, coach_notes</text>
+                </g>
+                <g>
+                  <rect x="20" y="150" width="170" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <rect x="20" y="150" width="170" height="24" rx="8" fill="var(--primary-soft)" />
+                  <text x="30" y="167" fill="var(--primary)" font-size="11.5" font-weight="700" font-family="monospace">baselines</text>
+                  <text x="30" y="189" fill="var(--text-secondary)" font-size="10.5">PK id · FK lifter_id</text>
+                  <text x="30" y="205" fill="var(--text-muted)" font-size="10">lift, variant, rom_cm</text>
+                  <text x="30" y="218" fill="var(--text-muted)" font-size="10">reference_rep_id (pins video)</text>
+                </g>
+                <g>
+                  <rect x="20" y="328" width="196" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.4" />
+                  <rect x="20" y="328" width="196" height="24" rx="8" fill="var(--amber-soft)" />
+                  <text x="30" y="345" fill="var(--amber)" font-size="11" font-weight="700" font-family="monospace">ground_truth_rep_labels</text>
+                  <text x="30" y="367" fill="var(--text-secondary)" font-size="10.5">PK id · FK set_id</text>
+                  <text x="30" y="383" fill="var(--text-muted)" font-size="10">rep_number, fault_ids_json</text>
+                  <text x="30" y="396" fill="var(--text-muted)" font-size="10">Stage 1 blind human labels</text>
+                </g>
+
+                <!-- Column 2: Core Workout Hub -->
+                <g>
+                  <rect x="246" y="20" width="186" height="70" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <rect x="246" y="20" width="186" height="24" rx="8" fill="var(--primary-soft)" />
+                  <text x="256" y="37" fill="var(--primary)" font-size="11.5" font-weight="700" font-family="monospace">sessions</text>
+                  <text x="256" y="59" fill="var(--text-secondary)" font-size="10.5">PK id · FK lifter_id</text>
+                  <text x="256" y="75" fill="var(--text-muted)" font-size="10">started_at, ended_at, notes</text>
+                </g>
+                <g>
+                  <rect x="246" y="150" width="188" height="94" rx="8" fill="var(--bg-elevated)" stroke="var(--primary)" stroke-width="2" />
+                  <rect x="246" y="150" width="188" height="24" rx="8" fill="var(--primary-soft)" />
+                  <text x="256" y="167" fill="var(--primary)" font-size="12" font-weight="800" font-family="monospace">sets  (Core Hub)</text>
+                  <text x="256" y="189" fill="var(--text-secondary)" font-size="10.5">PK id · FK session_id</text>
+                  <text x="256" y="204" fill="var(--text-muted)" font-size="10">lift, variant, load, user_rpe</text>
+                  <text x="256" y="218" fill="var(--text-muted)" font-size="10">video_uri, landmark_file_uri</text>
+                  <text x="256" y="232" fill="var(--text-muted)" font-size="10">trimmed_start, analysis_source</text>
+                </g>
+                <g>
+                  <rect x="234" y="328" width="180" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.4" />
+                  <rect x="234" y="328" width="180" height="24" rx="8" fill="var(--amber-soft)" />
+                  <text x="244" y="345" fill="var(--amber)" font-size="11" font-weight="700" font-family="monospace">set_eval_ratings</text>
+                  <text x="244" y="367" fill="var(--text-secondary)" font-size="10.5">PK id · FK set_id, report_id</text>
+                  <text x="244" y="383" fill="var(--text-muted)" font-size="10">variant_tag, actionability</text>
+                  <text x="244" y="396" fill="var(--text-muted)" font-size="10">Model comparison scores</text>
+                </g>
+
+                <!-- Column 3: Kinematics, Live & Cloud AI -->
+                <g>
+                  <rect x="500" y="32" width="178" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--emerald)" stroke-width="1.5" />
+                  <rect x="500" y="32" width="178" height="24" rx="8" fill="var(--emerald-soft)" />
+                  <text x="510" y="49" fill="var(--emerald)" font-size="11.5" font-weight="700" font-family="monospace">reps</text>
+                  <text x="510" y="71" fill="var(--text-secondary)" font-size="10.5">PK id · FK set_id</text>
+                  <text x="510" y="86" fill="var(--text-muted)" font-size="10">phase_timestamps (raw)</text>
+                  <text x="510" y="99" fill="var(--text-muted)" font-size="10">rom_cm, bar_path, speed</text>
+                </g>
+                <g>
+                  <rect x="500" y="132" width="178" height="68" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <rect x="500" y="132" width="178" height="24" rx="8" fill="var(--cyan-soft)" />
+                  <text x="510" y="149" fill="var(--cyan)" font-size="11.5" font-weight="700" font-family="monospace">cue_logs</text>
+                  <text x="510" y="171" fill="var(--text-secondary)" font-size="10.5">PK id · FK set_id</text>
+                  <text x="510" y="186" fill="var(--text-muted)" font-size="10">timestamp, fault_id, delivered</text>
+                </g>
+                <g>
+                  <rect x="500" y="224" width="178" height="82" rx="8" fill="var(--bg-elevated)" stroke="var(--violet)" stroke-width="1.6" />
+                  <rect x="500" y="224" width="178" height="24" rx="8" fill="var(--violet-soft)" />
+                  <text x="510" y="241" fill="var(--violet)" font-size="11.5" font-weight="700" font-family="monospace">coach_reports</text>
+                  <text x="510" y="263" fill="var(--text-secondary)" font-size="10.5">PK id · FK set_id</text>
+                  <text x="510" y="278" fill="var(--text-muted)" font-size="10">model, tokens, cost_usd</text>
+                  <text x="510" y="292" fill="var(--text-muted)" font-size="10">summary, issues, latency_ms</text>
+                </g>
+                <g>
+                  <rect x="500" y="330" width="178" height="72" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.4" />
+                  <rect x="500" y="330" width="178" height="24" rx="8" fill="var(--violet-soft)" />
+                  <text x="510" y="347" fill="var(--violet)" font-size="11.5" font-weight="700" font-family="monospace">issue_questions</text>
+                  <text x="510" y="369" fill="var(--text-secondary)" font-size="10.5">PK id · FK set_id</text>
+                  <text x="510" y="385" fill="var(--text-muted)" font-size="10">question, answer, model</text>
+                </g>
+
+                <!-- Column 4: Leaf Tables -->
+                <g>
+                  <rect x="730" y="32" width="170" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--emerald)" stroke-width="1.5" />
+                  <rect x="730" y="32" width="170" height="24" rx="8" fill="var(--emerald-soft)" />
+                  <text x="740" y="49" fill="var(--emerald)" font-size="11.5" font-weight="700" font-family="monospace">faults</text>
+                  <text x="740" y="71" fill="var(--text-secondary)" font-size="10.5">PK id · FK rep_id</text>
+                  <text x="740" y="86" fill="var(--text-muted)" font-size="10">fault_id, severity, phase</text>
+                  <text x="740" y="99" fill="var(--text-muted)" font-size="10">measured_value, threshold</text>
+                </g>
+                <g>
+                  <rect x="730" y="148" width="170" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <rect x="730" y="148" width="170" height="24" rx="8" fill="var(--violet-soft)" />
+                  <text x="740" y="165" fill="var(--violet)" font-size="11.5" font-weight="700" font-family="monospace">snippets</text>
+                  <text x="740" y="187" fill="var(--text-secondary)" font-size="10.5">PK id · FK report_issue_id</text>
+                  <text x="740" y="202" fill="var(--text-muted)" font-size="10">start_ts, end_ts, file_uri</text>
+                  <text x="740" y="215" fill="var(--text-muted)" font-size="10">Kept past 14-day expiry</text>
+                </g>
+                <g>
+                  <rect x="730" y="250" width="170" height="76" rx="8" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <rect x="730" y="250" width="170" height="24" rx="8" fill="var(--rose-soft)" />
+                  <text x="740" y="267" fill="var(--rose)" font-size="11.5" font-weight="700" font-family="monospace">feedback</text>
+                  <text x="740" y="289" fill="var(--text-secondary)" font-size="10.5">PK id · FK report_id</text>
+                  <text x="740" y="304" fill="var(--text-muted)" font-size="10">issue_fault_id, thumbs</text>
+                  <text x="740" y="317" fill="var(--text-muted)" font-size="10">Drives live cue mutes</text>
+                </g>
+              </svg>
+            </div>
+
+            <p style="margin:0 0 8px;font-weight:600;color:var(--text);">Click any table to inspect its primary/foreign keys and columns:</p>
+            <div id="room-table-grid" class="pipeline-steps"></div>
+            <div id="room-table-detail" class="callout" style="margin-bottom:0;"></div>
+          </div>
+        </details>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">View all 9 automated release, emulator &amp; hardware testing gates <span class="zippy-tag">(JVM unit tests, Robolectric, Android emulator/device E2E, 16 KB ELF, licenses)</span></span></summary>
+          <div class="zippy-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead><tr><th>Quality gate</th><th>Command</th><th>Result / enforcement</th><th>What it catches</th></tr></thead>
+                <tbody id="quality-gates-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 11 (NEW): PLATFORM EXTENSIBILITY — NEW LIFTS & MACHINES
+           ================================================================ -->
+      <section id="sec-extensibility" class="doc-section">
+        <div class="section-header">
+          <h2>Platform extensibility: adding new lifts &amp; machine exercises</h2>
+        </div>
+        <p class="section-intro">
+          <em>Forward-looking architectural analysis (not currently scheduled for implementation).</em> FormCoach's clean separation between camera capture, tracking, lift state machines, and coaching prompts makes adding new exercises predictable—provided the exercise's physics match what a single 30 fps tripod camera can actually observe.
+        </p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Feasibility matrix: free-weight lifts vs. gym machines</h3>
+              <p class="panel-sub">Evaluates each exercise across body-pose visibility, barbell plate tracking compatibility, and what new engineering components would be needed.</p>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin:0;">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:18%;">Exercise</th>
+                  <th style="width:16%;">Feasibility</th>
+                  <th style="width:21%;">Body pose (33 joints)</th>
+                  <th style="width:22%;">Barbell plate tracker</th>
+                  <th>Engineering changes required</th>
+                </tr>
+              </thead>
+              <tbody id="extensibility-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="takeaway-grid">
+          <div class="takeaway-item">
+            <strong>Does adding gym machines make sense?</strong>
+            <p><strong>Selectively yes—for plate-loaded rail machines (like a 45° Leg Press)</strong> where a rigid 45 cm plate moves visibly along a fixed path, giving reliable bar-speed VBT with one small projection tweak. For <strong>shrouded cable stacks (Lat Pulldown, Cable Row)</strong>, round-plate velocity isn't viable; value is limited to rep counting, torso-swing detection, and cloud AI form tips.</p>
+          </div>
+          <div class="takeaway-item">
+            <strong>Why Olympic lifts are a step-change</strong>
+            <p>Powerlifting bars move at 0.2–1.0 m/s in two simple phases (down/up). Snatches and Cleans exceed 2.0 m/s across 5+ explosive sub-phases (1st pull, transition, 2nd pull, turnover, catch)—requiring 60–120 fps capture to prevent motion blur, a wider tracker search window, and higher-fps Gemini uploads.</p>
+          </div>
+          <div class="takeaway-item">
+            <strong>6-file recipe for a standard free-weight lift</strong>
+            <p>Adding a barbell lift like Hip Thrust touches 6 clean extension points in <code>:core</code> with zero camera rewrites: lift enum, setup/rep state machine, biomechanics rules, cue library, Gemini prompt section, and saved-set replay tests.</p>
+          </div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Architectural checklist: exact modules touched to add a new exercise</span></summary>
+          <div class="zippy-body">
+            <ol style="margin:0;padding-left:20px;">
+              <li><strong>Lift &amp; variation catalog (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/config/Thresholds.kt" target="_blank" rel="noopener"><code>Thresholds.kt</code></a>):</strong> Register the new <code>LiftType</code>, variations, ROM bounds, and named velocity/angle thresholds (surfaced in Settings).</li>
+              <li><strong>Setup &amp; rep phase state machine (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/state/LiftStateMachine.kt" target="_blank" rel="noopener"><code>LiftStateMachine.kt</code></a>):</strong> Define start posture (e.g., seated upper back on bench for Hip Thrust; angled sled start for Leg Press), reversal detection, and top/bottom keyframe instants.</li>
+              <li><strong>Kinematic geometry &amp; speed axis (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/pose/BarbellPlateTracker.kt" target="_blank" rel="noopener"><code>BarbellPlateTracker.kt</code></a>):</strong> Standard vertical barbell lifts reuse vertical velocity as-is; angled-rail machines (45° Leg Press) project 2D velocity along the dominant principal motion axis rather than strictly vertical Y.</li>
+              <li><strong>Deterministic form rules &amp; voice cues (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/rules/RulesEngine.kt" target="_blank" rel="noopener"><code>RulesEngine.kt</code></a>, <a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/cues/CueLibrary.kt" target="_blank" rel="noopener"><code>CueLibrary.kt</code></a>):</strong> Add only rules verified free of pose-occlusion bias, paired with short imperative external cues.</li>
+              <li><strong>Cloud AI biomechanics guide (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/gemini/GeminiContract.kt" target="_blank" rel="noopener"><code>GeminiContract.kt</code></a>):</strong> Append the exercise's biomechanics guide and visual-only fault IDs to <code>STATIC_COACHING_PREFIX</code> and the <code>detected_lift</code> schema enum.</li>
+              <li><strong>Real-gym replay evaluation (<a href="https://github.com/rmstar/FormCoach/blob/main/core/src/main/kotlin/com/example/formcoach/core/eval/SavedSetEval.kt" target="_blank" rel="noopener"><code>SavedSetEval.kt</code></a>):</strong> Record 10–15 real gym sets across camera angles and verify zero regressions before enabling live cues.</li>
+            </ol>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 12: ROADMAP TO ON-DEVICE AI & OPEN GAPS
+           ================================================================ -->
+      <section id="sec-roadmap" class="doc-section">
+        <div class="section-header">
+          <h2>Four-stage path to on-device AI &amp; known open gaps</h2>
+        </div>
+        <p class="section-intro">
+          The long-term goal is zero-cost, offline form coaching running directly on the phone via compact <span class="term-tip" tabindex="0">LiteRT<span class="term-tip-card" role="tooltip"><strong>LiteRT (formerly TensorFlow Lite)</strong>Google's lightweight on-device ML runtime for executing small distilled neural networks directly on phone CPUs and NPUs with millisecond latency.</span></span> models.
+          Rather than cutting corners early, each stage unlocks the next only after human-checked accuracy proves it matches or beats the flagship cloud model.
+        </p>
+
+        <div class="panel">
+          <div id="roadmap-grid" class="roadmap-grid"></div>
+          <div id="roadmap-detail"></div>
+        </div>
+
+        <details class="zippy">
+          <summary><span class="zippy-label">Known open engineering gaps &amp; honest limitations <span class="zippy-tag">(6 active areas &amp; planned follow-ups)</span></span></summary>
+          <div class="zippy-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead><tr><th style="width:24%;">Area</th><th style="width:48%;">Current limitation</th><th>Practical impact</th></tr></thead>
+                <tbody id="open-gaps-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- ================================================================
+           SECTION 13: PRIMARY SOURCES & CITATIONS
+           ================================================================ -->
+      <section id="sec-sources" class="doc-section">
+        <div class="section-header">
+          <h2>Primary sources &amp; citations (21)</h2>
+        </div>
+        <p class="section-intro">
+          Only external primary sources (peer-reviewed papers, published model weights, and official platform documentation) are listed below to avoid circular self-references. Our own Architecture Decision Records are linked directly inside <a href="#sec-adrs">Section 2</a>, and internal milestone/benchmark logs live in <a href="https://github.com/rmstar/FormCoach/tree/main/docs/milestones" target="_blank" rel="noopener"><code>docs/milestones/</code> ↗</a> (linked inline where referenced).
+        </p>
+
+        <div id="cite-cat-chips" class="segmented" style="margin-bottom:14px;"></div>
+        <div id="citation-grid" class="citation-grid"></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
