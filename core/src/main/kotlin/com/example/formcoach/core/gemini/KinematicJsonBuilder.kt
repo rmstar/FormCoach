@@ -133,6 +133,43 @@ data class KinematicSetPayload(
 )
 
 /**
+ * GEM-2 / GEM-19 / CUE-7 (M_HYBRID1, ADR 17): Compact per-rep JSON sent to Gemini when
+ * [ThresholdConfig.calibratedHybridPromptEnabled] is on. Omits verbose `bar_path_cm` and raw `key_angles`
+ * (eliminating noisy angle-leak false positives and saving ~5.8k input tokens/set) and replaces unfiltered
+ * `fault_flags` with allowlisted `candidate_flags`. Room DB persistence continues using [KinematicRepPayload].
+ */
+@Serializable
+data class CalibratedHybridRepPayload(
+    @SerialName("rep_index") val repIndex: Int,
+    @SerialName("phase_timestamps") val phaseTimestamps: KinematicPhaseTimestampsSec,
+    val durations: KinematicRepDurationsSec,
+    @SerialName("rom_cm") val romCm: Double,
+    @SerialName("max_horizontal_bar_deviation_cm") val maxHorizontalBarDeviationCm: Double,
+    @SerialName("peak_concentric_velocity_m_s") val peakConcentricVelocityMpS: Double,
+    @SerialName("mean_concentric_velocity_m_s") val meanConcentricVelocityMpS: Double,
+    @SerialName("hip_vs_shoulder_rise_ratio") val hipVsShoulderRiseRatio: Double? = null,
+    @SerialName("squat_depth_relative_to_knee_cm") val squatDepthRelativeToKneeCm: Double? = null,
+    @SerialName("candidate_flags") val candidateFlags: List<KinematicFaultFlag>? = null,
+    @SerialName("not_evaluated") val notEvaluated: List<KinematicNotEvaluated> = emptyList()
+)
+
+@Serializable
+data class CalibratedHybridSetPayload(
+    val lift: String,
+    val variant: String,
+    val load: Double?,
+    val units: String,
+    @SerialName("camera_side") val cameraSide: String,
+    @SerialName("camera_follow") val cameraFollow: CameraFollowPayload? = null,
+    @SerialName("scale_px_per_cm") val scalePxPerCm: Double,
+    @SerialName("pose_fps_stats") val poseFpsStats: PoseFpsStats,
+    @SerialName("rep_count") val repCount: Int,
+    @SerialName("failed_reps") val failedReps: Int,
+    @SerialName("set_duration_s") val setDurationSec: Double,
+    val reps: List<CalibratedHybridRepPayload>
+)
+
+/**
  * PRD Section 9.4: Builds deterministic kinematic JSON for the Gemini debrief.
  * Converts raw recording timestamps (`t_rec`) to clip timestamps (`t_clip` or `t_up`) at the
  * Gemini boundary (REC-4) and downsamples bar path polylines to ~20 Hz so the payload stays well under 8k tokens.
@@ -145,9 +182,22 @@ object KinematicJsonBuilder {
      */
     const val UNSPECIFIED_VARIANT_JSON = "UNSPECIFIED"
 
+    /**
+     * GEM-2 / CUE-7 (M_HYBRID1, ADR 17): On-device rules that maintained 100% precision across all 22
+     * human-labelled sets (Part 1 + Part 2 holdout). Only these fault IDs are forwarded as visual-verification
+     * `candidate_flags` when [ThresholdConfig.calibratedHybridPromptEnabled] is on.
+     */
+    val CALIBRATED_HYBRID_CANDIDATE_FLAG_ALLOWLIST: Set<String> = setOf("BP-6", "SQ-3", "DL-7")
+
     private val jsonFormat = Json {
         prettyPrint = false
         encodeDefaults = true
+    }
+
+    private val compactJsonFormat = Json {
+        prettyPrint = false
+        encodeDefaults = true
+        explicitNulls = false
     }
 
     fun buildPayload(
@@ -226,6 +276,69 @@ object KinematicJsonBuilder {
 
     fun buildJsonString(payload: KinematicSetPayload): String =
         jsonFormat.encodeToString(KinematicSetPayload.serializer(), payload)
+
+    /**
+     * GEM-2 / GEM-19 / CUE-7 (M_HYBRID1, ADR 17): Serializes [payload] for the Gemini debrief wire prompt.
+     * When [ThresholdConfig.calibratedHybridPromptEnabled] is on, omits `bar_path_cm` and raw `key_angles`,
+     * and filters phone flags to [CALIBRATED_HYBRID_CANDIDATE_FLAG_ALLOWLIST] under `candidate_flags`
+     * (also forwarding `SQ-1` and `squat_depth_relative_to_knee_cm` only when the developer explicitly enables
+     * [ThresholdConfig.phoneMeasuresSquatDepth]). When disabled, emits the full legacy [buildJsonString] payload.
+     */
+    fun buildDebriefJsonString(
+        payload: KinematicSetPayload,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): String = buildDebriefJsonString(
+        payload = payload,
+        calibratedHybrid = thresholds.calibratedHybridPromptEnabled,
+        includePhoneSquatDepth = thresholds.phoneMeasuresSquatDepth
+    )
+
+    fun buildDebriefJsonString(
+        payload: KinematicSetPayload,
+        calibratedHybrid: Boolean,
+        includePhoneSquatDepth: Boolean = false
+    ): String {
+        if (!calibratedHybrid) return buildJsonString(payload)
+        val allowlist = if (includePhoneSquatDepth) {
+            CALIBRATED_HYBRID_CANDIDATE_FLAG_ALLOWLIST + "SQ-1"
+        } else {
+            CALIBRATED_HYBRID_CANDIDATE_FLAG_ALLOWLIST
+        }
+        val compactPayload = CalibratedHybridSetPayload(
+            lift = payload.lift,
+            variant = payload.variant,
+            load = payload.load,
+            units = payload.units,
+            cameraSide = payload.cameraSide,
+            cameraFollow = payload.cameraFollow,
+            scalePxPerCm = payload.scalePxPerCm,
+            poseFpsStats = payload.poseFpsStats,
+            repCount = payload.repCount,
+            failedReps = payload.failedReps,
+            setDurationSec = payload.setDurationSec,
+            reps = payload.reps.map { rep ->
+                val filteredCandidates = rep.faultFlags.filter { it.faultId in allowlist }
+                CalibratedHybridRepPayload(
+                    repIndex = rep.repIndex,
+                    phaseTimestamps = rep.phaseTimestamps,
+                    durations = rep.durations,
+                    romCm = rep.romCm,
+                    maxHorizontalBarDeviationCm = rep.maxHorizontalBarDeviationCm,
+                    peakConcentricVelocityMpS = rep.peakConcentricVelocityMpS,
+                    meanConcentricVelocityMpS = rep.meanConcentricVelocityMpS,
+                    hipVsShoulderRiseRatio = rep.hipVsShoulderRiseRatio,
+                    squatDepthRelativeToKneeCm = if (includePhoneSquatDepth) {
+                        rep.keyAngles.squatDepthRelativeToKneeCm
+                    } else {
+                        null
+                    },
+                    candidateFlags = filteredCandidates.takeIf { it.isNotEmpty() },
+                    notEvaluated = rep.notEvaluated
+                )
+            }
+        )
+        return compactJsonFormat.encodeToString(CalibratedHybridSetPayload.serializer(), compactPayload)
+    }
 
     private fun buildRepPayload(
         rep: SegmentedRep,

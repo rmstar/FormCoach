@@ -113,7 +113,9 @@ data class DebriefRequest(
     /** At set end the pipeline announces the local fallback after the final plate count is known. */
     val deferRulesOnlySummary: Boolean = false,
     /** CUE-12 / GEM-11 (M_FB1): recent thumbs-down counts per faultId for this lift; omitted from prompt when empty. */
-    val deprioritizedFaultIds: Map<String, Int> = emptyMap()
+    val deprioritizedFaultIds: Map<String, Int> = emptyMap(),
+    /** GEM-2 / CUE-7 (M_HYBRID1, ADR 17): true while debrief requests use the calibrated hybrid prompt & compact JSON. */
+    val calibratedHybridPrompt: Boolean = ThresholdConfig.DEFAULTS.calibratedHybridPromptEnabled
 )
 
 data class GeminiDebriefResponse(
@@ -511,7 +513,8 @@ object GeminiRequestPayloadBuilder {
                 previousSet = request.previousSet,
                 customPromptAddendum = request.customPromptAddendum,
                 squatDepth = request.squatDepth,
-                deprioritizedFaultIds = request.deprioritizedFaultIds
+                deprioritizedFaultIds = request.deprioritizedFaultIds,
+                calibratedHybridPrompt = request.calibratedHybridPrompt
             )
         )
 
@@ -525,7 +528,7 @@ object GeminiRequestPayloadBuilder {
                         buildJsonArray {
                             add(
                                 buildJsonObject {
-                                    put("text", GeminiContract.buildStaticCoachingPrefix())
+                                    put("text", GeminiContract.buildStaticCoachingPrefix(request.calibratedHybridPrompt))
                                 }
                             )
                         }
@@ -701,7 +704,8 @@ object GeminiRequestPayloadBuilder {
                 previousSet = request.previousSet,
                 customPromptAddendum = request.customPromptAddendum,
                 squatDepth = request.squatDepth,
-                deprioritizedFaultIds = request.deprioritizedFaultIds
+                deprioritizedFaultIds = request.deprioritizedFaultIds,
+                calibratedHybridPrompt = request.calibratedHybridPrompt
             )
         )
         val previewJson = buildJsonObject {
@@ -721,8 +725,9 @@ object GeminiRequestPayloadBuilder {
             )
             put("thinkingLevel", request.thinkingLevel.apiValue)
             put("cacheControlMode", GeminiContract.CACHE_CONTROL_MODE_OFF)
+            put("calibratedHybridPrompt", request.calibratedHybridPrompt)
             put("keyframesCount", previewStillsCount)
-            put("staticCoachingPrefixChars", GeminiContract.buildStaticCoachingPrefix().length)
+            put("staticCoachingPrefixChars", GeminiContract.buildStaticCoachingPrefix(request.calibratedHybridPrompt).length)
         }.toString()
         return promptText to previewJson
     }

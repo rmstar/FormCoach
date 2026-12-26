@@ -207,7 +207,7 @@ class PreviousSetRuleTest {
         assertFalse(text.contains(GeminiDynamicPromptBuilder.NO_PREVIOUS_SET_LINE))
         // The section sits between the clip line and the measurements.
         assertTrue(text.indexOf("Uploaded video clip duration") < text.indexOf(GeminiDynamicPromptBuilder.PREVIOUS_SET_HEADER))
-        assertTrue(text.indexOf(GeminiDynamicPromptBuilder.PREVIOUS_SET_HEADER) < text.indexOf("ON-DEVICE MEASURED KINEMATIC GROUND TRUTH"))
+        assertTrue(text.indexOf(GeminiDynamicPromptBuilder.PREVIOUS_SET_HEADER) < text.indexOf(GeminiDynamicPromptBuilder.CALIBRATED_KINEMATICS_HEADER))
 
         // No load entered, no reps shown, no issues, no focus: each is said plainly.
         val sparse = GeminiDynamicPromptBuilder.previousSetSection(

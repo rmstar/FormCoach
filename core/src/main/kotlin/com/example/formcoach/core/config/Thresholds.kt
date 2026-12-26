@@ -464,6 +464,15 @@ data class ReviewOverlayThresholds(
      */
     val gemMaxPhaseStills: Double = 24.0,
     /**
+     * GEM-2 / GEM-19 / CUE-7 (M_HYBRID1, ADR 17): when enabled (>= 0.5, default 1.0), debrief requests omit
+     * verbose `bar_path_cm` and raw `key_angles`, filter phone flags to high-precision `candidate_flags`
+     * (`BP-6`, `SQ-3`, `DL-7`), soften `GROUND TRUTH RULE` to visual verification (allowing `issues: []` on
+     * clean sets), and guard SSB box squats against false `SQ-12` calls. Verified on 22 human-labelled sets
+     * (`gemini-helium LOW`: FP 28 -> 2, precision 24.3% -> 71.4%, clean sets 1/11 -> 11/12, latency -29%).
+     * Set to 0.0 in Settings to restore the legacy full-JSON prompt for A/B debugging.
+     */
+    val gemCalibratedHybridPromptEnabled: Double = 1.0,
+    /**
      * S2S-1: a set is compared with the set before it (same lift, variation and load, same day) only when that set
      * was recorded at most this many minutes earlier.
      */
@@ -1192,6 +1201,7 @@ data class ThresholdConfig(
         "pltEdgeClipMinFrames" to pltEdgeClipMinFrames,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemMaxPhaseStills" to gemMaxPhaseStills,
+        "gemCalibratedHybridPromptEnabled" to gemCalibratedHybridPromptEnabled,
         "gemPreviousSetMaxGapMin" to gemPreviousSetMaxGapMin,
         "camMaxVideoStartOffsetMs" to camMaxVideoStartOffsetMs,
         "segRackOutMaxRomFraction" to segRackOutMaxRomFraction,
@@ -1387,6 +1397,9 @@ data class ThresholdConfig(
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
     val gemMaxPhaseStills: Double get() = reviewOverlay.gemMaxPhaseStills
     val maxPhaseStills: Int get() = kotlin.math.round(gemMaxPhaseStills).toInt().coerceAtLeast(0)
+    val gemCalibratedHybridPromptEnabled: Double get() = reviewOverlay.gemCalibratedHybridPromptEnabled
+    /** GEM-2 / CUE-7 (M_HYBRID1, ADR 17): true while debrief requests use the calibrated hybrid prompt & compact JSON. */
+    val calibratedHybridPromptEnabled: Boolean get() = gemCalibratedHybridPromptEnabled >= 0.5
     val gemPreviousSetMaxGapMin: Double get() = reviewOverlay.gemPreviousSetMaxGapMin
     val camMaxVideoStartOffsetMs: Double get() = reviewOverlay.camMaxVideoStartOffsetMs
 
@@ -1720,6 +1733,8 @@ data class ThresholdConfig(
                     pltEdgeClipMinFrames = map["pltEdgeClipMinFrames"] ?: d.reviewOverlay.pltEdgeClipMinFrames,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                     gemMaxPhaseStills = map["gemMaxPhaseStills"] ?: d.reviewOverlay.gemMaxPhaseStills,
+                    gemCalibratedHybridPromptEnabled = map["gemCalibratedHybridPromptEnabled"]
+                        ?: d.reviewOverlay.gemCalibratedHybridPromptEnabled,
                     gemPreviousSetMaxGapMin = map["gemPreviousSetMaxGapMin"] ?: d.reviewOverlay.gemPreviousSetMaxGapMin,
                     camMaxVideoStartOffsetMs = map["camMaxVideoStartOffsetMs"] ?: d.reviewOverlay.camMaxVideoStartOffsetMs,
                 ),

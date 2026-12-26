@@ -31,7 +31,7 @@ class GeminiRequestLayoutAndCacheControlTest {
 
         // Nothing the AI is told was removed: all rules & all 4 lift guides remain intact
         val requiredSections = listOf(
-            "GROUND TRUTH RULE:",
+            "VISUAL VERIFICATION RULE:",
             "REP COUNT VERIFICATION RULE:",
             "LIFT, REP TIMES AND LIFTER RULE:",
             "SCOPE RULE:",
@@ -48,6 +48,8 @@ class GeminiRequestLayoutAndCacheControlTest {
         for (marker in requiredSections) {
             assertTrue("Missing required coaching section: $marker", text.contains(marker))
         }
+        // Legacy toggle retains GROUND TRUTH RULE for A/B debugging
+        assertTrue(GeminiContract.buildStaticCoachingPrefix(calibratedHybrid = false).contains("GROUND TRUTH RULE:"))
         // Trimmed length (~32.4k chars, vs old ~52.9k chars with 18 repeated cases)
         assertTrue("Expected trimmed fixed text under 36,000 chars, got ${text.length}", text.length in 28_000..36_000)
     }

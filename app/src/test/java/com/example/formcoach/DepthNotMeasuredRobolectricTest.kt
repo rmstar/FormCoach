@@ -158,9 +158,11 @@ class DepthNotMeasuredRobolectricTest {
         assertFalse("no depth flag in the kinematic JSON", depthFlagInJson.containsMatchIn(text))
         assertFalse("no depth number in the kinematic JSON", depthNumberInJson.containsMatchIn(text))
         assertEquals("every rep lists depth as not evaluated", 3, Regex(Regex.escape(notMeasuredInJson)).findAll(text).count())
-        assertTrue("the squat's other flags are still sent", text.contains("\"fault_id\":\"SQ-2\",\"severity\""))
+        // M_HYBRID1 (ADR 17): noisy SQ-2 is omitted from candidate_flags under calibrated hybrid default; legacy toggle keeps it.
+        assertFalse("noisy SQ-2 is filtered out under calibrated hybrid default", text.contains("\"fault_id\":\"SQ-2\""))
+        assertFalse("bar_path_cm is omitted under calibrated hybrid default", text.contains("\"bar_path_cm\""))
         val header = text.indexOf(GeminiDynamicPromptBuilder.SQUAT_DEPTH_HEADER)
-        assertTrue("the depth section follows the kinematic JSON", header > text.indexOf("ON-DEVICE MEASURED KINEMATIC GROUND TRUTH"))
+        assertTrue("the depth section follows the kinematic JSON", header > text.indexOf(GeminiDynamicPromptBuilder.CALIBRATED_KINEMATICS_HEADER))
         assertTrue(header < text.indexOf("Return ONLY valid JSON"))
         assertTrue(text.contains(GeminiDynamicPromptBuilder.SQUAT_DEPTH_NOT_MEASURED_LINE))
         assertTrue(text.contains(GeminiDynamicPromptBuilder.squatDepthStandardSentence(SquatDepthMode.PARALLEL)))
@@ -172,6 +174,16 @@ class DepthNotMeasuredRobolectricTest {
         val (inspectorText, _) = GeminiRequestPayloadBuilder.buildRedactedInspectorPreview(request)
         assertTrue(inspectorText.contains(GeminiDynamicPromptBuilder.SQUAT_DEPTH_NOT_MEASURED_LINE))
         assertTrue(inspectorText.contains(GeminiDynamicPromptBuilder.squatDepthStandardSentence(SquatDepthMode.PARALLEL)))
+
+        // Legacy prompt switch off: SQ-2 is still sent in fault_flags while depth stays not measured
+        val legacyThresholds = ThresholdConfig.fromMap(
+            ThresholdConfig.DEFAULTS.toMap() + ("gemCalibratedHybridPromptEnabled" to 0.0)
+        )
+        record(pass, squat, "squat_legacy_prompt", thresholds = legacyThresholds, depthMode = SquatDepthMode.PARALLEL)
+        val legacyText = userText(gemini.recordedRequestJsons.last())
+        assertTrue("legacy mode still sends SQ-2 flag", legacyText.contains("\"fault_id\":\"SQ-2\",\"severity\""))
+        assertTrue("legacy mode uses legacy header", legacyText.contains(GeminiDynamicPromptBuilder.LEGACY_KINEMATICS_HEADER))
+        assertFalse("no depth flag in legacy mode either", depthFlagInJson.containsMatchIn(legacyText))
 
         // The lifter's other standard
         record(pass, squat, "squat_competition", depthMode = SquatDepthMode.COMPETITION)

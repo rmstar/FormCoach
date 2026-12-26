@@ -1399,4 +1399,31 @@ class GeminiContractIntegrationTest {
             assertEquals("OFF", body["cacheControl"]!!.jsonObject["mode"]!!.jsonPrimitive.content)
         }
     }
+
+    @Test
+    fun `M_HYBRID1 request builder and inspector honor calibratedHybridPrompt toggle`() {
+        val builder = com.example.formcoach.core.gemini.GeminiDynamicPromptBuilder
+        val hybridReq = buildSampleDebriefRequest().copy(calibratedHybridPrompt = true)
+
+        val hybridPayload = GeminiRequestPayloadBuilder.buildGenerateContentJson(hybridReq)
+        val hybridSys = hybridPayload["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        val hybridUser = hybridPayload["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray.last().jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(hybridSys.contains("VISUAL VERIFICATION RULE:"))
+        assertTrue(hybridSys.contains("Do NOT flag `SQ-12`"))
+        assertTrue(hybridUser.contains(builder.CALIBRATED_KINEMATICS_HEADER))
+        val (hybridInspText, hybridInspJson) = GeminiRequestPayloadBuilder.buildRedactedInspectorPreview(hybridReq)
+        assertTrue(hybridInspText.contains(builder.CALIBRATED_KINEMATICS_HEADER))
+        assertTrue(hybridInspJson.contains("\"calibratedHybridPrompt\":true"))
+
+        val legacyReq = hybridReq.copy(calibratedHybridPrompt = false)
+        val legacyPayload = GeminiRequestPayloadBuilder.buildGenerateContentJson(legacyReq)
+        val legacySys = legacyPayload["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        val legacyUser = legacyPayload["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray.last().jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(legacySys.contains("GROUND TRUTH RULE:"))
+        assertFalse(legacySys.contains("VISUAL VERIFICATION RULE:"))
+        assertTrue(legacyUser.contains(builder.LEGACY_KINEMATICS_HEADER))
+        val (legacyInspText, legacyInspJson) = GeminiRequestPayloadBuilder.buildRedactedInspectorPreview(legacyReq)
+        assertTrue(legacyInspText.contains(builder.LEGACY_KINEMATICS_HEADER))
+        assertTrue(legacyInspJson.contains("\"calibratedHybridPrompt\":false"))
+    }
 }

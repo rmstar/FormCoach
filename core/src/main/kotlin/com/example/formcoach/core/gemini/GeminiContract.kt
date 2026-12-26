@@ -593,17 +593,42 @@ object GeminiContract {
     }
 
     /**
-     * GEM-19 (M_COST1): Fixed coaching instructions sent once as `systemInstruction` — persona, rules,
-     * fault catalog, lift biomechanics guides, and one worked reference case. Earlier builds repeated the
-     * worked case 18 times and copied this text into the user turn for implicit caching, which rarely hit
-     * on single-set video reviews.
+     * GEM-19 (M_COST1) & GEM-2 / CUE-7 (M_HYBRID1, ADR 17): Fixed coaching instructions sent once as
+     * `systemInstruction` — persona, rules, fault catalog, lift biomechanics guides, and one worked reference case.
+     *
+     * When [calibratedHybrid] is true (default), uses the Visual Verification Rule (prioritizing CUE-7 silence
+     * on clean sets), `0 to 3` issues scope rule, visual verification of `candidate_flags`, and the SSB / box-squat
+     * `SQ-12` visual guard. Passing `false` returns the legacy authoritative-JSON coaching prefix.
      */
-    fun buildStaticCoachingPrefix(): String = STATIC_COACHING_PREFIX
+    fun buildStaticCoachingPrefix(
+        calibratedHybrid: Boolean = ThresholdConfig.DEFAULTS.calibratedHybridPromptEnabled
+    ): String = if (calibratedHybrid) CALIBRATED_HYBRID_STATIC_PREFIX else LEGACY_STATIC_COACHING_PREFIX
 
-    private val STATIC_COACHING_PREFIX: String by lazy {
+    private val CALIBRATED_HYBRID_STATIC_PREFIX: String by lazy {
+        buildCoachingPrefix(calibratedHybrid = true)
+    }
+
+    private val LEGACY_STATIC_COACHING_PREFIX: String by lazy {
+        buildCoachingPrefix(calibratedHybrid = false)
+    }
+
+    private fun buildCoachingPrefix(calibratedHybrid: Boolean): String {
         val sb = StringBuilder(36_000)
         sb.appendLine("You are an experienced barbell strength coach (powerlifting and general strength). You are direct, specific, use short external cues, and never use hype or motivational filler.")
-        sb.appendLine("GROUND TRUTH RULE: The kinematic JSON provided in the request is measured by on-device pose tracking and is authoritative for angles, timing, bar path, and velocity. Use the video and phase stills to confirm, to assess visual-only aspects that 33 landmarks cannot capture (lumbar spine neutrality vs flexion, knee tracking/valgus, bar tilt, bracing, grip symmetry, foot stability, bar control), and to flag any disagreement in the `disagreement_with_measurements` field — never by altering or contradicting the measured angle/speed numbers.")
+        if (calibratedHybrid) {
+            sb.appendLine(
+                "VISUAL VERIFICATION RULE: Timing, ROM, and bar velocity figures in the kinematic JSON are measured on-device " +
+                    "and are authoritative for quantitative metrics. Any `candidate_flags` included in the JSON are high-precision " +
+                    "hints to inspect — NEVER mandatory issues. Prioritize precision and silence over false alarms (CUE-7): report " +
+                    "a fault ONLY when you clearly and unambiguously see it yourself in the video or phase stills (exception: when " +
+                    "a `BP-6` bent-wrist candidate is present on bench press and the lifter's wrists are visible rather than occluded, " +
+                    "treat the 3D wrist-angle candidate as reliable corroboration). Never flag minor natural variation, slight angles, " +
+                    "or aspects obscured by the camera angle. If the lifter's form is solid across the set, return an empty `issues` " +
+                    "array `[]` and give a brief encouraging summary."
+            )
+        } else {
+            sb.appendLine("GROUND TRUTH RULE: The kinematic JSON provided in the request is measured by on-device pose tracking and is authoritative for angles, timing, bar path, and velocity. Use the video and phase stills to confirm, to assess visual-only aspects that 33 landmarks cannot capture (lumbar spine neutrality vs flexion, knee tracking/valgus, bar tilt, bracing, grip symmetry, foot stability, bar control), and to flag any disagreement in the `disagreement_with_measurements` field — never by altering or contradicting the measured angle/speed numbers.")
+        }
         sb.appendLine("REP COUNT VERIFICATION RULE: Always watch the full video clip and count ONLY completed reps where the lifter is actually holding and moving the barbell through a full rep (never count walking out, unracking the bar before the first rep, re-racking it after the last rep, setting the bar down, or standing up empty-handed without the bar). Set `observed_rep_count` to the true number of completed barbell reps you see. If on-device tracking counted a non-bar or phantom movement (e.g., standing up without the bar at the end of a deadlift set), list its 1-based on-device rep number(s) in `false_rep_indices` and briefly explain why in `rep_count_note`. If on-device tracking missed real reps (e.g., hidden behind plates or rack), set `observed_rep_count` to the full count you see and briefly explain in `rep_count_note`. Leave `false_rep_indices` empty and `rep_count_note` null when all detected reps match what you see.")
         sb.appendLine(
             "LIFT, REP TIMES AND LIFTER RULE: Set `detected_lift` to the lift actually performed in the video, judged from the video alone even when the set context names a different lift: " +
@@ -611,7 +636,17 @@ object GeminiContract {
                 "In `rep_times` list one {start_s, end_s} for every completed rep you counted, in order, in seconds from the start of the clip, from the start of that rep's movement to its end; give exactly as many entries as `observed_rep_count`. " +
                 "Set `lifter_box` to the part of the picture that contains the person doing the lift across the whole set, as fractions of the frame from 0 to 1 (left, top, right, bottom); leave bystanders and other lifters out of it."
         )
-        sb.appendLine("SCOPE RULE: Comment only on what is visible or measured in this set. Report at most 3 issues, ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start (bracketing the event by 0.5–3.0 seconds). If the set is clean, say so briefly and give one refinement.")
+        if (calibratedHybrid) {
+            sb.appendLine(
+                "SCOPE RULE: Comment only on what is clearly visible in this set's video and stills (or corroborated by an " +
+                    "unobstructed `BP-6` candidate). Report 0 to 3 issues (0 when the set is clean — never pad a clean set with minor " +
+                    "nitpicks), ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). " +
+                    "Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start " +
+                    "(bracketing the event by 0.5–3.0 seconds)."
+            )
+        } else {
+            sb.appendLine("SCOPE RULE: Comment only on what is visible or measured in this set. Report at most 3 issues, ranked by injury relevance (severity 3) first, then efficiency (severity 2), then polish (severity 1). Every issue must cite 1-based rep numbers and at least one timestamp range in seconds from the sent clip start (bracketing the event by 0.5–3.0 seconds). If the set is clean, say so briefly and give one refinement.")
+        }
         sb.appendLine(
             "POSITIVES & CONTINUITY: Always populate `positives` with 2 to 3 concrete, encouraging observations about what the lifter did well on this set (e.g., upright lockout, straight arms off the floor, steady bar path, controlled lowering tempo) to reinforce good habits. " +
                 "When the set context has a PREVIOUS SET section describing an earlier set, say in `progress_vs_previous` what changed from that set to this one: which of its issues improved, persisted or got worse, and whether its focus was applied. Compare with that one set only, and only on what you can see or what is measured in this set. " +
@@ -678,7 +713,11 @@ object GeminiContract {
                  * `SQ-8` (Knees Caving Inward / Knee Valgus): Check whether one or both knees collapse medially inside the toe/foot line coming out of the hole.
                  * `SQ-11` (Lateral Hip Shift Left or Right): Check whether the pelvis shifts noticeably toward the lifter's left or right leg at the bottom or early ascent (loading one side unevenly or tilting the bar). Always state clearly whether the hips shifted to their LEFT or RIGHT side!
                  * `SQ-9` (Butt Wink / Posterior Pelvic Tilt): Check for lumbar/pelvic tucking at peak depth.
-                 * `SQ-12` (Upper-Back / Thoracic Folding): Especially common on SSB squats — check whether the upper back caves forward and elbows drop into the stomach as the lifter drives up, rather than driving the upper back into the pad/bar.
+                 * `SQ-12` (Upper-Back / Thoracic Folding): ${if (calibratedHybrid) {
+                "On Safety Squat Bar (`SSB` / `BOX_SSB`) squats, the padded yoke naturally pitches the upper torso slightly more forward than a straight bar, and box squats naturally sit back onto the box. Do NOT flag `SQ-12` for a stable forward torso angle or normal box-squat posture — flag `SQ-12` ONLY when the upper back visibly collapses dynamically during the ascent with the elbows dropping sharply into the stomach."
+            } else {
+                "Especially common on SSB squats — check whether the upper back caves forward and elbows drop into the stomach as the lifter drives up, rather than driving the upper back into the pad/bar."
+            }}
                  * If the far knee/hip is hidden so knee cave or lateral hip shift cannot be verified, do not flag `SQ-8` or `SQ-11`.
             3. Concentric Ascent & Lockout (`SQ-2`, `SQ-3`, `SQ-6`, `SQ-7`):
                - Driving out of the hole requires chest and hips to rise together (`SQ-2`). On Box Squats, also flag `SQ-2` if the lifter rocks backward on the box and whips the torso forward to generate momentum off the box.
@@ -726,12 +765,16 @@ object GeminiContract {
         sb.appendLine("=== SECTION 3: WORKED COACHING DEBRIEF EXAMPLE AND DIAGNOSTIC DECISION TREE ===")
         sb.appendLine("WORKED REFERENCE CASE #1:")
         sb.appendLine("Scenario: 5-rep working set analyzed with on-device pose kinematics + 8 fps video + 4 phase stills per rep.")
-        sb.appendLine("Step 1 (Verify Ground Truth): Inspect `reps[].fault_flags`, `reps[].key_angles`, `reps[].hip_vs_shoulder_rise_ratio`, `reps[].max_horizontal_bar_deviation_cm`, and `reps[].mean_concentric_velocity_m_s`.")
+        if (calibratedHybrid) {
+            sb.appendLine("Step 1 (Inspect Video, Stills & Candidate Flags): Watch every rep in the video and inspect the phase stills. Verify any `candidate_flags` visually and drop any candidate that is not clearly supported in the video (keeping unobstructed `BP-6` wrist-extension candidates). Check visual-only faults (lumbar rounding, knee valgus, bar tilt, foot stability) directly from the video.")
+        } else {
+            sb.appendLine("Step 1 (Verify Ground Truth): Inspect `reps[].fault_flags`, `reps[].key_angles`, `reps[].hip_vs_shoulder_rise_ratio`, `reps[].max_horizontal_bar_deviation_cm`, and `reps[].mean_concentric_velocity_m_s`.")
+        }
         sb.appendLine("Step 2 (Cross-Check Video & Phase Stills): Confirm whether visual-only faults (DL-12 lumbar flexion, SQ-8 knee valgus, SQ-9 butt wink, BP-8 uneven lockout, BP-9 foot movement) occur on specific reps and note their exact clip timestamp window [start_s, end_s].")
         sb.appendLine("Step 3 (Prioritize & Synthesize): Select at most 3 issues ordered by severity (3 = safety/injury risk, 2 = mechanical efficiency, 1 = technical polish). Tie every issue to 1-based rep indices and a 0.5–3.0 s clip timestamp bracket. Write a concise external `correction_cue` (<= 12 words) and a concrete `drill` (<= 120 chars). Ensure `summary` is <= 2 sentences and <= 240 chars so TTS can speak it immediately.")
         sb.appendLine("Step 4 (Check Disagreements & Camera): Never fabricate measurements for joints listed in `not_evaluated` or hidden in the video. Write `camera_feedback` only when the set context asks for it.")
         sb.appendLine()
-        sb.toString()
+        return sb.toString()
     }
 }
 
@@ -853,7 +896,9 @@ data class GeminiDynamicPromptParams(
     /** DPT-3 / GEM-2: the depth standard and whether the phone measured depth; null for every lift but the squat. */
     val squatDepth: SquatDepthContext? = null,
     /** CUE-12 / GEM-11 (M_FB1): fault IDs recently marked thumbs-down on this lift (count per faultId). Omitted when empty. */
-    val deprioritizedFaultIds: Map<String, Int> = emptyMap()
+    val deprioritizedFaultIds: Map<String, Int> = emptyMap(),
+    /** GEM-2 / CUE-7 (M_HYBRID1, ADR 17): true while debrief requests use the calibrated hybrid header & guidance. */
+    val calibratedHybridPrompt: Boolean = ThresholdConfig.DEFAULTS.calibratedHybridPromptEnabled
 )
 
 /**
@@ -923,6 +968,12 @@ object GeminiDynamicPromptBuilder {
     /** VAR-4 (M_VAR1): prompt wording when the lifter did not explicitly pick a squat variation. */
     const val UNSPECIFIED_VARIANT_PROMPT = "not specified — judge from video"
 
+    /** GEM-2 / CUE-7 (M_HYBRID1, ADR 17): kinematic JSON header when calibrated hybrid prompt is enabled. */
+    const val CALIBRATED_KINEMATICS_HEADER = "=== ON-DEVICE KINEMATICS & HIGH-CONFIDENCE CANDIDATE FLAGS (JSON) ==="
+
+    /** Legacy kinematic JSON header used when `gemCalibratedHybridPromptEnabled` is switched off. */
+    const val LEGACY_KINEMATICS_HEADER = "=== ON-DEVICE MEASURED KINEMATIC GROUND TRUTH (JSON) ==="
+
     /**
      * GEM-2 & GEM-3: Builds the dynamic per-set context prompt ordered AFTER the static coaching prefix (GEM-19).
      */
@@ -966,7 +1017,15 @@ object GeminiDynamicPromptBuilder {
         appendLine()
         append(previousSetSection(params.previousSet))
         appendLine()
-        appendLine("=== ON-DEVICE MEASURED KINEMATIC GROUND TRUTH (JSON) ===")
+        if (params.calibratedHybridPrompt) {
+            appendLine(CALIBRATED_KINEMATICS_HEADER)
+            appendLine(
+                "Timing, ROM, and bar velocity are measured on-device. Any `candidate_flags` are high-precision hints to verify " +
+                    "against the video and stills — NOT mandatory faults. Report 0 issues (`issues: []`) if the set looks clean."
+            )
+        } else {
+            appendLine(LEGACY_KINEMATICS_HEADER)
+        }
         appendLine(params.kinematicJson)
         if (params.squatDepth != null) {
             appendLine()

@@ -451,7 +451,7 @@ class OfflinePosePass(
             thresholds = request.thresholds,
             variantUserSelected = request.variantLockedByUser
         )
-        val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
+        val kinematicJson = KinematicJsonBuilder.buildDebriefJsonString(kinematicPayload, request.thresholds)
 
         // 7. Persist Session, Set, Reps, Faults, and CueLogs to Room in t_rec (REC-4)
         val nowMs = request.overrideCreatedAtMs
@@ -673,7 +673,8 @@ class OfflinePosePass(
                 filesApiMinFileMb = request.thresholds.gemFilesApiMinFileMb,
                 maxPhaseStills = request.thresholds.maxPhaseStills,
                 deferRulesOnlySummary = true,
-                deprioritizedFaultIds = recentDeprioritizedFaultsForLift(request.liftType, request.thresholds, clock.nowMs())
+                deprioritizedFaultIds = recentDeprioritizedFaultsForLift(request.liftType, request.thresholds, clock.nowMs()),
+                calibratedHybridPrompt = request.thresholds.calibratedHybridPromptEnabled
             )
             AiReviewGuard.tryStart(setId)
             val resp = try {
@@ -841,7 +842,7 @@ class OfflinePosePass(
                     thresholds = request.thresholds,
                     variantUserSelected = request.variantLockedByUser
                 )
-                effectiveKinematicJson = KinematicJsonBuilder.buildJsonString(effectiveKinematicPayload)
+                effectiveKinematicJson = KinematicJsonBuilder.buildDebriefJsonString(effectiveKinematicPayload, request.thresholds)
 
                 val remappedIssues = if (repReconciled.outcome == RepCountReconciliationOutcome.DROPPED_FALSE_REPS) {
                     RepCountReconciler.remapIssueReps(effectiveReportDto.issues, repReconciled)
@@ -1597,7 +1598,7 @@ class OfflinePosePass(
             thresholds = thresholds,
             variantUserSelected = setEntity.variantUserSelected
         )
-        val kinematicJson = KinematicJsonBuilder.buildJsonString(kinematicPayload)
+        val kinematicJson = KinematicJsonBuilder.buildDebriefJsonString(kinematicPayload, thresholds)
 
         val videoFile = (setEntity.proxyVideoUri ?: setEntity.videoUri)?.let(::File)
             ?.takeIf { it.exists() }
@@ -1684,7 +1685,8 @@ class OfflinePosePass(
             filesApiMinFileMb = thresholds.gemFilesApiMinFileMb,
             maxPhaseStills = thresholds.maxPhaseStills,
             deferRulesOnlySummary = savedPlateReps.isNotEmpty(),
-            deprioritizedFaultIds = recentDeprioritizedFaultsForLift(liftType, thresholds, clock.nowMs())
+            deprioritizedFaultIds = recentDeprioritizedFaultsForLift(liftType, thresholds, clock.nowMs()),
+            calibratedHybridPrompt = thresholds.calibratedHybridPromptEnabled
         )
 
         val resp = client.generateDebrief(req, onStreamingSummary)

@@ -24,6 +24,7 @@ ADRs are immutable once accepted: when evidence or constraints change, a new ADR
 | [ADR 14](./0014-two-set-ai-confirmation-for-squat-variation-tagging.md) | Two-set AI confirmation for squat variation tagging | Accepted | 2026-12-18 |
 | [ADR 15](./0015-four-stage-roadmap-to-distilled-on-device-form-review.md) | Four-stage roadmap from cloud flagship review to distilled on-device form review | Accepted | 2026-11-29 |
 | [ADR 16](./0016-promote-gemini-helium-as-default-debrief-model.md) | Promote `gemini-helium` as the default post-set debrief model | Accepted | 2026-12-25 |
+| [ADR 17](./0017-calibrated-hybrid-debrief-prompt-and-candidate-flags.md) | Calibrated hybrid debrief prompt and allowlisted candidate flags | Accepted | 2026-12-25 |
 
 ## Authoring New ADRs
 
