@@ -182,9 +182,41 @@ object SetLocalizer {
         } else {
             lastRecordingMs
         }
+        // M_TRIM3 (REC-2 / REC-3): from directly behind (FRONT_REAR), projected 2D leg angles stay >= 148°
+        // even at the bottom of a squat, so isLiftStartPosture alone stays true right through a missed squat
+        // and merges it into the standing island. Require the hip to stay near standing height for squat islands.
+        val minStandingSquatHipHeightCm = if (liftType == LiftType.BACK_SQUAT && hasMeasuredReps && scalePxPerCm > 0.0) {
+            val refReps = reportedSnap.completedReps.filter { it.counted && !it.isFailedRep }
+                .ifEmpty { reportedSnap.completedReps }
+            val repMaxHips = mutableListOf<Double>()
+            val repHipRoms = mutableListOf<Double>()
+            for (rep in refReps) {
+                val hips = rep.frames.mapNotNull { hipHeightCmOf(it, nearSide, scalePxPerCm, thresholds) }
+                if (hips.isNotEmpty()) {
+                    val hi = hips.max()
+                    val lo = hips.min()
+                    repMaxHips += hi
+                    repHipRoms += (hi - lo)
+                }
+            }
+            val medianHipRom = medianDouble(repHipRoms)
+            val standingHipCm = medianDouble(repMaxHips)
+            if (repMaxHips.isNotEmpty() && medianHipRom >= SQUAT_ISLAND_MIN_HIP_ROM_CM) {
+                standingHipCm - max(SQUAT_ISLAND_MIN_DROP_CM, SQUAT_ISLAND_DROP_ROM_FRACTION * medianHipRom)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         val atBarTimesMs = if (hasMeasuredReps) {
             smoothedFrames.asSequence()
-                .filter { it.numPosesDetected >= 1 && stateMachine.isLiftStartPosture(it) }
+                .filter { f ->
+                    if (f.numPosesDetected < 1 || !stateMachine.isLiftStartPosture(f)) return@filter false
+                    val floor = minStandingSquatHipHeightCm ?: return@filter true
+                    val hipCm = hipHeightCmOf(f, nearSide, scalePxPerCm, thresholds) ?: return@filter true
+                    hipCm >= floor
+                }
                 .map { it.timestampMs }
                 .toList()
         } else {
@@ -241,10 +273,15 @@ object SetLocalizer {
         // missed trailing reps), trailingSetupAnchorMs marks the start of a missed rep, not its end; keeping
         // only leadOutSec (2 s) chops off the rep mid-pull.
         val trailingRefEndMs = if (trimIslandGapMs <= 0L) setEndRawMs else lastRepEndMs
+        val lastCompletedRep = reportedSnap.completedReps.lastOrNull()
+        val trailingIncompleteRep = lastCompletedRep != null && (lastCompletedRep.isFailedRep || !lastCompletedRep.counted)
         val effectiveLeadOutMs = if (
-            hasMeasuredReps &&
-            trailingSetupAnchorMs != null &&
-            trailingSetupAnchorMs > trailingRefEndMs + trailingSetupGapMs
+            hasMeasuredReps && (
+                trailingIncompleteRep || (
+                    trailingSetupAnchorMs != null &&
+                        trailingSetupAnchorMs > trailingRefEndMs + trailingSetupGapMs
+                    )
+                )
         ) {
             max(leadOutMs, missedRepTailMs)
         } else {
@@ -369,6 +406,33 @@ object SetLocalizer {
             reps = counted.map { CountOnlyRep(startMs = it.phaseTimestamps.repStartMs, endMs = it.phaseTimestamps.repEndMs) },
             lostTrackingFraction = lostFraction
         )
+    }
+
+    private const val SQUAT_ISLAND_MIN_HIP_ROM_CM = 15.0
+    private const val SQUAT_ISLAND_MIN_DROP_CM = 12.0
+    private const val SQUAT_ISLAND_DROP_ROM_FRACTION = 0.45
+
+    private fun hipHeightCmOf(
+        frame: PoseFrame,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig
+    ): Double? {
+        if (frame.numPosesDetected < 1 || scalePxPerCm <= 0.0) return null
+        val hip = Geometry.effectiveJoint2D(
+            frame,
+            SideLandmarkIndices.hip(nearSide),
+            SideLandmarkIndices.hip(nearSide.opposite()),
+            thresholds
+        ) ?: return null
+        return (frame.frameHeightPx - hip.pointPx.y) / scalePxPerCm
+    }
+
+    private fun medianDouble(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) * 0.5
     }
 
     private fun isTracked(frame: PoseFrame, liftType: LiftType, nearSide: BodySide, thresholds: ThresholdConfig): Boolean {

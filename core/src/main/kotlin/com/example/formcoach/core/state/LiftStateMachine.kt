@@ -237,6 +237,7 @@ class LiftStateMachine(
     private var maxHipHeightTimestampMs: Long = 0L
     private var peakConcentricHipHeightCm: Double = Double.NEGATIVE_INFINITY
     private var peakConcentricHipTimestampMs: Long = 0L
+    private var concentricEntryMinHipHeightCm: Double = Double.POSITIVE_INFINITY
     private var peakConcentricBarHeightCm: Double = Double.NEGATIVE_INFINITY
     private var peakConcentricBarTimestampMs: Long = 0L
     private var maxConcentricHipAngleDeg: Double = 0.0
@@ -930,6 +931,7 @@ class LiftStateMachine(
         maxHipHeightTimestampMs = frame.timestampMs
         peakConcentricHipHeightCm = Double.NEGATIVE_INFINITY
         peakConcentricHipTimestampMs = frame.timestampMs
+        concentricEntryMinHipHeightCm = Double.POSITIVE_INFINITY
         peakConcentricBarHeightCm = Double.NEGATIVE_INFINITY
         peakConcentricBarTimestampMs = frame.timestampMs
         maxConcentricHipAngleDeg = 0.0
@@ -1156,6 +1158,7 @@ class LiftStateMachine(
                         currentSubPhase = RepPhase.CONCENTRIC
                         bottomOrTouchMs = minHipHeightTimestampMs
                         concentricStartMs = minHipHeightTimestampMs
+                        concentricEntryMinHipHeightCm = minHipHeightDuringRepCm
                         peakConcentricHipHeightCm = hipHeightCm
                         peakConcentricHipTimestampMs = frame.timestampMs
                     } else if (descendedCm >= 8.0 && abs(smoothedHipVelYCmPerS) <= 6.5 &&
@@ -1171,10 +1174,33 @@ class LiftStateMachine(
                         // Upward drive off the bottom / box begins here (accurate concentricStartMs for VBT!)
                         currentSubPhase = RepPhase.CONCENTRIC
                         concentricStartMs = frame.timestampMs
+                        concentricEntryMinHipHeightCm = minHipHeightDuringRepCm
                         peakConcentricHipHeightCm = hipHeightCm
                         peakConcentricHipTimestampMs = frame.timestampMs
                     }
                 } else if (currentSubPhase == RepPhase.CONCENTRIC) {
+                    val entryMinHipCm = if (concentricEntryMinHipHeightCm.isFinite()) {
+                        concentricEntryMinHipHeightCm
+                    } else {
+                        minHipHeightDuringRepCm
+                    }
+                    val entryPeakRiseCm = (peakConcentricHipHeightCm - entryMinHipCm).coerceAtLeast(0.0)
+                    val meaningfulSquatRiseCm = max(12.0, 0.35 * descendedCm)
+                    if (hipHeightCm < entryMinHipCm - 0.10 && entryPeakRiseCm < meaningfulSquatRiseCm) {
+                        // M_TRIM3 (SEG-2 / SEG-7): a brief mid-descent upward blip flipped to CONCENTRIC before
+                        // the real bottom; without meaningful upward rise, continued descent must resume
+                        // ECCENTRIC instead of letting minHipHeightDuringRepCm artificially inflate concentricRiseCm.
+                        currentSubPhase = RepPhase.ECCENTRIC
+                        peakConcentricHipHeightCm = Double.NEGATIVE_INFINITY
+                        peakConcentricHipTimestampMs = frame.timestampMs
+                        concentricEntryMinHipHeightCm = Double.POSITIVE_INFINITY
+                        maxConcentricHipAngleDeg = 0.0
+                        maxConcentricKneeAngleDeg = 0.0
+                        topRunStartMs = null
+                        topRunFrames = 0
+                        seenStandingAtTop = false
+                        return
+                    }
                     val hipAng3d = Geometry.hipAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
                     val kneeAng3d = Geometry.kneeAngle(frame, nearSide, thresholds)?.degrees ?: 0.0
                     val hipAng = maxOf(hipAng3d, upright2DHipAngleDeg(frame) ?: 0.0)
@@ -1203,7 +1229,7 @@ class LiftStateMachine(
                         topRunFrames = 0
                     }
 
-                    val concentricRiseCm = peakConcentricHipHeightCm - minHipHeightDuringRepCm
+                    val concentricRiseCm = (peakConcentricHipHeightCm - entryMinHipCm).coerceAtLeast(0.0)
                     val returnedNearTop = hipHeightCm >= baseHip - 10.5 ||
                         (hipAng >= 158.0 && kneeAng >= 158.0 && concentricRiseCm >= 18.0)
                     // "Settled" needs a trustworthy speed: right after losing and finding the lifter the reading looks
@@ -1662,22 +1688,24 @@ class LiftStateMachine(
         }
 
         // SEG-7: a movement that was not counted is kept as a missed rep only when it was an attempt at a rep.
-        if (counted || isMissedRepAttempt(repRomCm)) completedReps += SegmentedRep(
-            repNumber = nextNumber,
-            counted = counted,
-            isFailedRep = isFailed,
-            phaseTimestamps = phaseTimestamps,
-            eccentricDurationSec = eccentricSec,
-            concentricDurationSec = concentricSec,
-            bottomDwellSec = computeBottomDwellSec(),
-            romCm = repRomCm,
-            peakConcentricVelocityMpS = peakVel,
-            meanConcentricVelocityMpS = meanVel,
-            frames = currentRepFrames.toList(),
-            setupFrames = setupBuffer.toList()
-        )
-
-        lastRepEndTimestampMs = endFrame.timestampMs
+        val shouldRecordRep = counted || isMissedRepAttempt(repRomCm)
+        if (shouldRecordRep) {
+            completedReps += SegmentedRep(
+                repNumber = nextNumber,
+                counted = counted,
+                isFailedRep = isFailed,
+                phaseTimestamps = phaseTimestamps,
+                eccentricDurationSec = eccentricSec,
+                concentricDurationSec = concentricSec,
+                bottomDwellSec = computeBottomDwellSec(),
+                romCm = repRomCm,
+                peakConcentricVelocityMpS = peakVel,
+                meanConcentricVelocityMpS = meanVel,
+                frames = currentRepFrames.toList(),
+                setupFrames = setupBuffer.toList()
+            )
+            lastRepEndTimestampMs = endFrame.timestampMs
+        }
         readyForNextRepFromTop = isLockoutAchieved || (liftType == LiftType.DEADLIFT || liftType == LiftType.OVERHEAD_PRESS)
         if (setEndsWithThisRep) {
             currentState = SetState.SET_END

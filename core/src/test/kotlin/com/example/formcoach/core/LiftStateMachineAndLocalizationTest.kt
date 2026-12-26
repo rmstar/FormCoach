@@ -709,4 +709,192 @@ class LiftStateMachineAndLocalizationTest {
         assertEquals("Segmentation", minDesc.section)
         assertEquals("s", minDesc.unit)
     }
+
+    @Test
+    fun `M_TRIM3 SEG-2 SEG-7 single-frame upward hip blip mid-descent does not trigger false failed squat rep`() {
+        // Real case (Dec 25 set 159 rep 3, 24843 ms): a single-frame upward BlazePose hip blip early in the
+        // descent tripped the 1.5 cm ECCENTRIC->CONCENTRIC switch, and continued descent then lowered
+        // minHipHeightDuringRepCm, falsely inflating concentricRiseCm past 12 cm and firing failedMidAscent.
+        val base = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, leadInSec = 1.0, leadOutSec = 1.5)
+        )
+        // Find a frame midway down rep 3's descent and lift both hips by ~3.5 cm (so even after smoothing it's > 1.5 cm)
+        val baselineLocalized = SetLocalizer.localizeAndSegment(base, LiftType.BACK_SQUAT, 175.0, overrideScalePxPerCm = 3.5)
+        assertEquals(3, baselineLocalized.stateMachineSnapshot.repCount)
+        val rep3 = baselineLocalized.stateMachineSnapshot.completedReps[2]
+        val eccStart = rep3.phaseTimestamps.eccentricStartMs
+        val bottom = rep3.phaseTimestamps.bottomMs ?: rep3.phaseTimestamps.midPointMs
+        val midDescentTs = eccStart + ((bottom - eccStart) * 0.45).toLong()
+        val targetIdx = base.indices.minBy { abs(base[it].timestampMs - midDescentTs) }
+
+        val scale = 3.5
+        val blipShiftNorm = (4.5 * scale) / base[targetIdx].frameHeightPx.toDouble()
+        val glitched = base.mapIndexed { idx, f ->
+            if (idx == targetIdx) {
+                f.copy(
+                    imageLandmarks = f.imageLandmarks.mapIndexed { li, lm ->
+                        if (li == LandmarkIndex.LEFT_HIP.index || li == LandmarkIndex.RIGHT_HIP.index) {
+                            lm.copy(y = lm.y - blipShiftNorm)
+                        } else {
+                            lm
+                        }
+                    }
+                )
+            } else {
+                f
+            }
+        }
+
+        // Feed directly through LiftStateMachine (simulating a post-smoother 2.5 cm upward bounce mid-descent)
+        val sm = LiftStateMachine(
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = baselineLocalized.nearSide,
+            scalePxPerCm = scale,
+            profileHeightCm = 175.0,
+            requireGreenFramingToArm = false
+        )
+        val smFrames = baselineLocalized.smoothedFrames
+        val smTargetIdx = smFrames.indices.minBy { abs(smFrames[it].timestampMs - midDescentTs) }
+        val smBounceNorm = (2.5 * scale) / smFrames[smTargetIdx].frameHeightPx.toDouble()
+        for ((idx, f) in smFrames.withIndex()) {
+            val frameToFeed = if (idx == smTargetIdx) {
+                f.copy(
+                    imageLandmarks = f.imageLandmarks.mapIndexed { li, lm ->
+                        if (li == LandmarkIndex.LEFT_HIP.index || li == LandmarkIndex.RIGHT_HIP.index) {
+                            lm.copy(y = lm.y - smBounceNorm)
+                        } else {
+                            lm
+                        }
+                    }
+                )
+            } else {
+                f
+            }
+            sm.processFrame(frameToFeed)
+        }
+        sm.finalizeAtStreamEnd()
+        val smSnap = sm.snapshot()
+        assertEquals("Mid-descent bounce must not abort rep 3 as failed", 0, smSnap.failedRepCount)
+        assertEquals("All 3 squat reps must remain counted after mid-descent bounce", 3, smSnap.repCount)
+        assertEquals(
+            "lastRepEndTimestampMs must match final recorded rep",
+            smSnap.completedReps.last().phaseTimestamps.repEndMs,
+            smSnap.lastRepEndTimestampMs
+        )
+
+        // Also confirm full SetLocalizer pipeline counts all 3 reps on the glitched raw stream
+        val localized = SetLocalizer.localizeAndSegment(glitched, LiftType.BACK_SQUAT, 175.0, overrideScalePxPerCm = scale)
+        assertEquals(3, localized.stateMachineSnapshot.repCount)
+        assertEquals(0, localized.stateMachineSnapshot.failedRepCount)
+
+        // Counterexample: a genuine failed squat rep (rises meaningfully then drops back) must still be flagged failed
+        val failedSpec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 2, failedRepNumbers = setOf(2))
+        val failedRes = SetLocalizer.localizeAndSegment(
+            SyntheticLiftGenerator.generateRawFrames(failedSpec),
+            LiftType.BACK_SQUAT,
+            175.0,
+            overrideScalePxPerCm = scale
+        )
+        assertEquals("Genuine failed squat rep must still be recorded as failed", 1, failedRes.stateMachineSnapshot.failedRepCount)
+    }
+
+    @Test
+    fun `M_TRIM3 REC-2 REC-3 trailing failed squat rep keeps segMissedRepTailSec instead of 2s leadOut`() {
+        val base = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 2, failedRepNumbers = setOf(2), leadInSec = 1.0, leadOutSec = 0.0)
+        )
+        val standing = base.first { it.numPosesDetected >= 1 && it.imageLandmark(LandmarkIndex.LEFT_HIP).visibility >= 0.9 }
+        val frames = base.toMutableList()
+        var ts = frames.last().timestampMs + 33L
+        // 12 s of standing/recovery after the failed rep
+        repeat(12 * 30) {
+            frames += standing.copy(frameIndex = frames.size, timestampMs = ts, numPosesDetected = 1)
+            ts += 33L
+        }
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.BACK_SQUAT, 175.0, overrideScalePxPerCm = 3.5)
+        val lastRep = localized.stateMachineSnapshot.completedReps.last()
+        assertTrue("Last rep should be failed/incomplete", lastRep.isFailedRep || !lastRep.counted)
+        val lastEndMs = lastRep.phaseTimestamps.repEndMs
+        val expectedTailMs = (ThresholdConfig.DEFAULTS.segMissedRepTailSec * 1000.0).toLong()
+        assertTrue(
+            "Trailing failed rep must keep segMissedRepTailSec ($expectedTailMs ms) past $lastEndMs, got ${localized.requestedTrimEndRawMs}",
+            localized.requestedTrimEndRawMs >= lastEndMs + expectedTailMs - 100L
+        )
+    }
+
+    @Test
+    fun `M_TRIM3 REC-2 REC-3 rear-view squat bottom with straight 2D legs splits trim island from post-rep standing`() {
+        // Real case (FRONT_REAR squat): projected 2D leg angles stay >= 148 deg at the bottom of a missed squat,
+        // so isLiftStartPosture stays true unless hip height relative to standing is also checked.
+        val base = SyntheticLiftGenerator.generateRawFrames(
+            SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 2, leadInSec = 0.0, leadOutSec = 0.0)
+        )
+        val standing = base.first { it.numPosesDetected >= 1 && it.imageLandmark(LandmarkIndex.LEFT_HIP).visibility >= 0.9 }
+        val scale = 3.5
+        val baselineLoc = SetLocalizer.localizeAndSegment(base, LiftType.BACK_SQUAT, 175.0, overrideScalePxPerCm = scale)
+        // Construct a "rear-view bottom" frame: knees and ankles stay planted while hips/torso drop ~35 cm
+        // with collinear X (matching a FRONT_REAR squat bottom where projected 2D leg angles stay 180 deg
+        // so raw isLiftStartPosture stays true). Also give wrists/elbows shoulder height.
+        val ankleX = standing.imageLandmarks[LandmarkIndex.LEFT_ANKLE.index].x
+        val standHipY = standing.imageLandmarks[LandmarkIndex.LEFT_HIP.index].y
+        val standShY = standing.imageLandmarks[LandmarkIndex.LEFT_SHOULDER.index].y
+        val standKnY = standing.imageLandmarks[LandmarkIndex.LEFT_KNEE.index].y
+        val standAnY = standing.imageLandmarks[LandmarkIndex.LEFT_ANKLE.index].y
+        val targetHipY = (standHipY + (35.0 * scale) / standing.frameHeightPx).coerceAtMost(standAnY - 0.08)
+        val targetKnY = maxOf(standKnY, targetHipY + 0.04)
+        val targetShY = targetHipY - maxOf(0.10, (standHipY - standShY) * 0.7)
+        val rearBottomCollinear = standing.copy(
+            imageLandmarks = standing.imageLandmarks.mapIndexed { idx, lm ->
+                val newY = when (idx) {
+                    LandmarkIndex.LEFT_SHOULDER.index, LandmarkIndex.RIGHT_SHOULDER.index,
+                    LandmarkIndex.LEFT_WRIST.index, LandmarkIndex.RIGHT_WRIST.index -> targetShY
+                    LandmarkIndex.LEFT_ELBOW.index, LandmarkIndex.RIGHT_ELBOW.index -> targetShY + 0.03
+                    LandmarkIndex.LEFT_HIP.index, LandmarkIndex.RIGHT_HIP.index -> targetHipY
+                    LandmarkIndex.LEFT_KNEE.index, LandmarkIndex.RIGHT_KNEE.index -> targetKnY
+                    LandmarkIndex.LEFT_ANKLE.index, LandmarkIndex.RIGHT_ANKLE.index -> standAnY
+                    LandmarkIndex.NOSE.index -> targetShY - 0.05
+                    else -> lm.y
+                }
+                lm.copy(x = ankleX, y = newY, visibility = 0.99)
+            }
+        )
+        val probeSm = LiftStateMachine(
+            liftType = LiftType.BACK_SQUAT,
+            nearSide = baselineLoc.nearSide,
+            scalePxPerCm = scale,
+            profileHeightCm = 175.0,
+            requireGreenFramingToArm = false
+        )
+        assertTrue(
+            "Collinear rear-view bottom must still satisfy raw isLiftStartPosture " +
+                "(sh=$targetShY hip=$targetHipY kn=$targetKnY an=$standAnY standHip=$standHipY)",
+            probeSm.isLiftStartPosture(rearBottomCollinear)
+        )
+
+        val frames = base.toMutableList()
+        var ts = frames.last().timestampMs + 33L
+        // 1.5 s standing pause after rep 2, then 2.0 s missed-rep dip (world angles stay standing so
+        // LiftStateMachine does not count it as rep 3, yet hip drops 48 cm), then 2.5 s standing recovery.
+        repeat(45) {
+            frames += standing.copy(frameIndex = frames.size, timestampMs = ts)
+            ts += 33L
+        }
+        repeat(60) {
+            frames += rearBottomCollinear.copy(frameIndex = frames.size, timestampMs = ts)
+            ts += 33L
+        }
+        repeat(75) {
+            frames += standing.copy(frameIndex = frames.size, timestampMs = ts)
+            ts += 33L
+        }
+        val postStandingEndMs = frames.last().timestampMs
+
+        val localized = SetLocalizer.localizeAndSegment(frames, LiftType.BACK_SQUAT, 175.0, overrideScalePxPerCm = scale)
+        assertTrue(
+            "Separate post-dip standing island ($postStandingEndMs ms) must pull trimEnd past the missed squat " +
+                "(reps=${localized.stateMachineSnapshot.completedReps.map { "${it.counted}:${it.phaseTimestamps.repEndMs}" }}, " +
+                "trimEnd=${localized.requestedTrimEndRawMs})",
+            localized.requestedTrimEndRawMs >= postStandingEndMs
+        )
+    }
 }
