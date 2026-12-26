@@ -14,6 +14,7 @@ import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.core.state.SegmentedRep
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
+import kotlin.math.hypot
 
 @Serializable
 data class PersonalBaseline(
@@ -563,7 +564,13 @@ object RulesEngine {
 
         // DL-7: Hips rise early (from floor to bar-at-knee)
         val toKneeFrames = concFrames.filter { it.timestampMs <= ts.midPointMs }.ifEmpty { concFrames.take(concFrames.size / 2 + 1) }
-        if (toKneeFrames.size >= 2) {
+        val maxDl7Spread = thresholds.dl7MaxShoulderXDiffRatio
+        val pullShoulderSpread = if (maxDl7Spread > 0.0) medianShoulderXDiffRatio(toKneeFrames) else null
+        if (maxDl7Spread > 0.0 &&
+            (cameraViewAngle != CameraViewAngle.SIDE || (pullShoulderSpread != null && pullShoulderSpread > maxDl7Spread))
+        ) {
+            notEval += NotEvaluatedReason("DL-7", DL7_OBLIQUE_VIEW_REASON)
+        } else if (toKneeFrames.size >= 2) {
             val startF = toKneeFrames.first()
             val endKneeF = toKneeFrames.last()
             // PRD DL-7 (a): compare hip vs shoulder rise over the first 30% of the bar's travel to the knee.
@@ -1915,6 +1922,35 @@ object RulesEngine {
         if (na < 1e-4 || nc < 1e-4) return null
         val cosVal = ((bax * bcx + bay * bcy) / (na * nc)).coerceIn(-1.0, 1.0)
         return Math.toDegrees(kotlin.math.acos(cosVal))
+    }
+
+    /** DL-7 / CUE-7 (M_DL7): `not_evaluated` reason when a deadlift pull is not filmed from a true side view. */
+    const val DL7_OBLIQUE_VIEW_REASON: String = "oblique_camera_view"
+
+    /**
+     * DL-7 / CUE-7 (M_DL7): median horizontal shoulder spread `|x_L - x_R| / torsoLen` across [frames] in pixels.
+     * Separates true side-view deadlifts (`<= 0.155` in real-gym recordings) from oblique pulls (`>= 0.213`) that
+     * `FramingEvaluator.classifyViewAngle` still labels `SIDE` due to its `0.30` floor.
+     */
+    internal fun medianShoulderXDiffRatio(frames: List<PoseFrame>): Double? {
+        val ratios = ArrayList<Double>(frames.size)
+        for (f in frames) {
+            if (f.numPosesDetected <= 0 || f.imageLandmarks.size <= LandmarkIndex.RIGHT_HIP.index) continue
+            val ls = f.imageLandmark(LandmarkIndex.LEFT_SHOULDER)
+            val rs = f.imageLandmark(LandmarkIndex.RIGHT_SHOULDER)
+            val lh = f.imageLandmark(LandmarkIndex.LEFT_HIP)
+            val rh = f.imageLandmark(LandmarkIndex.RIGHT_HIP)
+            val w = f.frameWidthPx.toDouble()
+            val h = f.frameHeightPx.toDouble()
+            val torsoLenPx = hypot(
+                0.5 * (ls.x + rs.x - lh.x - rh.x) * w,
+                0.5 * (ls.y + rs.y - lh.y - rh.y) * h
+            )
+            if (torsoLenPx > 10.0) {
+                ratios += abs(ls.x - rs.x) * w / torsoLenPx
+            }
+        }
+        return if (ratios.isEmpty()) null else median(ratios)
     }
 
     private fun median(values: List<Double>): Double {

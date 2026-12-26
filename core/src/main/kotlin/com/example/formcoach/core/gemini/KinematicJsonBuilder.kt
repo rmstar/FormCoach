@@ -317,7 +317,10 @@ object KinematicJsonBuilder {
             failedReps = payload.failedReps,
             setDurationSec = payload.setDurationSec,
             reps = payload.reps.map { rep ->
-                val filteredCandidates = rep.faultFlags.filter { it.faultId in allowlist }
+                val dl7NotEvaluated = rep.notEvaluated.any { it.faultId == "DL-7" }
+                val filteredCandidates = rep.faultFlags.filter {
+                    it.faultId in allowlist && !(dl7NotEvaluated && it.faultId == "DL-7")
+                }
                 CalibratedHybridRepPayload(
                     repIndex = rep.repIndex,
                     phaseTimestamps = rep.phaseTimestamps,
@@ -326,7 +329,7 @@ object KinematicJsonBuilder {
                     maxHorizontalBarDeviationCm = rep.maxHorizontalBarDeviationCm,
                     peakConcentricVelocityMpS = rep.peakConcentricVelocityMpS,
                     meanConcentricVelocityMpS = rep.meanConcentricVelocityMpS,
-                    hipVsShoulderRiseRatio = rep.hipVsShoulderRiseRatio,
+                    hipVsShoulderRiseRatio = if (dl7NotEvaluated) null else rep.hipVsShoulderRiseRatio,
                     squatDepthRelativeToKneeCm = if (includePhoneSquatDepth) {
                         rep.keyAngles.squatDepthRelativeToKneeCm
                     } else {

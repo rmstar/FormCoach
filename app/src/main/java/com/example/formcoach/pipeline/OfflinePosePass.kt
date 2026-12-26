@@ -343,7 +343,8 @@ class OfflinePosePass(
             ?: ohpClassification?.cameraViewAngle
             ?: benchClassification?.cameraViewAngle
             ?: SquatVariantClassifier.dominantViewAngle(
-                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                frames = segmentedReps.flatMap { it.frames }.filter { it.numPosesDetected > 0 }
+                    .ifEmpty { localized.smoothedFrames.filter { it.numPosesDetected > 0 } },
                 thresholds = request.thresholds
             )
         val estimatedBoxDepthCm: Double? = squatClassification?.estimatedBoxDepthBelowKneeCm
@@ -1354,7 +1355,8 @@ class OfflinePosePass(
             ?: ohpCls?.cameraViewAngle
             ?: benchCls?.cameraViewAngle
             ?: SquatVariantClassifier.dominantViewAngle(
-                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                frames = segmentedReps.flatMap { it.frames }.filter { it.numPosesDetected > 0 }
+                    .ifEmpty { localized.smoothedFrames.filter { it.numPosesDetected > 0 } },
                 thresholds = thresholds
             )
         val storedBaseline = dao.getLatestBaselineForLiftAndVariant(liftType.name, variant.name)
@@ -2388,7 +2390,8 @@ class OfflinePosePass(
             ?: repairOhpCls?.cameraViewAngle
             ?: repairBenchCls?.cameraViewAngle
             ?: SquatVariantClassifier.dominantViewAngle(
-                frames = localized.smoothedFrames.filter { it.numPosesDetected > 0 },
+                frames = segmentedReps.flatMap { it.frames }.filter { it.numPosesDetected > 0 }
+                    .ifEmpty { localized.smoothedFrames.filter { it.numPosesDetected > 0 } },
                 thresholds = thresholds
             )
 

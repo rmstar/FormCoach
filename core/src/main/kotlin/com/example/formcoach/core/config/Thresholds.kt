@@ -236,6 +236,14 @@ data class ReviewOverlayThresholds(
     /** DL-7 (a): hip vs shoulder rise is compared over this fraction of the bar's travel to the knee (PRD). */
     val dl7EarlyBarTravelFraction: Double = 0.30,
     /**
+     * DL-7 / CUE-7 (M_DL7): max median pull-phase horizontal shoulder spread (`|x_L - x_R| / torsoLen`) allowed
+     * before suppressing `DL-7` as `oblique_camera_view` (and omitting `hip_vs_shoulder_rise_ratio` from the
+     * calibrated hybrid debrief payload). Separates true side-view deadlifts (`<= 0.155`) from oblique pulls
+     * (`>= 0.213`) that `FramingEvaluator.classifyViewAngle` still labels `SIDE` due to its `0.30` floor.
+     * `0.0` disables the oblique gate.
+     */
+    val dl7MaxShoulderXDiffRatio: Double = 0.18,
+    /**
      * DL-9 / DL-10 (CUE-7): lockout checks are only made when the hip and knee angles can be measured in at least
      * this share of the frames around the top. When the plates hide the legs at the top (every rep of an RDL), a
      * lone frame caught on the way up or down is not the lockout, and the hip the trunk angle is measured from is
@@ -1133,6 +1141,7 @@ data class ThresholdConfig(
         "vbtE1rmLvVelocityErrorMpS" to vbtE1rmLvVelocityErrorMpS,
         "vbtRpePromptFreshWindowSec" to vbtRpePromptFreshWindowSec,
         "dl7EarlyBarTravelFraction" to dl7EarlyBarTravelFraction,
+        "dl7MaxShoulderXDiffRatio" to dl7MaxShoulderXDiffRatio,
         "dl9MinMeasuredLockoutFraction" to dl9MinMeasuredLockoutFraction,
         "ovlIssuePauseSec" to ovlIssuePauseSec,
         "ovlIssueSlowMoSpeed" to ovlIssueSlowMoSpeed,
@@ -1316,6 +1325,7 @@ data class ThresholdConfig(
     val vbtRpePromptFreshWindowSec: Double get() = vbtEffort.vbtRpePromptFreshWindowSec
 
     val dl7EarlyBarTravelFraction: Double get() = reviewOverlay.dl7EarlyBarTravelFraction
+    val dl7MaxShoulderXDiffRatio: Double get() = reviewOverlay.dl7MaxShoulderXDiffRatio
     val dl9MinMeasuredLockoutFraction: Double get() = reviewOverlay.dl9MinMeasuredLockoutFraction
     val ovlIssuePauseSec: Double get() = reviewOverlay.ovlIssuePauseSec
     val ovlIssueSlowMoSpeed: Double get() = reviewOverlay.ovlIssueSlowMoSpeed
@@ -1663,6 +1673,7 @@ data class ThresholdConfig(
                 vbtMvtOhpMpS = map["vbtMvtOhpMpS"] ?: d.vbtMvtOhpMpS,
                 reviewOverlay = ReviewOverlayThresholds(
                     dl7EarlyBarTravelFraction = map["dl7EarlyBarTravelFraction"] ?: d.reviewOverlay.dl7EarlyBarTravelFraction,
+                    dl7MaxShoulderXDiffRatio = map["dl7MaxShoulderXDiffRatio"] ?: d.reviewOverlay.dl7MaxShoulderXDiffRatio,
                     dl9MinMeasuredLockoutFraction = map["dl9MinMeasuredLockoutFraction"] ?: d.reviewOverlay.dl9MinMeasuredLockoutFraction,
                     ovlIssuePauseSec = map["ovlIssuePauseSec"] ?: d.reviewOverlay.ovlIssuePauseSec,
                     ovlIssueSlowMoSpeed = map["ovlIssueSlowMoSpeed"] ?: d.reviewOverlay.ovlIssueSlowMoSpeed,
