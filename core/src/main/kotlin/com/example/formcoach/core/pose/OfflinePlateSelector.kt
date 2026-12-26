@@ -2,8 +2,11 @@ package com.example.formcoach.core.pose
 
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.PlateAnchorBox
+import com.example.formcoach.core.gemini.PlateAnchorContract
+import com.example.formcoach.core.gemini.PlateSizeResult
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -121,6 +124,12 @@ object OfflinePlateSelector {
 
     /** PLT-15: label prefix of every pick the phone found by itself ([buildOfflineAnchorBox]). */
     const val ON_DEVICE_LABEL_PREFIX: String = "on-device"
+
+    /** PLT-13 / PLT-15 (M_PSZ3, ADR 18): label prefix of an on-device box whose diameter was verified online by Gemini. */
+    const val CLOUD_SIZED_LABEL_PREFIX: String = "cloud-sized "
+
+    /** PLT-13 / M_PSZ3: max relative diameter delta to reuse early offline plate tracking without re-tracking. */
+    const val CLOUD_SIZE_FAST_PATH_REL_TOLERANCE: Double = 0.02
 
     /** PLT-15: label of a plate found on the phone and measured with the standard plate diameter. */
     const val STANDARD_PLATE_LABEL: String = "on-device 45cm plate"
@@ -282,6 +291,72 @@ object OfflinePlateSelector {
     /** PLT-15: true for a pick the phone found by itself ([buildOfflineAnchorBox]), not the cloud locator or the lifter. */
     fun isOnDeviceAnchor(anchor: PlateAnchorBox): Boolean = anchor.label.startsWith(ON_DEVICE_LABEL_PREFIX)
 
+    /** PLT-13 / M_PSZ3: true for an on-device box whose diameter was visually calibrated online by Gemini. */
+    fun isCloudSizedAnchor(anchor: PlateAnchorBox): Boolean = anchor.label.startsWith(CLOUD_SIZED_LABEL_PREFIX)
+
+    /**
+     * PLT-13 / PLT-15 / PLT-23 (M_PSZ3, ADR 18): true when [anchor] was found on-device AND does NOT carry a
+     * verified offline [PlateFaceMatcher] visual match (nor a manual, cloud-located, or already cloud-sized label).
+     * Only unverified on-device anchors are eligible for online Gemini visual sizing.
+     */
+    fun isUnverifiedOnDeviceAnchor(
+        anchor: PlateAnchorBox,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): Boolean = isOnDeviceAnchor(anchor) && PlateFaceMatcher.configuredDiameterForLabel(anchor.label, thresholds) == null
+
+    /**
+     * PLT-13 / PLT-15 / CUE-7 (M_PSZ3, ADR 18): merges a validated online Gemini [result] onto an unverified
+     * on-device [anchor], preserving D-FINE's exact box coordinates and timestamp while updating only the
+     * physical diameter, `isStandard45cm`, confidence, and label (`cloud-sized <N>cm plate (...)`).
+     * Returns null if [anchor] is not an unverified on-device anchor or [result] is `LOW` confidence / out of range.
+     */
+    fun applyCloudVisualSize(
+        anchor: PlateAnchorBox,
+        result: PlateSizeResult,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): PlateAnchorBox? {
+        if (!isUnverifiedOnDeviceAnchor(anchor, thresholds)) return null
+        val conf = result.diameterConfidence.trim().uppercase()
+        if (conf != "HIGH" && conf != "MEDIUM") return null
+        val rawDiam = result.estimatedDiameterCm
+        if (!rawDiam.isFinite() ||
+            rawDiam < PlateAnchorContract.MIN_SIZING_DIAMETER_CM ||
+            rawDiam > PlateAnchorContract.MAX_SIZING_DIAMETER_CM
+        ) return null
+        val stdCm = thresholds.pltStandardPlateDiameterCm
+        val effectiveIsStd = result.isStandard45cm || abs(rawDiam - stdCm) <= 1.0 || rawDiam > 44.9
+        val effectiveDiam = if (effectiveIsStd) stdCm else (rawDiam * 10.0).roundToInt() / 10.0
+        val desc = result.label.trim().replace(Regex("\\s+"), " ").take(48)
+        val roundedCm = effectiveDiam.roundToInt()
+        val label = if (desc.isNotEmpty()) {
+            "$CLOUD_SIZED_LABEL_PREFIX${roundedCm}cm plate ($desc)"
+        } else {
+            "$CLOUD_SIZED_LABEL_PREFIX${roundedCm}cm plate"
+        }
+        return anchor.copy(
+            isStandard45cm = effectiveIsStd,
+            label = label,
+            estimatedDiameterCm = effectiveDiam,
+            diameterConfidence = conf
+        )
+    }
+
+    /**
+     * PLT-13 / M_PSZ3: true when [oldAnchor] and [newAnchor] both have calibrated diameters that agree within
+     * [tolerance] (default 2%), allowing `measurePlate` to reuse early offline-tracked reps without re-tracking.
+     */
+    fun matchesDiameterWithinTolerance(
+        oldAnchor: PlateAnchorBox,
+        newAnchor: PlateAnchorBox,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        tolerance: Double = CLOUD_SIZE_FAST_PATH_REL_TOLERANCE
+    ): Boolean {
+        val oldCm = PlateAnchorContract.effectiveDiameterCm(oldAnchor, thresholds) ?: return false
+        val newCm = PlateAnchorContract.effectiveDiameterCm(newAnchor, thresholds) ?: return false
+        if (oldCm <= 0.0 || newCm <= 0.0) return false
+        return abs(newCm - oldCm) / max(newCm, oldCm) <= tolerance
+    }
+
     /**
      * PLT-15 / PLT-16: true when the set was measured with the lifter's standing height although a plate had been
      * found on the phone ([STANDING_HEIGHT_LABEL]). Until 2026-12-11 that happened to every plate that worked out
@@ -294,7 +369,7 @@ object OfflinePlateSelector {
     /**
      * PLT-15: a saved pick that the phone found by itself gets its ruler worked out again with the current rule
      * before it is used again, so a ruler chosen by an older rule is not carried forward. The box and its time are
-     * kept. Picks from the cloud locator and picks made by hand are returned as they are.
+     * kept. Picks from the cloud locator, cloud-sized picks (M_PSZ3), and picks made by hand are returned as they are.
      */
     fun withCurrentRuler(
         anchor: PlateAnchorBox,

@@ -455,6 +455,14 @@ data class ReviewOverlayThresholds(
     val pltEdgeClipMarginPx: Double = 1.5,
     /** PLT-22 (M_PLT9): minimum edge-clipped locked frames inside counted rep windows before dropping speed/travel and keeping rep count only. 0 disables. */
     val pltEdgeClipMinFrames: Double = 3.0,
+    /**
+     * PLT-13 / PLT-15 / PLT-16 / PLT-23 (M_PSZ3, ADR 18): when enabled (>= 0.5, default 1.0) and online
+     * (`plateDetectionMode != OFFLINE_ONLY`), sends one cyan-box-highlighted JPEG of an unverified on-device
+     * plate detection to Gemini (`plateLocatorModelId` -> `debriefModelId`, skipping Flash) to calibrate its
+     * physical outer diameter instead of assuming 45 cm. Skips manual picks, already cloud-sized picks, and
+     * plates already matched offline by [com.example.formcoach.core.pose.PlateFaceMatcher]. 0.0 disables.
+     */
+    val pltCloudVisualSizingEnabled: Double = 1.0,
     /** GEM-18: trimmed videos at or above this size (MB) use Gemini Files API resumable upload before falling back to inline. */
     val gemFilesApiMinFileMb: Double = 4.0,
     /**
@@ -1199,6 +1207,7 @@ data class ThresholdConfig(
         "pltReadDeclaredVideoColours" to pltReadDeclaredVideoColours,
         "pltEdgeClipMarginPx" to pltEdgeClipMarginPx,
         "pltEdgeClipMinFrames" to pltEdgeClipMinFrames,
+        "pltCloudVisualSizingEnabled" to pltCloudVisualSizingEnabled,
         "gemFilesApiMinFileMb" to gemFilesApiMinFileMb,
         "gemMaxPhaseStills" to gemMaxPhaseStills,
         "gemCalibratedHybridPromptEnabled" to gemCalibratedHybridPromptEnabled,
@@ -1392,6 +1401,9 @@ data class ThresholdConfig(
     val pltReadDeclaredVideoColours: Double get() = reviewOverlay.pltReadDeclaredVideoColours
     val pltEdgeClipMarginPx: Double get() = reviewOverlay.pltEdgeClipMarginPx
     val pltEdgeClipMinFrames: Double get() = reviewOverlay.pltEdgeClipMinFrames
+    val pltCloudVisualSizingEnabled: Double get() = reviewOverlay.pltCloudVisualSizingEnabled
+    /** PLT-13 / PLT-15 / PLT-16 (M_PSZ3, ADR 18): true while unverified on-device plates are visually sized online. */
+    val cloudVisualPlateSizingEnabled: Boolean get() = pltCloudVisualSizingEnabled >= 0.5
     /** PLT-20: true while the plate tracker reads a video's frames by the colour range and matrix the video declares. */
     val plateFramesReadAsDeclared: Boolean get() = pltReadDeclaredVideoColours >= 0.5
     val gemFilesApiMinFileMb: Double get() = reviewOverlay.gemFilesApiMinFileMb
@@ -1731,6 +1743,8 @@ data class ThresholdConfig(
                         ?: d.reviewOverlay.pltReadDeclaredVideoColours,
                     pltEdgeClipMarginPx = map["pltEdgeClipMarginPx"] ?: d.reviewOverlay.pltEdgeClipMarginPx,
                     pltEdgeClipMinFrames = map["pltEdgeClipMinFrames"] ?: d.reviewOverlay.pltEdgeClipMinFrames,
+                    pltCloudVisualSizingEnabled = map["pltCloudVisualSizingEnabled"]
+                        ?: d.reviewOverlay.pltCloudVisualSizingEnabled,
                     gemFilesApiMinFileMb = map["gemFilesApiMinFileMb"] ?: d.reviewOverlay.gemFilesApiMinFileMb,
                     gemMaxPhaseStills = map["gemMaxPhaseStills"] ?: d.reviewOverlay.gemMaxPhaseStills,
                     gemCalibratedHybridPromptEnabled = map["gemCalibratedHybridPromptEnabled"]

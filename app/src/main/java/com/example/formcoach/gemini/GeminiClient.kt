@@ -21,6 +21,9 @@ import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.gemini.PlateLocatorRequest
 import com.example.formcoach.core.gemini.PlateLocatorResponse
+import com.example.formcoach.core.gemini.PlateSizeRequest
+import com.example.formcoach.core.gemini.PlateSizeResponse
+import com.example.formcoach.core.gemini.PlateSizeResult
 import com.example.formcoach.core.gemini.PostRepEnrichmentContract
 import com.example.formcoach.core.gemini.PostRepEnrichmentDto
 import com.example.formcoach.core.gemini.PreviousSetContext
@@ -217,6 +220,9 @@ interface GeminiClient {
 
     /** PLT-1: locates the barbell's closest 45 cm weight plate on a single JPEG frame. */
     suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse
+
+    /** PLT-13 / PLT-23 (M_PSZ3, ADR 18): visually estimates the diameter (cm) of a cyan-highlighted plate box. */
+    suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse
 }
 
 object RulesOnlyReportBuilder {
@@ -1360,6 +1366,80 @@ class RealGeminiClient(
         )
     }
 
+    override suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse = withContext(Dispatchers.IO) {
+        val startMs = clock.nowMs()
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isBlank()) {
+            return@withContext PlateSizeResponse(
+                result = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = 0L,
+                failureReason = "no_api_key"
+            )
+        }
+        val jpegBase64 = Base64.getEncoder().encodeToString(request.annotatedJpegBytes)
+        val payload = PlateAnchorContract.buildSizingRequestPayload(request.liftType, request.anchorBox, jpegBase64)
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val plateHttp = httpClient.newBuilder()
+            .readTimeout(35L, TimeUnit.SECONDS)
+            .build()
+        val retryDelaysMs = listOf(1_500L, 3_500L)
+        var lastReason = "unknown_error"
+        for (attempt in 1..3) {
+            try {
+                // SEC-1: API key in header, never in URL
+                val httpRequest = Request.Builder()
+                    .url("$baseUrl/models/${request.modelId}:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .post(payload.toString().toRequestBody(mediaType))
+                    .build()
+                val outcome: PlateSizeResponse? = plateHttp.newCall(httpRequest).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        lastReason = "http_${response.code}"
+                        android.util.Log.w("GeminiClient", "sizeBarbellPlate(set=${request.setId}, attempt=$attempt): $lastReason")
+                        if (attempt < 3 && (response.code == 429 || response.code >= 500)) null
+                        else PlateSizeResponse(
+                            result = null,
+                            usedGemini = true,
+                            modelUsed = request.modelId,
+                            latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                            failureReason = lastReason
+                        )
+                    } else {
+                        val (parsed, usage) = PlateAnchorContract.parseSizingEnvelopeReply(body)
+                        if (parsed == null) {
+                            android.util.Log.w("GeminiClient", "sizeBarbellPlate(set=${request.setId}): no_valid_plate_size body=${body.take(300)}")
+                        }
+                        PlateSizeResponse(
+                            result = parsed,
+                            usedGemini = true,
+                            modelUsed = request.modelId,
+                            latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                            usageMetadata = usage,
+                            failureReason = if (parsed == null) "no_valid_plate_size" else null
+                        )
+                    }
+                }
+                if (outcome != null) return@withContext outcome
+                delay(retryDelaysMs.getOrElse(attempt - 1) { 3_500L })
+            } catch (e: Exception) {
+                lastReason = "${e::class.java.simpleName}: ${e.message}"
+                android.util.Log.w("GeminiClient", "sizeBarbellPlate(set=${request.setId}, attempt=$attempt): $lastReason")
+                if (attempt == 3) break
+                delay(retryDelaysMs.getOrElse(attempt - 1) { 3_500L })
+            }
+        }
+        PlateSizeResponse(
+            result = null,
+            usedGemini = false,
+            modelUsed = request.modelId,
+            latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+            failureReason = lastReason
+        )
+    }
+
     private fun extractCandidateTextAndUsage(rawEnvelopeJson: String): Pair<String, UsageMetadata> {
         return try {
             val root = json.parseToJsonElement(rawEnvelopeJson).jsonObject
@@ -1475,6 +1555,9 @@ class RecordingGeminiClient(
 
     override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse =
         delegate.locateBarbellPlate(request)
+
+    override suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse =
+        delegate.sizeBarbellPlate(request)
 }
 
 enum class FakeGeminiBehavior {
@@ -1537,6 +1620,49 @@ class FakeGeminiClient(
     var simulatedPlateFailureByModel: Map<String, String> = emptyMap()
     var plateLocatorCallCount: Int = 0
         private set
+
+    // PLT-13 / M_PSZ3: single-frame box-guided barbell plate visual sizer.
+    val recordedPlateSizeRequests = mutableListOf<PlateSizeRequest>()
+    var simulatedPlateSizeResult: PlateSizeResult? = null
+    var simulatedPlateSizeFailureReason: String? = null
+    /** Optional per-model failure injection for testing Hydrogen -> Helium fallback (skipping Flash). */
+    var simulatedPlateSizeFailureByModel: Map<String, String> = emptyMap()
+    var plateSizeCallCount: Int = 0
+        private set
+
+    override suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse {
+        plateSizeCallCount += 1
+        recordedPlateSizeRequests += request
+        val reason = simulatedPlateSizeFailureByModel[request.modelId] ?: simulatedPlateSizeFailureReason
+        reason?.let { r ->
+            return PlateSizeResponse(
+                result = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = 120L,
+                failureReason = r
+            )
+        }
+        val simulated = simulatedPlateSizeResult
+        return if (simulated == null) {
+            PlateSizeResponse(
+                result = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = 120L,
+                failureReason = "no_simulated_plate_size"
+            )
+        } else {
+            PlateSizeResponse(
+                result = simulated,
+                usedGemini = true,
+                modelUsed = request.modelId,
+                latencyMs = 180L,
+                usageMetadata = UsageMetadata(promptTokenCount = 1520, candidatesTokenCount = 48, thoughtsTokenCount = 180),
+                failureReason = null
+            )
+        }
+    }
 
     override suspend fun locateBarbellPlate(request: PlateLocatorRequest): PlateLocatorResponse {
         plateLocatorCallCount += 1

@@ -1,6 +1,8 @@
 package com.example.formcoach
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
@@ -19,6 +21,7 @@ import com.example.formcoach.core.gemini.AiRepTime
 import com.example.formcoach.core.gemini.IssueTimestampRangeDto
 import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.PlateAnchorContract
+import com.example.formcoach.core.gemini.PlateSizeResult
 import com.example.formcoach.core.gemini.PlateCountAgreement
 import com.example.formcoach.core.gemini.SetAnalysisReason
 import com.example.formcoach.core.gemini.SetAnalysisSource
@@ -48,6 +51,7 @@ import com.example.formcoach.gemini.FakeGeminiBehavior
 import com.example.formcoach.gemini.FakeGeminiClient
 import com.example.formcoach.gemini.GeminiClient
 import com.example.formcoach.gemini.RealGeminiClient
+import com.example.formcoach.pipeline.AndroidVideoPlateTrackRunner
 import com.example.formcoach.pipeline.OfflinePlateDetector
 import com.example.formcoach.pipeline.OfflinePosePass
 import com.example.formcoach.pipeline.PlateTrackRunner
@@ -63,6 +67,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -1745,5 +1750,229 @@ class RemeasureFromPlateRobolectricTest {
         assertEquals(0, afterOff.countOnlyReps)
         assertEquals(SetAnalysisSource.PLATE_TRACKED.name, afterOff.analysisSource)
         settingsRepo.updateThreshold("pltEdgeClipMarginPx", 1.5)
+    }
+
+    @Test
+    fun `M_PSZ3 online sizing reuses early reps on 45cm, re-tracks once on non-45cm preserving box, logs usage, and skips re-query`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, leadOutSec = 0.6)
+        val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val dao = database.dao()
+
+        // 1. Confirmed 45 cm bumper: zero re-tracking (trackCalls == 1), box preserved, label upgraded, no re-query.
+        val scene45 = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val raw45 = scene45.plateAt(scene45.firstTurnFrame, null, false, ThresholdConfig.DEFAULTS)
+        val fake45 = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeResult = PlateSizeResult(true, 45.0, "HIGH", "45 cm Olympic bumper plate")
+        }
+        val pass45 = passFor(scene45, fake45)
+        val bundle45 = recordOffline(
+            pass45, frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_45cm.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals("45 cm confirmation must reuse earlyPlate reps without re-tracking", 1, scene45.trackCalls)
+        assertEquals(1, fake45.plateSizeCallCount)
+        assertEquals("gemini-4-hydrogen", fake45.recordedPlateSizeRequests.single().modelId)
+        val saved45Anchor = PlateAnchorContract.decode(dao.getSetById(bundle45.setId)!!.aiPlateBoxJson)!!
+        assertEquals("cloud-sized 45cm plate (45 cm Olympic bumper plate)", saved45Anchor.label)
+        assertTrue(saved45Anchor.isStandard45cm)
+        assertEquals(45.0, saved45Anchor.estimatedDiameterCm!!, 1e-6)
+        assertEquals(raw45.left, saved45Anchor.left, 0.0)
+        assertEquals(raw45.top, saved45Anchor.top, 0.0)
+        assertEquals(raw45.right, saved45Anchor.right, 0.0)
+        assertEquals(raw45.bottom, saved45Anchor.bottom, 0.0)
+        assertEquals(raw45.timestampMs, saved45Anchor.timestampMs)
+        val reps45 = dao.getRepsForSet(bundle45.setId).filter { it.counted }
+        assertEquals(3, reps45.size)
+
+        // 2. Non-45 cm plate (22.5 cm HIGH): re-tracks once (trackCalls == 2), keeps exact box, halves ROM & speed, logs ledger.
+        val sceneSmall = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val fakeSmall = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeResult = PlateSizeResult(false, 22.5, "HIGH", "10 lb white change plate")
+        }
+        val passSmall = passFor(sceneSmall, fakeSmall)
+        val bundleSmall = recordOffline(
+            passSmall, frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_225mm.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals("Non-45 cm discovery must re-track once after earlyPlate", 2, sceneSmall.trackCalls)
+        assertEquals(1, fakeSmall.plateSizeCallCount)
+        assertEquals(0, fakeSmall.plateLocatorCallCount)
+        val savedSmallAnchor = PlateAnchorContract.decode(dao.getSetById(bundleSmall.setId)!!.aiPlateBoxJson)!!
+        assertEquals("cloud-sized 23cm plate (10 lb white change plate)", savedSmallAnchor.label)
+        assertFalse(savedSmallAnchor.isStandard45cm)
+        assertEquals(22.5, savedSmallAnchor.estimatedDiameterCm!!, 1e-6)
+        assertEquals(raw45.left, savedSmallAnchor.left, 0.0)
+        assertEquals(raw45.top, savedSmallAnchor.top, 0.0)
+        assertEquals(raw45.right, savedSmallAnchor.right, 0.0)
+        assertEquals(raw45.bottom, savedSmallAnchor.bottom, 0.0)
+
+        val repsSmall = dao.getRepsForSet(bundleSmall.setId).filter { it.counted }
+        assertEquals(3, repsSmall.size)
+        val meanRom45 = reps45.map { it.romCm }.average()
+        val meanRomSmall = repsSmall.map { it.romCm }.average()
+        val meanVel45 = reps45.map { it.meanVelocityMpS }.average()
+        val meanVelSmall = repsSmall.map { it.meanVelocityMpS }.average()
+        assertEquals("22.5 cm ROM should be half of 45 cm ROM", meanRom45 * 0.5, meanRomSmall, 1.5)
+        assertEquals("22.5 cm velocity should be half of 45 cm velocity", meanVel45 * 0.5, meanVelSmall, 0.04)
+
+        val ledger = settingsRepo.usageLedgerFlow.first()
+        val sizerEntry = ledger.firstOrNull {
+            it.setId == bundleSmall.setId && it.mode == "plate_sizer" && it.trigger == "plate_sizer"
+        }
+        assertNotNull("Expected plate_sizer usage ledger entry", sizerEntry)
+        assertEquals("gemini-4-hydrogen", sizerEntry!!.modelId)
+        assertEquals(1520, sizerEntry.promptTokens)
+
+        // Subsequent re-measure on already cloud-sized anchor makes 0 additional sizeBarbellPlate calls.
+        val remeasureMsg = passSmall.trackPlateForExistingSet(bundleSmall.setId)
+        assertNull("Re-measure should succeed cleanly: $remeasureMsg", remeasureMsg)
+        assertEquals("Already cloud-sized anchor must not be re-queried", 1, fakeSmall.plateSizeCallCount)
+    }
+
+    @Test
+    fun `M_PSZ3 falls back Hydrogen to Helium skipping Flash and enforces offline, toggle, PlateFaceMatcher, LOW, and no_api_key guards`() = runBlocking {
+        val spec = SyntheticSetSpec(liftType = LiftType.BACK_SQUAT, repCount = 3, leadOutSec = 0.6)
+        val frames = SyntheticLiftGenerator.generateRawFrames(spec)
+        val dao = database.dao()
+
+        // 1. Hydrogen 503 -> Helium succeeds, never tries Flash.
+        val sceneFb = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val fakeFb = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeFailureByModel = mapOf("gemini-4-hydrogen" to "http_503")
+            simulatedPlateSizeResult = PlateSizeResult(false, 22.5, "HIGH", "10 lb white change plate")
+        }
+        val bundleFb = recordOffline(
+            passFor(sceneFb, fakeFb), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_fallback.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals(
+            listOf("gemini-4-hydrogen", "gemini-helium"),
+            fakeFb.recordedPlateSizeRequests.map { it.modelId }
+        )
+        assertFalse(fakeFb.recordedPlateSizeRequests.any { it.modelId.contains("flash") })
+        assertEquals(
+            "cloud-sized 23cm plate (10 lb white change plate)",
+            PlateAnchorContract.decode(dao.getSetById(bundleFb.setId)!!.aiPlateBoxJson)!!.label
+        )
+
+        // 2. OFFLINE_ONLY -> 0 calls, offline anchor preserved.
+        val sceneOff = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val fakeOff = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeResult = PlateSizeResult(false, 22.5, "HIGH", "10 lb")
+        }
+        val bundleOff = recordOffline(
+            passFor(sceneOff, fakeOff), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_offline.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY,
+            mode = PlateDetectionMode.OFFLINE_ONLY
+        )
+        assertEquals(0, fakeOff.plateSizeCallCount)
+        assertEquals(OfflinePlateSelector.STANDARD_PLATE_LABEL, PlateAnchorContract.decode(dao.getSetById(bundleOff.setId)!!.aiPlateBoxJson)!!.label)
+
+        // 3. pltCloudVisualSizingEnabled = 0.0 -> 0 calls, offline anchor preserved.
+        val sceneDis = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val fakeDis = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeResult = PlateSizeResult(false, 22.5, "HIGH", "10 lb")
+        }
+        val bundleDis = recordOffline(
+            passFor(sceneDis, fakeDis), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_disabled.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY,
+            thresholds = ThresholdConfig.DEFAULTS.withOverride("pltCloudVisualSizingEnabled", 0.0)
+        )
+        assertEquals(0, fakeDis.plateSizeCallCount)
+        assertEquals(OfflinePlateSelector.STANDARD_PLATE_LABEL, PlateAnchorContract.decode(dao.getSetById(bundleDis.setId)!!.aiPlateBoxJson)!!.label)
+
+        // 4. PlateFaceMatcher-matched Kensui 5 lb -> 0 calls, matcher label preserved.
+        val sceneKensui = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th ->
+                PlateFaceMatcher.applyCalibration(plateAt(firstTurnFrame, null, false, th), th)
+            }
+        }
+        val fakeKensui = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeResult = PlateSizeResult(false, 31.8, "HIGH", "wrong")
+        }
+        val bundleKensui = recordOffline(
+            passFor(sceneKensui, fakeKensui), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_kensui.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals(0, fakeKensui.plateSizeCallCount)
+        assertEquals(PlateFaceMatcher.LABEL, PlateAnchorContract.decode(dao.getSetById(bundleKensui.setId)!!.aiPlateBoxJson)!!.label)
+
+        // 5. LOW confidence -> offline anchor kept untouched, zero re-tracking.
+        val sceneLow = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val fakeLow = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeResult = PlateSizeResult(false, 22.5, "LOW", "blurry")
+        }
+        val bundleLow = recordOffline(
+            passFor(sceneLow, fakeLow), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_low.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals(1, sceneLow.trackCalls)
+        assertEquals(OfflinePlateSelector.STANDARD_PLATE_LABEL, PlateAnchorContract.decode(dao.getSetById(bundleLow.setId)!!.aiPlateBoxJson)!!.label)
+
+        // 6. no_api_key -> breaks after first model without retrying fallback.
+        val sceneNoKey = PlateScene(frames, ::shoulderY).apply {
+            finderAnswer = { _, _, th -> plateAt(firstTurnFrame, null, false, th) }
+        }
+        val fakeNoKey = FakeGeminiClient().apply {
+            simulatedObservedRepCount = 3
+            simulatedPlateSizeFailureReason = "no_api_key"
+        }
+        recordOffline(
+            passFor(sceneNoKey, fakeNoKey), frames, LiftType.BACK_SQUAT, LiftVariant.HIGH_BAR, spec.scalePxPerCm,
+            "psz3_nokey.mp4",
+            uploadPolicy = UploadPolicy.WIFI_ONLY
+        )
+        assertEquals(1, fakeNoKey.plateSizeCallCount)
+        assertEquals(1, sceneNoKey.trackCalls)
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun `M_PSZ3 drawPlateBoxOverlay draws cyan stroke outside anchor box without modifying interior center`() {
+        val bg = Color.rgb(80, 90, 100)
+        val src = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888).apply { eraseColor(bg) }
+        val box = PlateAnchorBox(1_000L, left = 0.25, top = 0.30, right = 0.75, bottom = 0.70, isStandard45cm = true)
+        val annotated = AndroidVideoPlateTrackRunner.drawPlateBoxOverlay(src, box)
+        try {
+            assertEquals(200, annotated.width)
+            assertEquals(300, annotated.height)
+            assertEquals("Interior center pixel must stay unmodified", bg, annotated.getPixel(100, 150))
+            assertEquals("Source bitmap must not be mutated", bg, src.getPixel(100, 88))
+            val strip = (80..91).map { y -> y to Integer.toHexString(annotated.getPixel(100, y)) }
+            val hasCyanOutsideTop = (80..91).any { y ->
+                val p = annotated.getPixel(100, y)
+                Color.red(p) < 50 && Color.green(p) > 200 && Color.blue(p) > 200
+            }
+            assertTrue("Expected bright cyan stroke just outside top edge of box; strip=$strip", hasCyanOutsideTop)
+        } finally {
+            annotated.recycle()
+            src.recycle()
+        }
     }
 }

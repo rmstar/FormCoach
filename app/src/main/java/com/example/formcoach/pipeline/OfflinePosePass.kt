@@ -43,6 +43,7 @@ import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.gemini.PlateCountAgreement
 import com.example.formcoach.core.gemini.PlateCountVerdict
 import com.example.formcoach.core.gemini.PlateLocatorRequest
+import com.example.formcoach.core.gemini.PlateSizeRequest
 import com.example.formcoach.core.gemini.PoseFpsStats
 import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.gemini.SquatDepthContext
@@ -2960,14 +2961,106 @@ class OfflinePosePass(
         fallbackAnchorJson: String? = null,
         earlier: PlateMeasurement? = null
     ): PlateMeasurement {
-        // A usable track is final input to the vote. A missed search only needs another pass if
-        // the review added a new rep window or enabled the cloud locator. Never retry offline alone.
+        if (thresholds.pltEnabled < 0.5) return earlier ?: PlateMeasurement(cachedAnchorJson, "disabled")
+        if (videoFile == null || !videoFile.exists()) return earlier ?: PlateMeasurement(cachedAnchorJson, "missing_video")
+
+        val canCloudSize = allowCloudLocator &&
+            thresholds.cloudVisualPlateSizingEnabled &&
+            settings.plateDetectionMode != PlateDetectionMode.OFFLINE_ONLY
+
+        // PLT-13 / PLT-15 / PLT-23 (M_PSZ3, ADR 18): visually calibrate the physical diameter of an unverified
+        // on-device D-FINE plate box (keeping D-FINE's exact box coordinates so cloud never jumps to a rack or
+        // far plate). Skips manual picks, already cloud-sized picks, and offline PlateFaceMatcher matches.
+        suspend fun tryCloudSize(candidate: PlateAnchorBox): PlateAnchorBox? {
+            if (!canCloudSize) return null
+            if (!OfflinePlateSelector.isUnverifiedOnDeviceAnchor(candidate, thresholds)) return null
+            val client = geminiClient ?: return null
+            val jpegBytes = plateTrackRunner.extractAnnotatedAnchorJpegBytes(videoFile, candidate, clipOriginRawMs)
+                ?: return null
+            val candidateModels = PlateAnchorContract.sizingCandidateModels(
+                plateLocatorModelId = settings.plateLocatorModelId,
+                debriefModelId = settings.debriefModelId
+            )
+            for (modelId in candidateModels) {
+                val resp = runCatching {
+                    client.sizeBarbellPlate(
+                        PlateSizeRequest(
+                            setId = setId,
+                            liftType = liftType,
+                            modelId = modelId,
+                            anchorBox = candidate,
+                            annotatedJpegBytes = jpegBytes
+                        )
+                    )
+                }.onFailure {
+                    android.util.Log.w("OfflinePosePass", "sizeBarbellPlate($modelId) threw on set=$setId", it)
+                }.getOrNull() ?: continue
+                if (resp.usedGemini && resp.usageMetadata.promptTokenCount > 0) {
+                    val est = CostEstimator(settings.tokenCalibrationMultiplier)
+                    val cost = est.calculateActualCostUsd(resp.modelUsed, resp.usageMetadata)
+                    settingsRepository?.recordDetailedGeminiUsage(
+                        entry = UsageLedgerEntry(
+                            setId = setId,
+                            sessionId = sessionId,
+                            timestampMs = nowMs,
+                            modelId = resp.modelUsed,
+                            mode = "plate_sizer",
+                            estimatedInputTokens = resp.usageMetadata.promptTokenCount,
+                            promptTokens = resp.usageMetadata.promptTokenCount,
+                            candidatesTokens = resp.usageMetadata.candidatesTokenCount,
+                            thoughtsTokens = resp.usageMetadata.thoughtsTokenCount,
+                            cachedTokens = resp.usageMetadata.cachedContentTokenCount,
+                            costUsd = cost,
+                            timeToSummaryMs = resp.latencyMs,
+                            latencyMs = resp.latencyMs,
+                            trigger = "plate_sizer",
+                            attempts = 1,
+                            attemptMs = listOf(resp.latencyMs)
+                        ),
+                        calibratedMultiplier = null
+                    )
+                }
+                val sized = resp.result?.let { OfflinePlateSelector.applyCloudVisualSize(candidate, it, thresholds) }
+                if (sized != null) {
+                    android.util.Log.i(
+                        "OfflinePosePass",
+                        "PlateSize(set=$setId, model=$modelId): ${candidate.label} -> ${sized.label} (${sized.diameterConfidence})"
+                    )
+                    return sized
+                }
+                if (resp.failureReason == "no_api_key") break
+                android.util.Log.w(
+                    "OfflinePosePass",
+                    "sizeBarbellPlate($modelId) gave no accepted size on set=$setId (${resp.failureReason}); trying fallback"
+                )
+            }
+            return null
+        }
+
+        // A usable track is final input to the vote. If early offline staging found an unverified on-device
+        // plate box and online sizing is now allowed, calibrate its diameter once: matching diameters reuse
+        // early reps with zero re-tracking; non-45 cm discoveries re-track once with the calibrated ruler.
+        var preSizedAnchor: PlateAnchorBox? = null
         if (earlier != null) {
             val canAskLocator = allowCloudLocator && earlier.anchorJson == null
-            if (earlier.reps.isNotEmpty() || (aiRepTimesRaw.isEmpty() && !canAskLocator)) return earlier
+            if (earlier.reps.isNotEmpty()) {
+                if (!earlier.edgeClipped && canCloudSize) {
+                    val earlyAnchor = PlateAnchorContract.decode(earlier.anchorJson)
+                    if (earlyAnchor != null) {
+                        val sized = tryCloudSize(earlyAnchor)
+                        if (sized != null) {
+                            if (OfflinePlateSelector.matchesDiameterWithinTolerance(earlyAnchor, sized, thresholds)) {
+                                return earlier.copy(anchorJson = PlateAnchorContract.encode(sized))
+                            }
+                            preSizedAnchor = sized
+                        }
+                    }
+                }
+                if (preSizedAnchor == null) return earlier
+            } else if (aiRepTimesRaw.isEmpty() && !canAskLocator) {
+                return earlier
+            }
         }
-        if (thresholds.pltEnabled < 0.5) return PlateMeasurement(cachedAnchorJson, "disabled")
-        if (videoFile == null || !videoFile.exists()) return PlateMeasurement(cachedAnchorJson, "missing_video")
 
         // PLT-14 / PLT-15 / PLT-16: every pick that was found automatically (saved earlier, on-device, or by the
         // cloud locator) must not be the lifter and must not be bigger than any plate. A hand-made pick is kept.
@@ -2995,9 +3088,11 @@ class OfflinePosePass(
         // A pick that did not yield a wave may still work with the AI's new rep windows.
         val savedPick = earlier?.anchorJson ?: cachedAnchorJson
         val savedAnchor = PlateAnchorContract.decode(savedPick)?.ifPlausible("saved")
-        var anchor = savedAnchor?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
+        var anchor = preSizedAnchor
+            ?: savedAnchor?.let { OfflinePlateSelector.withCurrentRuler(it, poseScaleNormPerCm, poseSizeReliable, thresholds) }
         var anchorJson = when {
             anchor == null -> null
+            preSizedAnchor != null -> PlateAnchorContract.encode(anchor)
             anchor == savedAnchor -> savedPick
             else -> PlateAnchorContract.encode(anchor)
         }
@@ -3166,7 +3261,14 @@ class OfflinePosePass(
                 PlateAnchorContract.encode(foundAnchor)
             }
         }
-        val resolvedAnchor = anchor ?: return PlateMeasurement(cachedAnchorJson, "no_valid_plate_box")
+        var resolvedAnchor = anchor ?: return PlateMeasurement(cachedAnchorJson, "no_valid_plate_box")
+        if (preSizedAnchor == null && canCloudSize) {
+            val sized = tryCloudSize(resolvedAnchor)
+            if (sized != null) {
+                resolvedAnchor = sized
+                anchorJson = PlateAnchorContract.encode(sized)
+            }
+        }
 
         val tracked = runCatching {
             plateTrackRunner.trackPlate(

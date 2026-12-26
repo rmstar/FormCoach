@@ -1426,4 +1426,107 @@ class GeminiContractIntegrationTest {
         assertTrue(legacyInspText.contains(builder.LEGACY_KINEMATICS_HEADER))
         assertTrue(legacyInspJson.contains("\"calibratedHybridPrompt\":false"))
     }
+
+    @Test
+    fun `M_PSZ3 RealGeminiClient and RecordingGeminiClient sizeBarbellPlate wire contract, retries, no_api_key, and LOW rejection`() = runBlocking {
+        val anchor = com.example.formcoach.core.gemini.PlateAnchorBox(
+            timestampMs = 3_200L,
+            left = 0.20,
+            top = 0.25,
+            right = 0.40,
+            bottom = 0.50,
+            isStandard45cm = true,
+            label = "on-device 45cm plate",
+            estimatedDiameterCm = 45.0,
+            diameterConfidence = "HIGH"
+        )
+        val sizeReq = com.example.formcoach.core.gemini.PlateSizeRequest(
+            setId = 99L,
+            liftType = LiftType.BENCH_PRESS,
+            modelId = ModelAndAppSettings.DEFAULT_PLATE_LOCATOR_MODEL_ID,
+            anchorBox = anchor,
+            annotatedJpegBytes = byteArrayOf(1, 2, 3, 4)
+        )
+
+        // 1. HTTP 503 on attempt 1 -> retry -> HTTP 200 valid plate size + UsageMetadata; verify headers & payload
+        var attempts = 0
+        var capturedKeyHeader: String? = null
+        var capturedUrl: String? = null
+        var capturedBody: JsonObject? = null
+        val retryHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                attempts += 1
+                val r = chain.request()
+                capturedKeyHeader = r.header("x-goog-api-key")
+                capturedUrl = r.url.toString()
+                val buf = okio.Buffer()
+                r.body?.writeTo(buf)
+                capturedBody = Json.parseToJsonElement(buf.readUtf8()).jsonObject
+                if (attempts == 1) {
+                    Response.Builder()
+                        .request(r).protocol(Protocol.HTTP_1_1).code(503).message("Unavailable")
+                        .body("""{"error":"busy"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    val reply = """{"candidates":[{"content":{"parts":[{"text":"{\"is_standard_45cm\":false,\"estimated_diameter_cm\":22.5,\"diameter_confidence\":\"HIGH\",\"label\":\"10 lb white change plate\"}"}]}}],"usageMetadata":{"promptTokenCount":1610,"candidatesTokenCount":42,"thoughtsTokenCount":140}}"""
+                    Response.Builder()
+                        .request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(reply.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            })
+            .build()
+        val real = RealGeminiClient(
+            apiKeyProvider = { "secret_psz3_key" },
+            clock = FakeClock(50_000L),
+            httpClient = retryHttp,
+            baseUrl = "https://example.invalid/v1beta"
+        )
+        val recording = RecordingGeminiClient(real, File(tempDir, "psz3_rec"))
+        val okResp = recording.sizeBarbellPlate(sizeReq)
+        assertEquals(2, attempts)
+        assertTrue(okResp.usedGemini)
+        assertNull(okResp.failureReason)
+        assertEquals("gemini-4-hydrogen", okResp.modelUsed)
+        assertEquals(22.5, okResp.result!!.estimatedDiameterCm, 1e-6)
+        assertEquals("HIGH", okResp.result!!.diameterConfidence)
+        assertEquals(1610, okResp.usageMetadata.promptTokenCount)
+        assertEquals("secret_psz3_key", capturedKeyHeader)
+        assertFalse(capturedUrl!!.contains("secret_psz3_key"))
+        assertEquals("OFF", capturedBody!!["cacheControl"]!!.jsonObject["mode"]!!.jsonPrimitive.content)
+        val imgPart = capturedBody!!["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject
+        assertEquals("MEDIA_RESOLUTION_HIGH", imgPart["mediaResolution"]!!.jsonObject["level"]!!.jsonPrimitive.content)
+
+        // 2. LOW confidence -> no_valid_plate_size (usedGemini = true so usage is still tracked)
+        val lowHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val reply = """{"candidates":[{"content":{"parts":[{"text":"{\"is_standard_45cm\":false,\"estimated_diameter_cm\":22.5,\"diameter_confidence\":\"LOW\",\"label\":\"blurry\"}"}]}}],"usageMetadata":{"promptTokenCount":1500,"candidatesTokenCount":30}}"""
+                Response.Builder()
+                    .request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(reply.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+        val lowResp = RealGeminiClient({ "k" }, FakeClock(), lowHttp, "https://example.invalid/v1beta")
+            .sizeBarbellPlate(sizeReq)
+        assertTrue(lowResp.usedGemini)
+        assertNull(lowResp.result)
+        assertEquals("no_valid_plate_size", lowResp.failureReason)
+        assertEquals(1500, lowResp.usageMetadata.promptTokenCount)
+
+        // 3. Blank API key -> no_api_key with zero HTTP calls
+        var noKeyCalls = 0
+        val noKeyHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor {
+                noKeyCalls += 1
+                error("HTTP must not be called when API key is blank")
+            })
+            .build()
+        val noKeyResp = RealGeminiClient({ "   " }, FakeClock(), noKeyHttp, "https://example.invalid/v1beta")
+            .sizeBarbellPlate(sizeReq)
+        assertEquals(0, noKeyCalls)
+        assertFalse(noKeyResp.usedGemini)
+        assertNull(noKeyResp.result)
+        assertEquals("no_api_key", noKeyResp.failureReason)
+    }
 }

@@ -1,6 +1,10 @@
 package com.example.formcoach.pipeline
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -36,6 +40,17 @@ interface PlateTrackRunner {
         anchorTimestampRawMs: Long,
         clipOriginRawMs: Long
     ): ByteArray?
+
+    /**
+     * PLT-13 / PLT-23 (M_PSZ3, ADR 18): Decodes the exact frame at [anchorBox.timestampMs] (`OPTION_CLOSEST`),
+     * scaled up to <= 1024 px long edge, and draws a crisp cyan rectangle with a dark contrast halo outside
+     * [anchorBox] so online Gemini visual sizing inspects the exact D-FINE plate without jumping to another plate.
+     */
+    fun extractAnnotatedAnchorJpegBytes(
+        videoFile: File,
+        anchorBox: PlateAnchorBox,
+        clipOriginRawMs: Long
+    ): ByteArray? = extractAnchorJpegBytes(videoFile, anchorBox.timestampMs, clipOriginRawMs)
 
     /**
      * PLT-10: Scans the video on-device at ~2 fps (tiny ~90p frames) to locate the active motion
@@ -109,6 +124,8 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
     private const val TAG = "VideoPlateTrackRunner"
     private const val ANCHOR_MAX_EDGE_PX = 768
     private const val ANCHOR_JPEG_QUALITY = 88
+    private const val SIZING_MAX_EDGE_PX = 1024
+    private const val SIZING_JPEG_QUALITY = 90
     private const val BACKWARD_CHUNK_MS = 1_500L
     private const val MAX_FULL_SCAN_DURATION_MS = 90_000L
     private const val SMALL_PLATE_HEIGHT_FRAC_THRESHOLD = 0.08
@@ -174,6 +191,88 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             }
         } catch (t: Throwable) {
             Log.w(TAG, "extractAnchorJpegBytes failed for ${videoFile.name}", t)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * PLT-13 / PLT-23 (M_PSZ3, ADR 18): Draws a dark contrast halo and bright cyan rectangle slightly outside
+     * [anchorBox] on [source] (leaving the interior plate face untouched) and returns a new mutable bitmap.
+     */
+    fun drawPlateBoxOverlay(source: Bitmap, anchorBox: PlateAnchorBox): Bitmap {
+        val annotated = source.copy(Bitmap.Config.ARGB_8888, true)
+        val w = annotated.width.toFloat()
+        val h = annotated.height.toFloat()
+        val strokePx = (max(w, h) * 0.005f).coerceIn(3f, 8f)
+        val haloPx = strokePx + 3f
+        // Expand outward by half the halo stroke so the interior plate face and rim pixels stay unmodified.
+        val inset = -haloPx * 0.5f
+        val rect = RectF(
+            ((anchorBox.left.toFloat() * w) + inset).coerceIn(haloPx * 0.5f, w - haloPx * 0.5f),
+            ((anchorBox.top.toFloat() * h) + inset).coerceIn(haloPx * 0.5f, h - haloPx * 0.5f),
+            ((anchorBox.right.toFloat() * w) - inset).coerceIn(haloPx * 0.5f, w - haloPx * 0.5f),
+            ((anchorBox.bottom.toFloat() * h) - inset).coerceIn(haloPx * 0.5f, h - haloPx * 0.5f)
+        )
+        val canvas = Canvas(annotated)
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(220, 0, 0, 0)
+            strokeWidth = haloPx
+        }
+        val cyanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.rgb(0, 255, 255)
+            strokeWidth = strokePx
+        }
+        canvas.drawRect(rect, haloPaint)
+        canvas.drawRect(rect, cyanPaint)
+        return annotated
+    }
+
+    override fun extractAnnotatedAnchorJpegBytes(
+        videoFile: File,
+        anchorBox: PlateAnchorBox,
+        clipOriginRawMs: Long
+    ): ByteArray? {
+        if (!videoFile.exists() || videoFile.length() < 1024L) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val metaW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1080
+            val metaH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dispW = if (rot == 90 || rot == 270) metaH else metaW
+            val dispH = if (rot == 90 || rot == 270) metaW else metaH
+            val scale = (SIZING_MAX_EDGE_PX.toDouble() / max(dispW, dispH).coerceAtLeast(1)).coerceAtMost(1.0)
+            val targetW = (dispW * scale).roundToInt().coerceAtLeast(160)
+            val targetH = (dispH * scale).roundToInt().coerceAtLeast(160)
+
+            val clipMs = (anchorBox.timestampMs - clipOriginRawMs)
+                .coerceIn(0L, (durMs - 33L).coerceAtLeast(0L))
+            val raw = retriever.getScaledFrameAtTime(
+                clipMs * 1000L,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+                targetW,
+                targetH
+            ) ?: retriever.getFrameAtTime(clipMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: return null
+            val annotated = try {
+                drawPlateBoxOverlay(raw, anchorBox)
+            } finally {
+                raw.recycle()
+            }
+            try {
+                val baos = ByteArrayOutputStream()
+                annotated.compress(Bitmap.CompressFormat.JPEG, SIZING_JPEG_QUALITY, baos)
+                baos.toByteArray()
+            } finally {
+                annotated.recycle()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "extractAnnotatedAnchorJpegBytes failed for ${videoFile.name}", t)
             null
         } finally {
             runCatching { retriever.release() }
