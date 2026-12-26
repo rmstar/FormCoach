@@ -65,8 +65,8 @@ object TrackingCheck {
 
     const val GOOD_MESSAGE = "Tracking looks good."
     const val SQUAT_SIDE_ON_MESSAGE =
-        "I can see you standing. From the side, the plates may hide you as you squat. " +
-            "Check that your hips and knees stay visible at the bottom."
+        "I can see you standing. From the side, the plates may hide you as you squat, " +
+            "so a 45 degree front angle works best for live cues. Post-set review will still run."
     const val OHP_LOW_HEADROOM_MESSAGE =
         "I can see you, but there isn't enough room above your head for the press. " +
             "Step back or tilt the phone up so the plates stay in the picture."
@@ -90,9 +90,16 @@ object TrackingCheck {
 
     fun isSeen(frame: PoseFrame, part: TrackedPart, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS): Boolean {
         if (frame.numPosesDetected < 1) return false
-        return listOf(part.left, part.right).any { index ->
+        val minVis = thresholds.frmTrackingCheckMinVisibility
+        // M_TRK1: dark shoes/low ankles in side-view racks often report higher heel visibility than ankle visibility.
+        val indices = if (part == TrackedPart.FEET) {
+            listOf(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE, LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL)
+        } else {
+            listOf(part.left, part.right)
+        }
+        return indices.any { index ->
             val lm = frame.imageLandmark(index)
-            lm.visibility >= thresholds.minLandmarkVisibility && lm.x in 0.0..1.0 && lm.y in 0.0..1.0
+            lm.visibility >= minVis && lm.x in 0.0..1.0 && lm.y in 0.0..1.0
         }
     }
 
@@ -120,11 +127,17 @@ object TrackingCheck {
         }
         val hidden = seen.filterValues { it < minSeen }.entries.sortedBy { it.value }.map { it.key }
         if (hidden.isNotEmpty()) {
+            val tracked = window.filter { it.numPosesDetected > 0 }
+            val dominantView = if (tracked.isNotEmpty()) {
+                SquatVariantClassifier.dominantViewAngle(tracked, thresholds)
+            } else {
+                null
+            }
             return TrackingCheckResult(
                 TrackingCheckVerdict.PARTS_HIDDEN,
                 hidden,
                 seen,
-                partsHiddenMessage(hidden)
+                beforeSetPartsHiddenMessage(hidden, liftType, dominantView)
             )
         }
         // TRK-3: seeing a standing lifter from the side does not guarantee visibility at depth.
@@ -257,8 +270,24 @@ object TrackingCheck {
             if (frames.isEmpty()) 0.0 else frames.count { isSeen(it, part, thresholds) }.toDouble() / frames.size
         }
 
-    /** "I can't see your knees. Something may be in the way." (TRK-2, TRK-6, TRK-7) */
+    /** "I can't see your knees. Something may be in the way." (TRK-6 mid-set counting-only notice) */
     fun partsHiddenMessage(parts: List<TrackedPart>): String = "I can't see your ${spokenList(parts)}. $SOMETHING_IN_THE_WAY"
+
+    /**
+     * TRK-2 / TRK-3 (M_TRK1): clarifies that "Coach, check camera" measures live on-device joint tracking
+     * (not pixel readability for post-set review) and suggests a ~45° front angle on pure side-on squats.
+     */
+    fun beforeSetPartsHiddenMessage(
+        parts: List<TrackedPart>,
+        liftType: LiftType,
+        viewAngle: CameraViewAngle?
+    ): String = if (liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.SIDE) {
+        "Live tracking can't lock onto your ${spokenList(parts)} from the side. " +
+            "Post-set review can still work, or try a 45 degree front angle."
+    } else {
+        "Live tracking can't lock onto your ${spokenList(parts)}. " +
+            "Post-set review can still work, or move what's in the way."
+    }
 
     /** "knees", "knees and feet", "hands, hips and knees". */
     internal fun spokenList(parts: List<TrackedPart>): String {

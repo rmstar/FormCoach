@@ -50,11 +50,17 @@ class TrackingCheckTest {
     private val lenientJson = Json { ignoreUnknownKeys = true }
     private val knees = arrayOf(LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE)
     private val ankles = arrayOf(LandmarkIndex.LEFT_ANKLE, LandmarkIndex.RIGHT_ANKLE)
+    private val heels = arrayOf(LandmarkIndex.LEFT_HEEL, LandmarkIndex.RIGHT_HEEL)
+    private val feet = arrayOf(
+        LandmarkIndex.LEFT_ANKLE,
+        LandmarkIndex.RIGHT_ANKLE,
+        LandmarkIndex.LEFT_HEEL,
+        LandmarkIndex.RIGHT_HEEL
+    )
 
     // ---- Before the set (TRK-1..3) ----
 
-    private val sideSquatMessage = "I can see you standing. From the side, the plates may hide you as you squat. " +
-        "Check that your hips and knees stay visible at the bottom."
+    private val sideSquatMessage = TrackingCheck.SQUAT_SIDE_ON_MESSAGE
 
     @Test
     fun `TRK-3 a visible side squat gets a caveat without failing the camera check`() {
@@ -149,15 +155,19 @@ class TrackingCheckTest {
 
     @Test
     fun beforeSet_hiddenParts_areNamedInPlainWords() {
-        val frames = startPosition(LiftType.BACK_SQUAT).map { it.hiding(*knees, *ankles) }
+        val frames = startPosition(LiftType.BACK_SQUAT).map { it.hiding(*knees, *feet) }
         val result = TrackingCheck.evaluateBeforeSet(frames, LiftType.BACK_SQUAT)
         assertEquals(TrackingCheckVerdict.PARTS_HIDDEN, result.verdict)
         assertEquals(listOf(TrackedPart.KNEES, TrackedPart.FEET), result.hiddenParts)
-        assertEquals("I can't see your knees and feet. Something may be in the way.", result.message)
+        assertEquals(
+            "Live tracking can't lock onto your knees and feet from the side. " +
+                "Post-set review can still work, or try a 45 degree front angle.",
+            result.message
+        )
 
         val bench = startPosition(LiftType.BENCH_PRESS).map { it.hiding(LandmarkIndex.LEFT_ELBOW, LandmarkIndex.RIGHT_ELBOW) }
         assertEquals(
-            "I can't see your elbows. Something may be in the way.",
+            "Live tracking can't lock onto your elbows. Post-set review can still work, or move what's in the way.",
             TrackingCheck.evaluateBeforeSet(bench, LiftType.BENCH_PRESS).message
         )
         assertEquals("hands, hips and knees", TrackingCheck.spokenList(listOf(TrackedPart.HANDS, TrackedPart.HIPS, TrackedPart.KNEES)))
@@ -166,10 +176,10 @@ class TrackingCheckTest {
     @Test
     fun beforeSet_onlyThePartsTheLiftNeedsAreRequired() {
         // The plates normally hide the feet in a side-on deadlift: that is not a problem for the deadlift...
-        val noFeet = startPosition(LiftType.DEADLIFT).map { it.hiding(*ankles) }
+        val noFeet = startPosition(LiftType.DEADLIFT).map { it.hiding(*feet) }
         assertEquals(TrackingCheckVerdict.GOOD, TrackingCheck.evaluateBeforeSet(noFeet, LiftType.DEADLIFT).verdict)
-        // ...but it is for the squat, whose depth is judged from the legs.
-        val squatNoFeet = startPosition(LiftType.BACK_SQUAT).map { it.hiding(*ankles) }
+        // ...but it is for the squat, whose setup and stance checks use the legs.
+        val squatNoFeet = startPosition(LiftType.BACK_SQUAT).map { it.hiding(*feet) }
         assertEquals(listOf(TrackedPart.FEET), TrackingCheck.evaluateBeforeSet(squatNoFeet, LiftType.BACK_SQUAT).hiddenParts)
         assertTrue(TrackedPart.FEET !in TrackingCheck.requiredParts(LiftType.DEADLIFT))
         assertTrue(TrackedPart.ELBOWS in TrackingCheck.requiredParts(LiftType.BENCH_PRESS))
@@ -181,9 +191,14 @@ class TrackingCheckTest {
         val frame = startPosition(LiftType.BACK_SQUAT).first()
         assertTrue(TrackingCheck.isSeen(frame.hiding(LandmarkIndex.LEFT_KNEE), TrackedPart.KNEES))
         assertTrue(!TrackingCheck.isSeen(frame.hiding(*knees), TrackedPart.KNEES))
+        // M_TRK1: visible heel still counts FEET as seen when dark shoes/ankles drop out.
+        assertTrue(TrackingCheck.isSeen(frame.hiding(*ankles), TrackedPart.FEET))
+        assertTrue(TrackingCheck.isSeen(frame.hiding(*heels), TrackedPart.FEET))
+        assertTrue(!TrackingCheck.isSeen(frame.hiding(*feet), TrackedPart.FEET))
+        val footIdx = feet.map { it.index }.toSet()
         val feetBelowThePicture = frame.copy(
             imageLandmarks = frame.imageLandmarks.mapIndexed { i, lm ->
-                if (i == LandmarkIndex.LEFT_ANKLE.index || i == LandmarkIndex.RIGHT_ANKLE.index) lm.copy(y = 1.08) else lm
+                if (i in footIdx) lm.copy(y = 1.08) else lm
             }
         )
         assertTrue(!TrackingCheck.isSeen(feetBelowThePicture, TrackedPart.FEET))
@@ -287,14 +302,50 @@ class TrackingCheckTest {
         for ((key, expected) in mapOf(
             "frmTrackingCheckWindowSec" to 2.0,
             "frmTrackingCheckMinSeenFraction" to 0.8,
+            "frmTrackingCheckMinVisibility" to 0.5,
             "frmTrackingCheckMinFrames" to 10.0,
             "frmFirstRepMaxLostFraction" to 0.25
         )) {
             assertEquals("$key is listed under Framing", "Framing", descriptors[key]?.section)
             assertEquals(expected, descriptors[key]!!.defaultValue, 1e-9)
         }
+        assertEquals("ratio", descriptors["frmTrackingCheckMinVisibility"]?.unit)
+        val roundTripped = ThresholdConfig.fromMap(ThresholdConfig.DEFAULTS.toMap() + ("frmTrackingCheckMinVisibility" to 0.42))
+        assertEquals(0.42, roundTripped.frmTrackingCheckMinVisibility, 1e-9)
+        assertEquals(0.42, ThresholdConfig.fromMap(roundTripped.toMap()).frmTrackingCheckMinVisibility, 1e-9)
         assertTrue(ModelAndAppSettings().firstRepTrackingCheckEnabled)
         val older = lenientJson.decodeFromString(ModelAndAppSettings.serializer(), """{"voiceCommandsEnabled":true}""")
         assertTrue(older.firstRepTrackingCheckEnabled)
+    }
+
+    @Test
+    fun `M_TRK1 borderline knee visibility 0_55 passes at 0_5 default and fails when raised to 0_6`() {
+        val borderline = startPosition(LiftType.BACK_SQUAT).map { frame ->
+            frame.copy(
+                imageLandmarks = frame.imageLandmarks.mapIndexed { i, lm ->
+                    if (i == LandmarkIndex.LEFT_KNEE.index || i == LandmarkIndex.RIGHT_KNEE.index) {
+                        lm.copy(visibility = 0.55)
+                    } else {
+                        lm
+                    }
+                }
+            )
+        }
+        assertEquals(TrackingCheckVerdict.GOOD, TrackingCheck.evaluateBeforeSet(borderline, LiftType.BACK_SQUAT).verdict)
+        val legacyStrict = ThresholdConfig.DEFAULTS.withOverride("frmTrackingCheckMinVisibility", 0.6)
+        val strictRes = TrackingCheck.evaluateBeforeSet(borderline, LiftType.BACK_SQUAT, legacyStrict)
+        assertEquals(TrackingCheckVerdict.PARTS_HIDDEN, strictRes.verdict)
+        assertEquals(listOf(TrackedPart.KNEES), strictRes.hiddenParts)
+    }
+
+    @Test
+    fun `M_TRK1 rear-view squat hidden parts keeps non-side wording without 45 degree prompt`() {
+        val rearHidden = startPosition(LiftType.BACK_SQUAT, viewAngle = CameraViewAngle.FRONT_REAR).map { it.hiding(*knees) }
+        val res = TrackingCheck.evaluateBeforeSet(rearHidden, LiftType.BACK_SQUAT)
+        assertEquals(TrackingCheckVerdict.PARTS_HIDDEN, res.verdict)
+        assertEquals(
+            "Live tracking can't lock onto your knees. Post-set review can still work, or move what's in the way.",
+            res.message
+        )
     }
 }

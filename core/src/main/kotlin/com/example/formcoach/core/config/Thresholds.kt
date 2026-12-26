@@ -271,6 +271,8 @@ data class ReviewOverlayThresholds(
     val frmTrackingCheckWindowSec: Double = 2.0,
     /** TRK-2: a body part the lift needs must be seen in at least this share of those frames. */
     val frmTrackingCheckMinSeenFraction: Double = 0.8,
+    /** TRK-2/TRK-4 (M_TRK1): minimum landmark visibility (0..1) for a joint to count as seen in the tracking check. */
+    val frmTrackingCheckMinVisibility: Double = 0.5,
     /** TRK-2/TRK-4: with fewer camera frames than this the check does not give a verdict. */
     val frmTrackingCheckMinFrames: Double = 10.0,
     /** TRK-4: after the first rep, a warning is spoken when a needed part was lost in at least this share of the rep. */
@@ -1152,6 +1154,7 @@ data class ThresholdConfig(
         "ovlFilmingCueBenchMaxSeenFraction" to ovlFilmingCueBenchMaxSeenFraction,
         "frmTrackingCheckWindowSec" to frmTrackingCheckWindowSec,
         "frmTrackingCheckMinSeenFraction" to frmTrackingCheckMinSeenFraction,
+        "frmTrackingCheckMinVisibility" to frmTrackingCheckMinVisibility,
         "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
         "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
         "frmStartNotFoundNoticeSec" to frmStartNotFoundNoticeSec,
@@ -1336,6 +1339,7 @@ data class ThresholdConfig(
     val ovlFilmingCueBenchMaxSeenFraction: Double get() = reviewOverlay.ovlFilmingCueBenchMaxSeenFraction
     val frmTrackingCheckWindowSec: Double get() = reviewOverlay.frmTrackingCheckWindowSec
     val frmTrackingCheckMinSeenFraction: Double get() = reviewOverlay.frmTrackingCheckMinSeenFraction
+    val frmTrackingCheckMinVisibility: Double get() = reviewOverlay.frmTrackingCheckMinVisibility
     val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
     val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
     val frmStartNotFoundNoticeSec: Double get() = reviewOverlay.frmStartNotFoundNoticeSec
@@ -1684,6 +1688,7 @@ data class ThresholdConfig(
                     ovlFilmingCueBenchMaxSeenFraction = map["ovlFilmingCueBenchMaxSeenFraction"] ?: d.reviewOverlay.ovlFilmingCueBenchMaxSeenFraction,
                     frmTrackingCheckWindowSec = map["frmTrackingCheckWindowSec"] ?: d.reviewOverlay.frmTrackingCheckWindowSec,
                     frmTrackingCheckMinSeenFraction = map["frmTrackingCheckMinSeenFraction"] ?: d.reviewOverlay.frmTrackingCheckMinSeenFraction,
+                    frmTrackingCheckMinVisibility = map["frmTrackingCheckMinVisibility"] ?: d.reviewOverlay.frmTrackingCheckMinVisibility,
                     frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
                     frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
                     frmStartNotFoundNoticeSec = map["frmStartNotFoundNoticeSec"] ?: d.reviewOverlay.frmStartNotFoundNoticeSec,

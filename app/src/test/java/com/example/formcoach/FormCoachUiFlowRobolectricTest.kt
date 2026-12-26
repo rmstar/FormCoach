@@ -967,8 +967,7 @@ class FormCoachUiFlowRobolectricTest {
             composeRule.onAllNodesWithTag("tracking_check_result").fetchSemanticsNodes().isNotEmpty()
         }
         // The file-source preview shows a standing side squat. Speak and display the same caution once.
-        val expectedCheck = "I can see you standing. From the side, the plates may hide you as you squat. " +
-            "Check that your hips and knees stay visible at the bottom."
+        val expectedCheck = com.example.formcoach.core.pose.TrackingCheck.SQUAT_SIDE_ON_MESSAGE
         assertEquals(listOf(expectedCheck), fakeCuePlayer.playedCues.map { it.text })
         composeRule.onNodeWithText(expectedCheck).assertIsDisplayed()
         composeRule.onNodeWithText("Tracking looks good.").assertDoesNotExist()

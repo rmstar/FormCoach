@@ -442,7 +442,12 @@ class LiveStartAndNoticesTest {
         // The knees are hidden: a squat cannot be started or counted
         val kneesHidden = standing.withVisibility(0.1, LandmarkIndex.LEFT_KNEE, LandmarkIndex.RIGHT_KNEE)
         val hidden = run(app(LiftType.BACK_SQUAT), held(kneesHidden, seconds = 8.0))
-        assertEquals(listOf("I can't see your knees. Something may be in the way."), hidden.spoken.map { it.text })
+        val expectedKneesMsg = TrackingCheck.beforeSetPartsHiddenMessage(
+            listOf(com.example.formcoach.core.pose.TrackedPart.KNEES),
+            LiftType.BACK_SQUAT,
+            com.example.formcoach.core.pose.FramingEvaluator.classifyViewAngle(kneesHidden)
+        )
+        assertEquals(listOf(expectedKneesMsg), hidden.spoken.map { it.text })
 
         // Everything is in view, but a lifter standing upright is not at the start of a deadlift
         val wrongLift = run(app(LiftType.DEADLIFT), held(standing, seconds = 8.0))
