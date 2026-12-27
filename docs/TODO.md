@@ -33,6 +33,9 @@
 - [x] **Reuse Per-Frame Scratch Arrays & Template Stats in `BarbellPlateTracker.stepFrame` (`M_PLT11`, 2026-12-26, `PLT-2` / `PLT-8`):**
   - Reused grow-only `pmapScratch`, fixed `fineGridScratch` (81 floats), and `ellOffScratch` (keyed on `roiW`), cached per-direction `TemplateStats` (pre-centered `DoubleArray` updated only on `init`, `trackBackward` reset, and `bestScore >= 0.62f` blends), and switched `scoreAt`'s `iSum` to exact `Long`. (Confirmed `extractRgbPatch` is already init-only.)
   - Verified 100% bit-exact rep parity on Pixel 9 (`3/3` identical hashes across `M_FRM3`/`M_PLT10`/`M_PLT11`, both `M_PLT10` and `M_PLT11` 100% `Dozing`, DB/DataStore untouched): Java `deltaPeak` dropped **`+54.7/+39.8/+61.7 → +21.2/+25.7/+28.9 MiB`** (`-35%` to `-61%` vs. `M_PLT10`, **`-66%` to `-70%` vs. `M_FRM3`**), tracker peak `PSS` flattened to **`377.1–379.9 MiB`** (`-60.8 MiB` vs. `M_FRM3`), process `VmHWM` fell to **`595.9 MiB`**, and 3-clip `track` fell modestly **`63.2 → 60.8 s` (`-3.8%`)**.
+- [x] **Fix Plate-Tracked `Up Time` / `Down Time` Swallowing Standing Rests (`M_PLT12`, 2026-12-26, `PLT-3` / `PLT-9`):**
+  - Added symmetric outward `BarbellPlateTracker.findPlateauIndex` across `segmentRepsFromYCm` and `extractReps` (controlled by named Settings thresholds `pltWavePlateauMinRomFraction = 0.88`, `pltWavePlateauMaxVelCmPerS = 6.0`, `pltWavePlateauHoldSec = 0.20`; any `0.0` disables), moving standing/rack rests into `pauseAfterSec` and anchoring `lockoutMs` at first plateau arrival rather than a subsequent breath-brace or re-rack spike.
+  - Compiled 1:1 replay across `416` saved `PLATE_TRACKED` reps (`0` dropped): `BACK_SQUAT` `conc > 3.5 s` **`44 → 0`**, `ecc > 4.5 s` **`6 → 0`** (e.g. `set 163` `6.50/6.23/3.00 → 1.80/2.13/2.53 s`), plus rescued RDL last-rep re-rack shrugs (`set 136` R6 `0.17 → 0.57 m/s`, `set 158` R5 `0.31 → 0.67 m/s`) and OHP rack pauses (`set 133` R1 `0.05 → 0.62 m/s`).
 
 ---
 

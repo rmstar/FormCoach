@@ -401,6 +401,12 @@ data class ReviewOverlayThresholds(
     val pltWaveMinRepDurationMs: Double = 650.0,
     /** PLT-9: a plate-wave rep whose movement lasts longer than this (ms) is rejected; standing time around it does not count. */
     val pltWaveMaxRepDurationMs: Double = 16000.0,
+    /** PLT-3/PLT-9: minimum fraction of the arm's excursion from the turning point before searching for a resting plateau (`0.0` disables). */
+    val pltWavePlateauMinRomFraction: Double = 0.88,
+    /** PLT-3/PLT-9: maximum vertical progress speed (cm/s) toward the extremum to treat as a resting plateau (`0.0` disables). */
+    val pltWavePlateauMaxVelCmPerS: Double = 6.0,
+    /** PLT-3/PLT-9: hold window (s) over which vertical progress stays at or below [pltWavePlateauMaxVelCmPerS] (`0.0` disables). */
+    val pltWavePlateauHoldSec: Double = 0.20,
     /** PLT-14: minimum D-FINE sigmoid confidence score to consider an offline plate detection. */
     val pltOfflineMinScore: Double = 0.25,
     /** PLT-14: minimum local frame-diff motion energy (0..255) required to reject stationary rack plates. */
@@ -1214,6 +1220,9 @@ data class ThresholdConfig(
         "pltWaveMinRomFractionOfP75" to pltWaveMinRomFractionOfP75,
         "pltWaveMinRepDurationMs" to pltWaveMinRepDurationMs,
         "pltWaveMaxRepDurationMs" to pltWaveMaxRepDurationMs,
+        "pltWavePlateauMinRomFraction" to pltWavePlateauMinRomFraction,
+        "pltWavePlateauMaxVelCmPerS" to pltWavePlateauMaxVelCmPerS,
+        "pltWavePlateauHoldSec" to pltWavePlateauHoldSec,
         "pltOfflineMinScore" to pltOfflineMinScore,
         "pltOfflineMinMotionEnergy" to pltOfflineMinMotionEnergy,
         "pltOfflineEarlyExitScore" to pltOfflineEarlyExitScore,
@@ -1413,6 +1422,9 @@ data class ThresholdConfig(
     val pltWaveMinRomFractionOfP75: Double get() = reviewOverlay.pltWaveMinRomFractionOfP75
     val pltWaveMinRepDurationMs: Double get() = reviewOverlay.pltWaveMinRepDurationMs
     val pltWaveMaxRepDurationMs: Double get() = reviewOverlay.pltWaveMaxRepDurationMs
+    val pltWavePlateauMinRomFraction: Double get() = reviewOverlay.pltWavePlateauMinRomFraction
+    val pltWavePlateauMaxVelCmPerS: Double get() = reviewOverlay.pltWavePlateauMaxVelCmPerS
+    val pltWavePlateauHoldSec: Double get() = reviewOverlay.pltWavePlateauHoldSec
     val pltOfflineMinScore: Double get() = reviewOverlay.pltOfflineMinScore
     val pltOfflineMinMotionEnergy: Double get() = reviewOverlay.pltOfflineMinMotionEnergy
     val pltOfflineEarlyExitScore: Double get() = reviewOverlay.pltOfflineEarlyExitScore
@@ -1761,6 +1773,9 @@ data class ThresholdConfig(
                     pltWaveMinRomFractionOfP75 = map["pltWaveMinRomFractionOfP75"] ?: d.reviewOverlay.pltWaveMinRomFractionOfP75,
                     pltWaveMinRepDurationMs = map["pltWaveMinRepDurationMs"] ?: d.reviewOverlay.pltWaveMinRepDurationMs,
                     pltWaveMaxRepDurationMs = map["pltWaveMaxRepDurationMs"] ?: d.reviewOverlay.pltWaveMaxRepDurationMs,
+                    pltWavePlateauMinRomFraction = map["pltWavePlateauMinRomFraction"] ?: d.reviewOverlay.pltWavePlateauMinRomFraction,
+                    pltWavePlateauMaxVelCmPerS = map["pltWavePlateauMaxVelCmPerS"] ?: d.reviewOverlay.pltWavePlateauMaxVelCmPerS,
+                    pltWavePlateauHoldSec = map["pltWavePlateauHoldSec"] ?: d.reviewOverlay.pltWavePlateauHoldSec,
                     pltOfflineMinScore = map["pltOfflineMinScore"] ?: d.reviewOverlay.pltOfflineMinScore,
                     pltOfflineMinMotionEnergy = map["pltOfflineMinMotionEnergy"] ?: d.reviewOverlay.pltOfflineMinMotionEnergy,
                     pltOfflineEarlyExitScore = map["pltOfflineEarlyExitScore"] ?: d.reviewOverlay.pltOfflineEarlyExitScore,

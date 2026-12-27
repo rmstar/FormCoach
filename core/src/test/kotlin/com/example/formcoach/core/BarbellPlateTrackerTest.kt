@@ -813,4 +813,254 @@ class BarbellPlateTrackerTest {
             assertEquals("radius=$radius repeated trackBackward must match identically", firstRun, secondRun)
         }
     }
+
+    @Test
+    fun `PLT-3 plateau thresholds are surfaced under Plate Tracking, round-trip, and disable at zero`() {
+        val defaults = ThresholdConfig.DEFAULTS
+        assertEquals(0.88, defaults.pltWavePlateauMinRomFraction, 1e-9)
+        assertEquals(6.0, defaults.pltWavePlateauMaxVelCmPerS, 1e-9)
+        assertEquals(0.20, defaults.pltWavePlateauHoldSec, 1e-9)
+        val expectedUnits = mapOf(
+            "pltWavePlateauMinRomFraction" to "ratio",
+            "pltWavePlateauMaxVelCmPerS" to "cm/s",
+            "pltWavePlateauHoldSec" to "s"
+        )
+        for ((key, unit) in expectedUnits) {
+            val desc = ThresholdConfig.DESCRIPTORS.single { it.key == key }
+            assertEquals("Plate Tracking", desc.section)
+            assertEquals(unit, desc.unit)
+        }
+        val custom = ThresholdConfig.fromMap(
+            defaults.toMap() + mapOf(
+                "pltWavePlateauMinRomFraction" to 0.90,
+                "pltWavePlateauMaxVelCmPerS" to 4.5,
+                "pltWavePlateauHoldSec" to 0.25
+            )
+        )
+        assertEquals(0.90, custom.pltWavePlateauMinRomFraction, 1e-9)
+        assertEquals(4.5, custom.pltWavePlateauMaxVelCmPerS, 1e-9)
+        assertEquals(0.25, custom.pltWavePlateauHoldSec, 1e-9)
+
+        // Setting any of the three to 0.0 restores legacy global-extremum behavior (includes brace spike).
+        val pieces = listOf(
+            Triple(0.0, 0.0, 500L),
+            Triple(0.0, 65.0, 1_800L),
+            Triple(65.0, 0.0, 1_600L),
+            Triple(0.0, 2.5, 3_500L),   // standing rest dipping 2.5 cm below lockout
+            Triple(2.5, -4.0, 600L),    // pre-rep breath/brace spike +4 cm above lockout
+            Triple(-4.0, 65.0, 1_800L),
+            Triple(65.0, 0.0, 1_600L),
+            Triple(0.0, 0.0, 500L)
+        )
+        val samples = platePath(2.0, pieces)
+        val endMs = samples.last().timestampMs + 33L
+        for (disableKey in expectedUnits.keys) {
+            val disabled = defaults.withOverride(disableKey, 0.0)
+            val res = BarbellPlateTracker.extractReps(
+                samples = samples,
+                liftType = LiftType.BACK_SQUAT,
+                plateHeightPx = 90,
+                isStandard45cm = true,
+                timeMapping = RecordingTimeMapping(0L, endMs, RestCompressionTable.identity(endMs)),
+                thresholds = disabled,
+                preferWaveSegmentation = true
+            )
+            assertEquals(2, res.reps.size)
+            assertTrue("expected legacy Up Time > 4.5s when $disableKey=0, got ${res.reps[0].durations.concentricSec}", res.reps[0].durations.concentricSec > 4.5)
+        }
+    }
+
+    @Test
+    fun `PLT-3 squat standing rest with pre-rep brace spike moves into pauseAfterSec and preserves monotonic Up Time`() {
+        // Mirrors Dec 25 set 163: 3 reps slowing from 1.5s -> 1.9s -> 2.4s ascent, with 4 s standing rests
+        // dipping 2.5 cm and bracing +4 cm right before reps 1, 2, and 3.
+        val pieces = listOf(
+            Triple(-4.0, -4.0, 300L),   // early stand tall peak before rep 1
+            Triple(-4.0, 0.0, 500L),
+            Triple(0.0, 2.0, 4_500L),   // 4.5 s opening stand
+            Triple(2.0, 0.0, 400L),
+            // Rep 1 (fast ascent: 1.5 s)
+            Triple(0.0, 65.0, 1_700L),
+            Triple(65.0, 65.0, 150L),
+            Triple(65.0, 0.0, 1_500L),
+            // Rest + brace spike before Rep 2
+            Triple(0.0, 2.5, 3_600L),
+            Triple(2.5, -4.0, 600L),
+            Triple(-4.0, 0.0, 200L),
+            // Rep 2 (medium ascent: 1.9 s)
+            Triple(0.0, 65.0, 1_700L),
+            Triple(65.0, 65.0, 150L),
+            Triple(65.0, 0.0, 1_900L),
+            // Rest + brace spike before Rep 3
+            Triple(0.0, 2.5, 3_600L),
+            Triple(2.5, -4.0, 600L),
+            Triple(-4.0, 0.0, 200L),
+            // Rep 3 (slow ascent: 2.4 s, immediate finish)
+            Triple(0.0, 65.0, 1_700L),
+            Triple(65.0, 65.0, 150L),
+            Triple(65.0, 0.0, 2_400L),
+            Triple(0.0, 0.0, 600L)
+        )
+        val samples = platePath(2.0, pieces)
+        val endMs = samples.last().timestampMs + 33L
+        val res = BarbellPlateTracker.extractReps(
+            samples = samples,
+            liftType = LiftType.BACK_SQUAT,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, endMs, RestCompressionTable.identity(endMs)),
+            preferWaveSegmentation = true
+        )
+        assertTrue("expected usable result, got ${res.rejectionReason}", res.usable)
+        assertEquals(3, res.reps.size)
+        val r1 = res.reps[0]
+        val r2 = res.reps[1]
+        val r3 = res.reps[2]
+        assertTrue("R1 Up Time should exclude rest, got ${r1.durations.concentricSec}", r1.durations.concentricSec in 0.9..2.0)
+        assertTrue("R2 Up Time should exclude rest, got ${r2.durations.concentricSec}", r2.durations.concentricSec in 1.2..2.4)
+        assertTrue("R3 Up Time should exclude rest, got ${r3.durations.concentricSec}", r3.durations.concentricSec in 1.6..2.9)
+        assertTrue("Up Time should increase as speed slows: ${r1.durations.concentricSec}, ${r2.durations.concentricSec}, ${r3.durations.concentricSec}",
+            r1.durations.concentricSec < r2.durations.concentricSec && r2.durations.concentricSec < r3.durations.concentricSec)
+        assertTrue("R1 Down Time should exclude 4.5 s opening stand, got ${r1.durations.eccentricSec}", r1.durations.eccentricSec in 1.0..2.4)
+        assertTrue("R1 pauseAfterSec should capture ~4 s rest, got ${r1.durations.pauseAfterSec}", r1.durations.pauseAfterSec >= 3.0)
+        assertTrue("R2 pauseAfterSec should capture ~4 s rest, got ${r2.durations.pauseAfterSec}", r2.durations.pauseAfterSec >= 3.0)
+        for (rep in res.reps) {
+            assertTrue("ROM should ignore +4 cm brace spike, got ${rep.romCm}", rep.romCm in 62.0..67.5)
+            val pt = rep.phaseTimestamps
+            assertTrue(pt.repStartMs <= pt.bottomMs!!)
+            assertTrue(pt.bottomMs!! <= pt.concentricStartMs)
+            assertTrue(pt.concentricStartMs <= pt.lockoutMs)
+            assertTrue(pt.lockoutMs <= pt.repEndMs)
+        }
+    }
+
+    @Test
+    fun `PLT-3 RDL last-rep re-rack shrug does not depress mean velocity or inflate ROM`() {
+        val pieces = listOf(
+            Triple(0.0, 0.0, 400L),
+            // Rep 1 (40 cm RDL, 0.9 s ascent)
+            Triple(0.0, 40.0, 1_300L),
+            Triple(40.0, 0.0, 900L),
+            Triple(0.0, 0.0, 500L),
+            // Rep 2 (identical 40 cm RDL, 0.9 s ascent, then 1.3 s lockout plateau + 5 cm re-rack shrug)
+            Triple(0.0, 40.0, 1_300L),
+            Triple(40.0, 0.0, 900L),
+            Triple(0.0, 0.2, 1_300L),
+            Triple(0.2, -5.0, 700L),
+            Triple(-5.0, -5.0, 300L)
+        )
+        val samples = platePath(2.0, pieces)
+        val endMs = samples.last().timestampMs + 33L
+        val res = BarbellPlateTracker.extractReps(
+            samples = samples,
+            liftType = LiftType.DEADLIFT,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, endMs, RestCompressionTable.identity(endMs)),
+            preferWaveSegmentation = true
+        )
+        assertTrue(res.usable)
+        assertEquals(2, res.reps.size)
+        val r1 = res.reps[0]
+        val r2 = res.reps[1]
+        assertEquals(r1.romCm, r2.romCm, 2.0)
+        assertEquals(r1.meanConcentricVelocityMpS, r2.meanConcentricVelocityMpS, 0.08)
+        assertTrue("R2 Up Time should stay near 0.9 s, got ${r2.durations.concentricSec}", r2.durations.concentricSec < 1.3)
+    }
+
+    @Test
+    fun `PLT-3 plateau trimmer ignores mid-rep sticking point and steady grinder finish above 88 pct`() {
+        // Sticking point: 0.4 s stall at 55% ROM (depth 27 cm of 60 cm), then finish smoothly to depth 0.
+        val stickySamples = platePath(
+            2.0,
+            listOf(
+                Triple(0.0, 0.0, 300L),
+                Triple(0.0, 60.0, 1_500L),
+                Triple(60.0, 27.0, 700L),
+                Triple(27.0, 27.0, 400L),
+                Triple(27.0, 0.0, 800L),
+                Triple(0.0, 0.0, 500L)
+            )
+        )
+        val stickyEnd = stickySamples.last().timestampMs + 33L
+        val sticky = BarbellPlateTracker.extractReps(
+            samples = stickySamples,
+            liftType = LiftType.BACK_SQUAT,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, stickyEnd, RestCompressionTable.identity(stickyEnd)),
+            preferWaveSegmentation = true
+        )
+        assertEquals(1, sticky.reps.size)
+        assertTrue("sticking point must not cut ROM early, got ${sticky.reps[0].romCm}", sticky.reps[0].romCm >= 57.5)
+
+        // Linear steady grinder above 88% at 10 cm/s (> 6 cm/s threshold): last 10 cm takes 1.0 s.
+        val ts = LongArray(60) { it * 50L }
+        val y = DoubleArray(60) { i ->
+            when {
+                i < 20 -> i * 3.0                  // 0 -> 60 cm (60 cm/s)
+                i < 40 -> 60.0 + (i - 20) * 0.5    // 60 -> 70 cm (10 cm/s linear grinder)
+                else -> 70.0                       // locked out plateau
+            }
+        }
+        val idx = BarbellPlateTracker.findPlateauIndex(ts, y, midIdx = 0, boundIdx = 59, goingUp = true, thresholds = ThresholdConfig.DEFAULTS)
+        assertTrue("10 cm/s grinder must finish to 70 cm, stopped at idx=$idx y=${y[idx]}", y[idx] >= 69.5)
+    }
+
+    @Test
+    fun `PLT-3 bottom-first OHP trims front-rack pause before J-hook drop and keeps deadlift intact`() {
+        // OHP: depth 50 = front rack, depth 0 = overhead lockout, depth 55 = J-hooks after 2.5 s rack pause.
+        val ohpSamples = platePath(
+            2.0,
+            listOf(
+                Triple(55.0, 50.0, 400L),
+                Triple(50.0, 50.0, 2_000L),
+                Triple(50.0, 0.0, 900L),
+                Triple(0.0, 50.0, 1_100L),
+                Triple(50.0, 50.0, 2_500L),
+                Triple(50.0, 55.0, 600L),
+                Triple(55.0, 55.0, 300L)
+            )
+        )
+        val ohpEnd = ohpSamples.last().timestampMs + 33L
+        val ohp = BarbellPlateTracker.extractReps(
+            samples = ohpSamples,
+            liftType = LiftType.OVERHEAD_PRESS,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, ohpEnd, RestCompressionTable.identity(ohpEnd)),
+            preferWaveSegmentation = true
+        )
+        assertEquals(1, ohp.reps.size)
+        val rep = ohp.reps[0]
+        assertTrue("OHP Down Time should exclude 2.5 s rack pause, got ${rep.durations.eccentricSec}", rep.durations.eccentricSec < 1.6)
+        assertTrue("OHP Up Time should exclude 2.0 s pre-press rack pause, got ${rep.durations.concentricSec}", rep.durations.concentricSec < 1.4)
+        assertTrue("OHP ROM should stay near 50 cm, got ${rep.romCm}", rep.romCm in 48.0..52.0)
+
+        // Clean 2-rep floor deadlift stays intact with pauseAfterSec capturing the 3 s floor reset.
+        val dlSamples = platePath(
+            2.0,
+            listOf(
+                Triple(54.0, 54.0, 500L),
+                Triple(54.0, 0.0, 2_000L),
+                Triple(0.0, 54.0, 1_600L),
+                Triple(54.0, 54.0, 3_000L),
+                Triple(54.0, 0.0, 2_100L),
+                Triple(0.0, 54.0, 1_600L),
+                Triple(54.0, 54.0, 500L)
+            )
+        )
+        val dlEnd = dlSamples.last().timestampMs + 33L
+        val dl = BarbellPlateTracker.extractReps(
+            samples = dlSamples,
+            liftType = LiftType.DEADLIFT,
+            plateHeightPx = 90,
+            isStandard45cm = true,
+            timeMapping = RecordingTimeMapping(0L, dlEnd, RestCompressionTable.identity(dlEnd)),
+            preferWaveSegmentation = true
+        )
+        assertEquals(2, dl.reps.size)
+        assertTrue("DL R1 Up Time ${dl.reps[0].durations.concentricSec}", dl.reps[0].durations.concentricSec in 1.2..2.0)
+        assertTrue("DL R1 pause ${dl.reps[0].durations.pauseAfterSec}", dl.reps[0].durations.pauseAfterSec >= 2.4)
+    }
 }

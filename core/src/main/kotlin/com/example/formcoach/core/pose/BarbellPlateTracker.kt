@@ -861,7 +861,13 @@ object BarbellPlateTracker {
             if (spanMs < thresholds.pltWaveMinRepDurationMs) continue
             var s = c.i0
             var e = c.i2
-            if (!startsLow) {
+            if (isPlateauTrimEnabled(thresholds)) {
+                // PLT-3/PLT-9: walk outward from the inner turning point so standing rests and pre/post-rep
+                // breath-brace or re-rack spikes stay out of the rep window and land in pause_after_s.
+                val goingUp = !startsLow
+                s = findPlateauIndex(tsMs, ySm, midIdx = c.i1, boundIdx = c.i0, goingUp = goingUp, thresholds = thresholds)
+                e = findPlateauIndex(tsMs, ySm, midIdx = c.i1, boundIdx = c.i2, goingUp = goingUp, thresholds = thresholds)
+            } else if (!startsLow) {
                 while (s < c.i1 && (ySm[c.i0] - ySm[s]) < 2.5) s++
                 s = max(c.i0, s - 3)
                 while (e > c.i1 && (ySm[c.i2] - ySm[e]) < 2.5) e--
@@ -1030,35 +1036,59 @@ object BarbellPlateTracker {
             val idxs = (0 until n).filter { tsMs[it] in w0..w1 }
             if (idxs.size < 6) continue
 
-            val repLocked = idxs.count { samples[it].locked }
-            totalRepFrames += idxs.size
-            lockedRepFrames += repLocked
-            val repLockedFrac = repLocked.toDouble() / idxs.size
-
             // Bottom-first lifts (OHP, floor deadlift when starting at bottom) vs top-first lifts (squat, bench, RDL)
             val firstIdx = idxs.first()
+            val lastIdx = idxs.last()
             val minIdx = idxs.minBy { yCm[it] }
             val maxIdx = idxs.maxBy { yCm[it] }
             val startsLow = liftType == LiftType.OVERHEAD_PRESS ||
                 (liftType == LiftType.DEADLIFT && (yCm[firstIdx] - yCm[minIdx]) < 0.30 * (yCm[maxIdx] - yCm[minIdx]))
+            val plateauEnabled = isPlateauTrimEnabled(thresholds)
 
-            val (botIdx, topIdx) = if (startsLow) {
-                val top = maxIdx
-                val before = idxs.filter { it <= top }
-                val bot = before.minByOrNull { yCm[it] } ?: firstIdx
-                bot to top
+            val startIdx: Int
+            val botIdx: Int
+            val topIdx: Int
+            val endIdx: Int
+            if (startsLow) {
+                topIdx = maxIdx
+                botIdx = if (plateauEnabled) {
+                    findPlateauIndex(tsMs, yCm, midIdx = topIdx, boundIdx = firstIdx, goingUp = false, thresholds = thresholds)
+                } else {
+                    idxs.filter { it <= topIdx }.minByOrNull { yCm[it] } ?: firstIdx
+                }
+                startIdx = if (plateauEnabled) botIdx else firstIdx
+                endIdx = if (plateauEnabled) {
+                    findPlateauIndex(tsMs, yCm, midIdx = topIdx, boundIdx = lastIdx, goingUp = false, thresholds = thresholds)
+                } else {
+                    lastIdx
+                }
             } else {
-                val bot = minIdx
-                val after = idxs.filter { it >= bot }
-                val top = after.maxByOrNull { yCm[it] } ?: idxs.last()
-                bot to top
+                botIdx = minIdx
+                topIdx = if (plateauEnabled) {
+                    findPlateauIndex(tsMs, yCm, midIdx = botIdx, boundIdx = lastIdx, goingUp = true, thresholds = thresholds)
+                } else {
+                    idxs.filter { it >= botIdx }.maxByOrNull { yCm[it] } ?: lastIdx
+                }
+                startIdx = if (plateauEnabled) {
+                    findPlateauIndex(tsMs, yCm, midIdx = botIdx, boundIdx = firstIdx, goingUp = true, thresholds = thresholds)
+                } else {
+                    firstIdx
+                }
+                endIdx = if (plateauEnabled) topIdx else lastIdx
             }
 
             val romCm = (yCm[topIdx] - yCm[botIdx]).coerceAtLeast(0.0)
             if (romCm < 8.0 || topIdx <= botIdx) continue
 
+            val activeIdxs = if (plateauEnabled) (startIdx..endIdx) else (firstIdx..lastIdx)
+            val repLocked = activeIdxs.count { samples[it].locked }
+            val activeCount = (activeIdxs.last - activeIdxs.first + 1).coerceAtLeast(1)
+            totalRepFrames += activeCount
+            lockedRepFrames += repLocked
+            val repLockedFrac = repLocked.toDouble() / activeCount
+
             if (checkEdgeClip) {
-                for (k in idxs) {
+                for (k in activeIdxs) {
                     val s = samples[k]
                     if (!s.locked || !s.centerX.isFinite() || !s.centerY.isFinite()) continue
                     val minEdge = min(
@@ -1089,8 +1119,8 @@ object BarbellPlateTracker {
             }
 
             // Phase timestamps in raw recording time t_rec (REC-4)
-            val repStartRaw = tsMs[idxs.first()]
-            val repEndRaw = tsMs[idxs.last()]
+            val repStartRaw = tsMs[startIdx]
+            val repEndRaw = tsMs[endIdx]
             val botRaw = tsMs[botIdx]
             val topRaw = tsMs[topIdx]
             val concStartRaw = tsMs[b10Idx]
@@ -1109,9 +1139,9 @@ object BarbellPlateTracker {
             // Bottom dwell: continuous time within 5% of bottom height around botIdx
             val dwellThresh = yCm[botIdx] + 0.05 * romCm
             var dLeft = botIdx
-            while (dLeft > idxs.first() && yCm[dLeft - 1] <= dwellThresh) dLeft--
+            while (dLeft > activeIdxs.first && yCm[dLeft - 1] <= dwellThresh) dLeft--
             var dRight = botIdx
-            while (dRight < idxs.last() && yCm[dRight + 1] <= dwellThresh) dRight++
+            while (dRight < activeIdxs.last && yCm[dRight + 1] <= dwellThresh) dRight++
             val bottomDwellSec = ((tsMs[dRight] - tsMs[dLeft]) / 1000.0).coerceAtLeast(0.0)
 
             val eccSec = if (startsLow) {
@@ -1120,17 +1150,17 @@ object BarbellPlateTracker {
                 ((botRaw - repStartRaw) / 1000.0).coerceAtLeast(0.0)
             }
             val concSec = ((topRaw - concStartRaw) / 1000.0).coerceAtLeast(0.0)
-            val pauseAfterSec = if (idx + 1 < sortedWindows.size) {
+            val pauseAfterSec = if (!plateauEnabled && idx + 1 < sortedWindows.size) {
                 ((sortedWindows[idx + 1].startMs - repEndRaw) / 1000.0).coerceAtLeast(0.0)
             } else 0.0
 
             // ~20 Hz bar path in cm relative to rep start (matches KinematicJsonBuilder)
-            val startXCm = xCm[idxs.first()]
-            val startYCm = yCm[idxs.first()]
+            val startXCm = xCm[activeIdxs.first]
+            val startYCm = yCm[activeIdxs.first]
             val barPath = mutableListOf<BarPathSampleCm>()
             var maxDevCm = 0.0
             var lastSentMs = Long.MIN_VALUE
-            for (k in idxs) {
+            for (k in activeIdxs) {
                 val dx = xCm[k] - startXCm
                 val dy = yCm[k] - startYCm
                 maxDevCm = max(maxDevCm, abs(dx))
@@ -1163,6 +1193,16 @@ object BarbellPlateTracker {
             )
         }
 
+        // PLT-3: compute inter-rep pause from trimmed repEndMs -> next repStartMs so standing/rack rests
+        // removed by plateau anchoring land accurately in pauseAfterSec for both wave and caller windows.
+        if (isPlateauTrimEnabled(thresholds) && outReps.size >= 2) {
+            for (i in 0 until outReps.lastIndex) {
+                val pauseSec = ((outReps[i + 1].phaseTimestamps.repStartMs - outReps[i].phaseTimestamps.repEndMs) / 1000.0)
+                    .coerceAtLeast(0.0)
+                outReps[i] = outReps[i].copy(durations = outReps[i].durations.copy(pauseAfterSec = round2(pauseSec)))
+            }
+        }
+
         val overallLockedFrac = if (totalRepFrames > 0) lockedRepFrames.toDouble() / totalRepFrames else 0.0
         val baseUsable = outReps.size == sortedWindows.size && overallLockedFrac >= thresholds.pltMinLockedRepFraction
         val minClipFrames = thresholds.pltEdgeClipMinFrames.roundToInt()
@@ -1185,6 +1225,77 @@ object BarbellPlateTracker {
             edgeClipped = edgeClipped,
             edgeClippedRepFrames = edgeClippedRepFrames
         )
+    }
+
+    private fun isPlateauTrimEnabled(thresholds: ThresholdConfig): Boolean =
+        thresholds.pltWavePlateauMinRomFraction.isFinite() && thresholds.pltWavePlateauMinRomFraction > 0.0 &&
+            thresholds.pltWavePlateauMaxVelCmPerS.isFinite() && thresholds.pltWavePlateauMaxVelCmPerS > 0.0 &&
+            thresholds.pltWavePlateauHoldSec.isFinite() && thresholds.pltWavePlateauHoldSec > 0.0
+
+    /**
+     * PLT-3/PLT-9: walks outward from an inner turning point [midIdx] toward [boundIdx] (forward if
+     * `boundIdx > midIdx`, backward otherwise) along [yCm] and returns the first arrival at the resting
+     * plateau once at least `pltWavePlateauMinRomFraction` of the extremum span is covered and signed
+     * progress toward the extremum stays `<= pltWavePlateauMaxVelCmPerS` over `pltWavePlateauHoldSec`.
+     */
+    internal fun findPlateauIndex(
+        tsMs: LongArray,
+        yCm: DoubleArray,
+        midIdx: Int,
+        boundIdx: Int,
+        goingUp: Boolean,
+        thresholds: ThresholdConfig
+    ): Int {
+        if (midIdx == boundIdx) return boundIdx
+        val sign = if (goingUp) 1.0 else -1.0
+        val step = if (boundIdx > midIdx) 1 else -1
+        val y0 = yCm[midIdx]
+        var extIdx = midIdx
+        var extSpan = 0.0
+        var k = midIdx
+        while (true) {
+            val sp = sign * (yCm[k] - y0)
+            if (sp > extSpan) {
+                extSpan = sp
+                extIdx = k
+            }
+            if (k == boundIdx) break
+            k += step
+        }
+        if (!isPlateauTrimEnabled(thresholds) || extSpan < 8.0) return extIdx
+        val minSpan = thresholds.pltWavePlateauMinRomFraction.coerceIn(0.0, 1.0) * extSpan
+        val maxVel = thresholds.pltWavePlateauMaxVelCmPerS
+        val holdMs = (thresholds.pltWavePlateauHoldSec * 1000.0).roundToInt().toLong().coerceAtLeast(1L)
+        var i = midIdx + step
+        while (true) {
+            if (sign * (yCm[i] - y0) >= minSpan) {
+                var j = i
+                while (j != boundIdx && abs(tsMs[j] - tsMs[i]) < holdMs) {
+                    j += step
+                }
+                val dtSec = abs(tsMs[j] - tsMs[i]) / 1000.0
+                val shortTail = dtSec < 0.08
+                if (shortTail || sign * (yCm[j] - yCm[i]) / dtSec <= maxVel) {
+                    val lo = if (shortTail) i else (i - step)
+                    var bestIdx = lo
+                    var bestSpan = sign * (yCm[lo] - y0)
+                    var m = lo
+                    while (true) {
+                        val sp = sign * (yCm[m] - y0)
+                        if (sp > bestSpan) {
+                            bestSpan = sp
+                            bestIdx = m
+                        }
+                        if (m == j) break
+                        m += step
+                    }
+                    return bestIdx
+                }
+            }
+            if (i == boundIdx) break
+            i += step
+        }
+        return extIdx
     }
 
     private fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0
