@@ -83,7 +83,14 @@ object FormCueGate {
         return when {
             framing.sideViewDetected -> FormCueGateResult(true, view, null)
             liftType == LiftType.BACK_SQUAT && view == CameraViewAngle.FRONT_REAR ->
-                FormCueGateResult(true, view, LiveCheckNotes.squatFrontRear(thresholds.phoneMeasuresSquatDepth))
+                FormCueGateResult(
+                    true,
+                    view,
+                    LiveCheckNotes.squatFrontRear(
+                        phoneMeasuresSquatDepth = thresholds.phoneMeasuresSquatDepth,
+                        phoneMeasuresSquatHipShift = thresholds.phoneMeasuresSquatHipShift
+                    )
+                )
             liftType == LiftType.OVERHEAD_PRESS && view == CameraViewAngle.FRONT_REAR ->
                 FormCueGateResult(true, view, LiveCheckNotes.PRESS_FRONT_REAR)
             liftType == LiftType.BENCH_PRESS && view == CameraViewAngle.FRONT_REAR ->

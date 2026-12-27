@@ -369,33 +369,47 @@ object Geometry {
     }
 
     /**
-     * Appendix A: Trunk inclination = 90 deg - back angle, signed:
+     * Appendix A: Trunk inclination relative to vertical, signed in the sagittal X-Y plane:
      * positive when S is ahead of H (toward toes), negative when S is behind H (layback / hyperextension).
+     *
+     * Uses continuous `atan2(dx, |dy|)` in a single coordinate space (3D world when visible, else 2D image)
+     * rather than multiplying a 3D `hypot(dx, dz)` magnitude by a binary 2D sign, which snapped discontinuously
+     * across `dx = 0` when oblique depth `dz` was non-zero (M_SQ2).
      */
     fun trunkInclination(
         frame: PoseFrame,
         nearSide: BodySide,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): AngleMeasurement? {
-        val back = backAngle(frame, nearSide, thresholds) ?: return null
         val toeSign = toeDirectionSign(frame, nearSide, thresholds)
         val farSide = nearSide.opposite()
+        val h3 = effectiveJoint3D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
+        val s3 = effectiveJoint3D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
+        if (h3 != null && s3 != null) {
+            val dx = (s3.x - h3.x) * toeSign
+            val vert = abs(h3.y - s3.y)
+            if (abs(dx) + vert > 1e-6) {
+                return AngleMeasurement(
+                    degrees = atan2(dx, vert) * (180.0 / PI),
+                    usedImageFallback = false,
+                    confidence = minOf(h3.visibility, s3.visibility)
+                )
+            }
+        }
         val h2 = effectiveJoint2D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds)
         val s2 = effectiveJoint2D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds)
-        val dx = if (h2 != null && s2 != null) {
-            (s2.pointPx.x - h2.pointPx.x) * toeSign
-        } else {
-            val h3 = effectiveJoint3D(frame, SideLandmarkIndices.hip(nearSide), SideLandmarkIndices.hip(farSide), thresholds) ?: return null
-            val s3 = effectiveJoint3D(frame, SideLandmarkIndices.shoulder(nearSide), SideLandmarkIndices.shoulder(farSide), thresholds) ?: return null
-            (s3.x - h3.x) * toeSign
+        if (h2 != null && s2 != null) {
+            val dx = (s2.pointPx.x - h2.pointPx.x) * toeSign
+            val vert = abs(h2.pointPx.y - s2.pointPx.y)
+            if (abs(dx) + vert > 1e-6) {
+                return AngleMeasurement(
+                    degrees = atan2(dx, vert) * (180.0 / PI),
+                    usedImageFallback = true,
+                    confidence = minOf(h2.confidence, s2.confidence)
+                )
+            }
         }
-        val sign = if (dx >= 0.0) 1.0 else -1.0
-        val mag = (90.0 - back.degrees).coerceAtLeast(0.0)
-        return AngleMeasurement(
-            degrees = sign * mag,
-            usedImageFallback = back.usedImageFallback,
-            confidence = back.confidence
-        )
+        return null
     }
 
     /**
@@ -644,9 +658,15 @@ object Geometry {
             val nearNy = (heel.y + toe.y) * 0.5
             val farHeel = frame.imageLandmark(SideLandmarkIndices.heel(farSide))
             val farToe = frame.imageLandmark(SideLandmarkIndices.footIndex(farSide))
-            val useBothFeet = farHeel.visibility >= thresholds.farSideBlendVisibility &&
+            val farNx = (farHeel.x + farToe.x) * 0.5
+            val maxDisagreementCm = thresholds.sq3MaxFarFootDisagreementCm
+            val farConsistent = maxDisagreementCm <= 0.0 ||
+                scalePxPerCm <= 0.0 ||
+                abs(farNx - nearNx) * frame.frameWidthPx <= maxDisagreementCm * scalePxPerCm
+            val useBothFeet = farConsistent &&
+                farHeel.visibility >= thresholds.farSideBlendVisibility &&
                 farToe.visibility >= thresholds.farSideBlendVisibility
-            val nx = if (useBothFeet) (nearNx + (farHeel.x + farToe.x) * 0.5) * 0.5 else nearNx
+            val nx = if (useBothFeet) (nearNx + farNx) * 0.5 else nearNx
             val ny = if (useBothFeet) (nearNy + (farHeel.y + farToe.y) * 0.5) * 0.5 else nearNy
             return PointMeasurement2D(
                 pointPx = Point2D(nx * frame.frameWidthPx, ny * frame.frameHeightPx),

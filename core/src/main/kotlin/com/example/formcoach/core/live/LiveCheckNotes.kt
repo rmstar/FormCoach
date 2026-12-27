@@ -10,13 +10,21 @@ object LiveCheckNotes {
         "Live cues were off for this set: your whole body was not in the picture when the set started."
     const val SIDE_VIEW_CUES_OFF =
         "Live cues that need a side view were off for this set: the camera was not side-on."
-    /** With the phone's squat depth reading switched on (DPT-1). */
+    /** With both the phone's squat depth and lateral hip-shift readings switched on (DPT-1, ADR 19 opt-in). */
     const val SQUAT_FRONT_REAR =
         "Camera was in front or behind: depth, knee cave and hip shift were checked; the side view bar path checks were skipped."
 
-    /** DPT-4: the same note while the phone does not measure squat depth (the default). Depth was not checked. */
+    /** DPT-4: depth off, hip shift on (kept in [ALL] for older saved reviews and ADR 19 opt-in). */
     const val SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED =
         "Camera was in front or behind: knee cave and hip shift were checked; the side view bar path checks were skipped."
+
+    /** M_SQ2 / ADR 19: depth on, hip shift off (default for SQ-11). */
+    const val SQUAT_FRONT_REAR_HIP_SHIFT_NOT_MEASURED =
+        "Camera was in front or behind: depth and knee cave were checked; the side view bar path checks were skipped."
+
+    /** M_SQ2 / DPT-4 / ADR 19: default when neither squat depth nor lateral hip shift is measured on the phone. */
+    const val SQUAT_FRONT_REAR_KNEE_CAVE_ONLY =
+        "Camera was in front or behind: knee cave was checked; the side view bar path checks were skipped."
     const val PRESS_FRONT_REAR =
         "Camera was in front or behind: bar tilt and elbow lockout were checked; the side view rack and layback checks were skipped."
     const val BENCH_HEAD_FOOT =
@@ -26,12 +34,26 @@ object LiveCheckNotes {
     const val STORED_MAX_CHARS = 160
 
     val ALL: List<String> = listOf(
-        NOT_IN_PICTURE, SIDE_VIEW_CUES_OFF, SQUAT_FRONT_REAR, SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED, PRESS_FRONT_REAR, BENCH_HEAD_FOOT
+        NOT_IN_PICTURE,
+        SIDE_VIEW_CUES_OFF,
+        SQUAT_FRONT_REAR,
+        SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED,
+        SQUAT_FRONT_REAR_HIP_SHIFT_NOT_MEASURED,
+        SQUAT_FRONT_REAR_KNEE_CAVE_ONLY,
+        PRESS_FRONT_REAR,
+        BENCH_HEAD_FOOT
     )
 
-    /** The note for a squat filmed from the front or behind. It names depth only when the phone measured it (DPT-4). */
-    fun squatFrontRear(phoneMeasuresSquatDepth: Boolean): String =
-        if (phoneMeasuresSquatDepth) SQUAT_FRONT_REAR else SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED
+    /** The note for a squat filmed from the front or behind. Names depth and hip shift only when measured on the phone. */
+    fun squatFrontRear(
+        phoneMeasuresSquatDepth: Boolean,
+        phoneMeasuresSquatHipShift: Boolean = true
+    ): String = when {
+        phoneMeasuresSquatDepth && phoneMeasuresSquatHipShift -> SQUAT_FRONT_REAR
+        phoneMeasuresSquatDepth -> SQUAT_FRONT_REAR_HIP_SHIFT_NOT_MEASURED
+        phoneMeasuresSquatHipShift -> SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED
+        else -> SQUAT_FRONT_REAR_KNEE_CAVE_ONLY
+    }
 
     /** The live-check note a stored camera feedback text is, or null when it is something else (e.g. the AI's words). */
     fun matching(storedCameraFeedback: String?): String? {

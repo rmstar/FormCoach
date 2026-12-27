@@ -64,8 +64,8 @@ class FormCueGateAndViewHoldTest {
 
         val frontSquat = gate(standing(LiftType.BACK_SQUAT, CameraViewAngle.FRONT_REAR), LiftType.BACK_SQUAT)
         assertTrue(frontSquat.cuesOn)
-        // DPT-4: by default the phone does not measure squat depth, and the note does not name it
-        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED, frontSquat.debriefNote)
+        // DPT-4 / ADR 19: by default the phone measures neither squat depth nor lateral hip shift
+        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR_KNEE_CAVE_ONLY, frontSquat.debriefNote)
         assertEquals(CameraViewAngle.FRONT_REAR, frontSquat.viewAngle)
 
         val frontPress = gate(standing(LiftType.OVERHEAD_PRESS, CameraViewAngle.FRONT_REAR), LiftType.OVERHEAD_PRESS)

@@ -184,6 +184,34 @@ object RulesEngine {
         variant: LiftVariant? = null,
         cameraViewAngle: CameraViewAngle = CameraViewAngle.SIDE,
         estimatedBoxDepthBelowKneeCm: Double? = null
+    ): RepRuleEvaluation = evaluateRepInternal(
+        rep = rep,
+        liftType = liftType,
+        nearSide = nearSide,
+        scalePxPerCm = scalePxPerCm,
+        profileHeightCm = profileHeightCm,
+        baseline = baseline,
+        squatDepthMode = squatDepthMode,
+        thresholds = thresholds,
+        variant = variant,
+        cameraViewAngle = cameraViewAngle,
+        estimatedBoxDepthBelowKneeCm = estimatedBoxDepthBelowKneeCm,
+        setObliqueHeelStance = null
+    )
+
+    private fun evaluateRepInternal(
+        rep: SegmentedRep,
+        liftType: LiftType,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        profileHeightCm: Double,
+        baseline: PersonalBaseline?,
+        squatDepthMode: SquatDepthMode,
+        thresholds: ThresholdConfig,
+        variant: LiftVariant?,
+        cameraViewAngle: CameraViewAngle,
+        estimatedBoxDepthBelowKneeCm: Double?,
+        setObliqueHeelStance: Boolean?
     ): RepRuleEvaluation {
         if (rep.isFailedRep || !rep.counted) {
             // SEG-7 & CUE-11: Failed/partial reps never generate fault cues
@@ -235,6 +263,7 @@ object RulesEngine {
                 variant = variant ?: LiftVariant.HIGH_BAR,
                 cameraViewAngle = cameraViewAngle,
                 estimatedBoxDepthBelowKneeCm = estimatedBoxDepthBelowKneeCm,
+                setObliqueHeelStance = setObliqueHeelStance,
                 faults = faults,
                 notEval = notEvaluated
             )
@@ -291,8 +320,15 @@ object RulesEngine {
             estimatedBoxDepthBelowKneeCm
         }
 
+        val setObliqueHeelStance = if (liftType == LiftType.BACK_SQUAT && cameraViewAngle == CameraViewAngle.SIDE) {
+            val pool = countedReps.flatMap { it.frames }.ifEmpty { reps.flatMap { it.frames } }
+            hasObliqueHeelSeparation(pool, nearSide, scalePxPerCm, thresholds)
+        } else {
+            null
+        }
+
         val repEvals = reps.map { rep ->
-            evaluateRep(
+            evaluateRepInternal(
                 rep = rep,
                 liftType = liftType,
                 nearSide = nearSide,
@@ -303,7 +339,8 @@ object RulesEngine {
                 thresholds = thresholds,
                 variant = variant,
                 cameraViewAngle = cameraViewAngle,
-                estimatedBoxDepthBelowKneeCm = resolvedBoxDepthCm
+                estimatedBoxDepthBelowKneeCm = resolvedBoxDepthCm,
+                setObliqueHeelStance = setObliqueHeelStance
             )
         }
         val setFaults = mutableListOf<DetectedFault>()
@@ -846,6 +883,32 @@ object RulesEngine {
         return cluster[cluster.size / 2]
     }
 
+    /**
+     * M_SQ2 (SQ-3 / SQ-7 / FRM-9): true when both heels are visible on at least 5 frames and their median
+     * horizontal separation exceeds [ThresholdConfig.sqSagittalMaxHeelXDiffCm] (oblique tripod angle passing
+     * FramingEvaluator's 0.30 shoulder floor). Computed across the whole set in [evaluateSet] so a stationary
+     * tripod never flickers between oblique and side across reps of the same set.
+     */
+    private fun hasObliqueHeelSeparation(
+        frames: List<PoseFrame>,
+        nearSide: BodySide,
+        scalePxPerCm: Double,
+        thresholds: ThresholdConfig
+    ): Boolean {
+        val maxHeelDiffCm = thresholds.sqSagittalMaxHeelXDiffCm
+        if (scalePxPerCm <= 0.0 || maxHeelDiffCm <= 0.0) return false
+        val nearHeelIdx = SideLandmarkIndices.heel(nearSide)
+        val farHeelIdx = SideLandmarkIndices.heel(nearSide.opposite())
+        val diffsCm = frames.mapNotNull { f ->
+            val nh = f.imageLandmark(nearHeelIdx)
+            val fh = f.imageLandmark(farHeelIdx)
+            if (nh.visibility >= thresholds.minLandmarkVisibility && fh.visibility >= thresholds.minLandmarkVisibility) {
+                abs(nh.x - fh.x) * f.frameWidthPx / scalePxPerCm
+            } else null
+        }
+        return diffsCm.size >= 5 && median(diffsCm) > maxHeelDiffCm
+    }
+
     private fun evaluateSquatRep(
         rep: SegmentedRep,
         nearSide: BodySide,
@@ -857,6 +920,7 @@ object RulesEngine {
         variant: LiftVariant,
         cameraViewAngle: CameraViewAngle,
         estimatedBoxDepthBelowKneeCm: Double?,
+        setObliqueHeelStance: Boolean? = null,
         faults: MutableList<DetectedFault>,
         notEval: MutableList<NotEvaluatedReason>
     ) {
@@ -1040,9 +1104,22 @@ object RulesEngine {
             val startF = firstHalfConc.first()
             val midF = firstHalfConc.last()
             val riseRatio = Geometry.hipShoulderRiseRatio(startF, midF, nearSide, thresholds)
-            val startInc = Geometry.trunkInclination(startF, nearSide, thresholds)?.degrees
-            val midInc = Geometry.trunkInclination(midF, nearSide, thresholds)?.degrees
-            val incIncrease = if (startInc != null && midInc != null) midInc - startInc else null
+            val winSize = minOf(3, firstHalfConc.size / 2)
+            val startWin = firstHalfConc.take(winSize)
+            val midWin = firstHalfConc.takeLast(winSize)
+            val startBackDeg = startWin.mapNotNull { Geometry.backAngle(it, nearSide, thresholds)?.degrees }
+                .takeIf { it.isNotEmpty() }?.let(::median)
+            val midBackMedDeg = midWin.mapNotNull { Geometry.backAngle(it, nearSide, thresholds)?.degrees }
+                .takeIf { it.isNotEmpty() }?.let(::median)
+            val midIncDeg = midWin.mapNotNull { Geometry.trunkInclination(it, nearSide, thresholds)?.degrees }
+                .takeIf { it.isNotEmpty() }?.let(::median)
+            // M_SQ2: evaluate continuous 3-frame median back-angle drop (requiring non-negative forward lean at mid)
+            // rather than single-frame signed trunkInclination endpoints.
+            val incIncrease = if (startBackDeg != null && midBackMedDeg != null) {
+                if (midIncDeg != null && midIncDeg < 0.0) 0.0 else startBackDeg - midBackMedDeg
+            } else {
+                null
+            }
 
             // BASE-2: If a personal baseline exists for this squat variant, also check excess forward torso collapse
             val baselineBackMinDeg = if (baseline != null && baseline.liftType == LiftType.BACK_SQUAT &&
@@ -1107,31 +1184,71 @@ object RulesEngine {
         }
 
         // SQ-3: Load center drifts forward of midfoot (> 5 cm forward; occlusion-hardened trajectory for POSE-6/POSE-13)
+        // M_SQ2 (FRM-9 / POSE-6 / CUE-7): suppress sagittal midfoot/bar-path checks when both heels are visibly
+        // separated horizontally (oblique view passing FramingEvaluator's 0.30 shoulder floor) or when the planted
+        // near midfoot slides excessively within a single rep.
+        val nearHeelIdx = SideLandmarkIndices.heel(nearSide)
+        val nearToeIdx = SideLandmarkIndices.footIndex(nearSide)
+        val isObliqueHeelStance = setObliqueHeelStance
+            ?: hasObliqueHeelSeparation(rep.frames, nearSide, scalePxPerCm, thresholds)
+
+        val nearMidfootXsCm = if (scalePxPerCm > 0.0 && thresholds.sq3MaxNearFootDriftCm > 0.0) {
+            rep.frames.mapNotNull { f ->
+                val nh = f.imageLandmark(nearHeelIdx)
+                val nt = f.imageLandmark(nearToeIdx)
+                if (nh.visibility >= thresholds.minLandmarkVisibility && nt.visibility >= thresholds.minLandmarkVisibility) {
+                    0.5 * (nh.x + nt.x) * f.frameWidthPx / scalePxPerCm
+                } else null
+            }.sorted()
+        } else {
+            emptyList()
+        }
+        val nearFootSpanCm = when {
+            nearMidfootXsCm.size < 2 -> 0.0
+            nearMidfootXsCm.size < 5 -> nearMidfootXsCm.last() - nearMidfootXsCm.first()
+            else -> nearMidfootXsCm[(0.95 * nearMidfootXsCm.lastIndex).toInt()] -
+                nearMidfootXsCm[(0.05 * nearMidfootXsCm.lastIndex).toInt()]
+        }
+        val isNearFootUnstable = thresholds.sq3MaxNearFootDriftCm > 0.0 &&
+            nearFootSpanCm > thresholds.sq3MaxNearFootDriftCm
+
         val cleanedTraj = Geometry.cleanSquatLoadTrajectory(rep.frames, nearSide, variant, scalePxPerCm, thresholds)
         val toeSignSq = Geometry.toeDirectionSign(rep.frames.first(), nearSide, thresholds)
-        val rawBarOffsets = cleanedTraj.samples.mapNotNull { sample ->
-            val mf = Geometry.midfoot(sample.frame, nearSide, scalePxPerCm, profileHeightCm, thresholds) ?: return@mapNotNull null
-            val mfXCm = mf.pointPx.x / scalePxPerCm
-            (sample.absXCm - mfXCm) * toeSignSq
-        }
-        val barOffsets = rollingMedian3(rawBarOffsets)
-        if (barOffsets.isEmpty()) {
-            notEval += NotEvaluatedReason("SQ-3", "occlusion")
+        if (isObliqueHeelStance) {
+            notEval += NotEvaluatedReason("SQ-3", "oblique_view")
+        } else if (isNearFootUnstable) {
+            notEval += NotEvaluatedReason("SQ-3", "foot_tracking_unstable")
         } else {
-            val maxForward = barOffsets.max()
-            if (maxForward > thresholds.sq3MaxBarForwardDriftCm) {
-                faults += DetectedFault(
-                    faultId = "SQ-3",
-                    severity = 2,
-                    confidence = 0.85,
-                    phase = RepPhase.CONCENTRIC,
-                    startFrameIndex = rep.frames.first().frameIndex,
-                    endFrameIndex = rep.frames.last().frameIndex,
-                    startTimestampMs = rep.frames.first().timestampMs,
-                    endTimestampMs = rep.frames.last().timestampMs,
-                    measuredValue = maxForward,
-                    thresholdUsed = thresholds.sq3MaxBarForwardDriftCm
-                )
+            val midfootXsCm = cleanedTraj.samples.mapNotNull { sample ->
+                val mf = Geometry.midfoot(sample.frame, nearSide, scalePxPerCm, profileHeightCm, thresholds)
+                    ?: return@mapNotNull null
+                mf.pointPx.x / scalePxPerCm
+            }
+            val anchorMidfootXCm = midfootXsCm.takeIf { it.isNotEmpty() }?.let(::median)
+            val rawBarOffsets = if (anchorMidfootXCm != null) {
+                cleanedTraj.samples.map { sample -> (sample.absXCm - anchorMidfootXCm) * toeSignSq }
+            } else {
+                emptyList()
+            }
+            val barOffsets = rollingMedian3(rawBarOffsets)
+            if (barOffsets.isEmpty()) {
+                notEval += NotEvaluatedReason("SQ-3", "occlusion")
+            } else {
+                val maxForward = barOffsets.max()
+                if (maxForward > thresholds.sq3MaxBarForwardDriftCm) {
+                    faults += DetectedFault(
+                        faultId = "SQ-3",
+                        severity = 2,
+                        confidence = 0.85,
+                        phase = RepPhase.CONCENTRIC,
+                        startFrameIndex = rep.frames.first().frameIndex,
+                        endFrameIndex = rep.frames.last().frameIndex,
+                        startTimestampMs = rep.frames.first().timestampMs,
+                        endTimestampMs = rep.frames.last().timestampMs,
+                        measuredValue = maxForward,
+                        thresholdUsed = thresholds.sq3MaxBarForwardDriftCm
+                    )
+                }
             }
         }
 
@@ -1179,7 +1296,9 @@ object RulesEngine {
         }
 
         // SQ-7: Load-path straightness (informational, flagged if > 6 cm from start vertical line; occlusion-hardened)
-        if (cleanedTraj.samples.isEmpty()) {
+        if (isObliqueHeelStance) {
+            notEval += NotEvaluatedReason("SQ-7", "oblique_view")
+        } else if (cleanedTraj.samples.isEmpty()) {
             notEval += NotEvaluatedReason("SQ-7", "occlusion")
         } else {
             val rawDevs = cleanedTraj.samples.map { abs(it.absXCm - it.refStartXCm) }

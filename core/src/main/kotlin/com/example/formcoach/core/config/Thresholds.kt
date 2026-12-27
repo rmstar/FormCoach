@@ -363,6 +363,22 @@ data class ReviewOverlayThresholds(
      * ankle-collapse spikes and rear-view bottom hip-dot drift flagged 75/104 (72%) counted rear-view squat reps.
      */
     val sq11PhoneHipShiftEnabled: Double = 0.0,
+    /**
+     * SQ-3 / POSE-6 (M_SQ2): max horizontal disagreement (cm) between near and far midfoot before `Geometry.midfoot`
+     * ignores the far-foot blend. Prevents a hallucinated high-visibility far-foot teleport from dragging the midfoot
+     * anchor backward (0.0 disables).
+     */
+    val sq3MaxFarFootDisagreementCm: Double = 12.0,
+    /**
+     * SQ-3 / SQ-7 / FRM-9 (M_SQ2): max median horizontal heel separation (cm) when both heels are visible (>= 5 frames)
+     * before sagittal squat bar-path checks mark `oblique_view` (0.0 disables).
+     */
+    val sqSagittalMaxHeelXDiffCm: Double = 8.5,
+    /**
+     * SQ-3 / POSE-6 (M_SQ2): max trimmed (p05–p95) horizontal drift (cm) of the planted near midfoot within a rep
+     * before `SQ-3` marks `foot_tracking_unstable` (0.0 disables).
+     */
+    val sq3MaxNearFootDriftCm: Double = 18.0,
     /** PLT-4/PLT-8: 1.0 enables Gemini + barbell plate tracking as the primary post-set measurement. */
     val pltEnabled: Double = 1.0,
     /** PLT-3/PLT-8: IWF-standard bumper / 45 lb plate diameter in cm used for direct barbell scale. */
@@ -1184,6 +1200,9 @@ data class ThresholdConfig(
         "sq4PhoneHeelsEnabled" to sq4PhoneHeelsEnabled,
         "sq6PhoneLockoutEnabled" to sq6PhoneLockoutEnabled,
         "sq11PhoneHipShiftEnabled" to sq11PhoneHipShiftEnabled,
+        "sq3MaxFarFootDisagreementCm" to sq3MaxFarFootDisagreementCm,
+        "sqSagittalMaxHeelXDiffCm" to sqSagittalMaxHeelXDiffCm,
+        "sq3MaxNearFootDriftCm" to sq3MaxNearFootDriftCm,
         "pltEnabled" to pltEnabled,
         "pltStandardPlateDiameterCm" to pltStandardPlateDiameterCm,
         "pltMinTrackConfidence" to pltMinTrackConfidence,
@@ -1380,6 +1399,9 @@ data class ThresholdConfig(
     val sq11PhoneHipShiftEnabled: Double get() = reviewOverlay.sq11PhoneHipShiftEnabled
     /** SQ-11 / CUE-7 (M_CUE3, ADR 19): true when the phone's own squat lateral hip-shift reading is in use. */
     val phoneMeasuresSquatHipShift: Boolean get() = sq11PhoneHipShiftEnabled >= 0.5
+    val sq3MaxFarFootDisagreementCm: Double get() = reviewOverlay.sq3MaxFarFootDisagreementCm
+    val sqSagittalMaxHeelXDiffCm: Double get() = reviewOverlay.sqSagittalMaxHeelXDiffCm
+    val sq3MaxNearFootDriftCm: Double get() = reviewOverlay.sq3MaxNearFootDriftCm
     val pltEnabled: Double get() = reviewOverlay.pltEnabled
     val pltStandardPlateDiameterCm: Double get() = reviewOverlay.pltStandardPlateDiameterCm
     val pltMinTrackConfidence: Double get() = reviewOverlay.pltMinTrackConfidence
@@ -1725,6 +1747,9 @@ data class ThresholdConfig(
                     sq4PhoneHeelsEnabled = map["sq4PhoneHeelsEnabled"] ?: d.reviewOverlay.sq4PhoneHeelsEnabled,
                     sq6PhoneLockoutEnabled = map["sq6PhoneLockoutEnabled"] ?: d.reviewOverlay.sq6PhoneLockoutEnabled,
                     sq11PhoneHipShiftEnabled = map["sq11PhoneHipShiftEnabled"] ?: d.reviewOverlay.sq11PhoneHipShiftEnabled,
+                    sq3MaxFarFootDisagreementCm = map["sq3MaxFarFootDisagreementCm"] ?: d.reviewOverlay.sq3MaxFarFootDisagreementCm,
+                    sqSagittalMaxHeelXDiffCm = map["sqSagittalMaxHeelXDiffCm"] ?: d.reviewOverlay.sqSagittalMaxHeelXDiffCm,
+                    sq3MaxNearFootDriftCm = map["sq3MaxNearFootDriftCm"] ?: d.reviewOverlay.sq3MaxNearFootDriftCm,
                     pltEnabled = map["pltEnabled"] ?: d.reviewOverlay.pltEnabled,
                     pltStandardPlateDiameterCm = map["pltStandardPlateDiameterCm"] ?: d.reviewOverlay.pltStandardPlateDiameterCm,
                     pltMinTrackConfidence = map["pltMinTrackConfidence"] ?: d.reviewOverlay.pltMinTrackConfidence,

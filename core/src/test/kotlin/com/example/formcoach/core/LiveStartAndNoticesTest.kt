@@ -503,10 +503,10 @@ class LiveStartAndNoticesTest {
             assertTrue("$view: no SQ-1 entry is marked as given", run.summary.cueLogs.none { it.faultIdOrEvent == "SQ-1" && it.delivered })
             assertTrue("$view: it stays on the rep card", run.summary.repCards.all { !it.cueText.isNullOrBlank() })
             assertTrue("$view: no notice: the other form cues are on", run.notices.isEmpty())
-            // With the reading on, the note for the review names depth among the checks, as before
+            // With depth on and hip shift off (ADR 19 default), the note names depth and knee cave (not hip shift)
             assertEquals(
                 "$view",
-                if (view == CameraViewAngle.FRONT_REAR) LiveCheckNotes.SQUAT_FRONT_REAR else null,
+                if (view == CameraViewAngle.FRONT_REAR) LiveCheckNotes.SQUAT_FRONT_REAR_HIP_SHIFT_NOT_MEASURED else null,
                 run.summary.framingDegradedNote
             )
         }
@@ -544,10 +544,10 @@ class LiveStartAndNoticesTest {
             assertTrue("$view: nothing is held for the camera view: there is no depth flag to hold", run.summary.cueLogs.none { it.suppressedReason == LiveCueViewHolds.SUPPRESSED_REASON })
             assertFalse("$view: form cues are on", run.summary.sideViewChecksDisabled)
             assertTrue("$view: no notice", run.notices.isEmpty())
-            // DPT-4: the note for the review does not say depth was checked
+            // DPT-4 / ADR 19: by default neither depth nor hip shift was measured
             assertEquals(
                 "$view",
-                if (view == CameraViewAngle.FRONT_REAR) LiveCheckNotes.SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED else null,
+                if (view == CameraViewAngle.FRONT_REAR) LiveCheckNotes.SQUAT_FRONT_REAR_KNEE_CAVE_ONLY else null,
                 run.summary.framingDegradedNote
             )
         }

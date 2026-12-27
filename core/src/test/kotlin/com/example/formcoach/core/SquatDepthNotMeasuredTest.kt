@@ -542,16 +542,24 @@ class SquatDepthNotMeasuredTest {
         }
         val byDefault = note(LiftType.BACK_SQUAT, frontOn, off)
         assertEquals(
-            "Camera was in front or behind: knee cave and hip shift were checked; the side view bar path checks were skipped.",
+            "Camera was in front or behind: knee cave was checked; the side view bar path checks were skipped.",
             byDefault
         )
         assertFalse("by default the note does not say depth was checked", byDefault!!.contains("depth", ignoreCase = true))
+        assertFalse("by default the note does not say hip shift was checked", byDefault.contains("hip shift", ignoreCase = true))
         val withReading = note(LiftType.BACK_SQUAT, frontOn, on)
-        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR, withReading)
-        assertTrue("with the reading on it names depth, as before", withReading!!.contains("depth, knee cave and hip shift were checked"))
-        // Both are recognised when read back from a stored review (a set saved by an older build holds the one that
-        // names depth), and both fit the length the review stores
-        for (stored in listOf(LiveCheckNotes.SQUAT_FRONT_REAR, LiveCheckNotes.SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED)) {
+        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR_HIP_SHIFT_NOT_MEASURED, withReading)
+        assertTrue("with depth on and hip shift off it names depth and knee cave", withReading!!.contains("depth and knee cave were checked"))
+        val withBoth = note(LiftType.BACK_SQUAT, frontOn, on.withOverride("sq11PhoneHipShiftEnabled", 1.0))
+        assertEquals(LiveCheckNotes.SQUAT_FRONT_REAR, withBoth)
+        assertTrue("with both readings on it names depth, knee cave and hip shift", withBoth!!.contains("depth, knee cave and hip shift were checked"))
+        // All four variants are recognised when read back from a stored review and fit the length the review stores
+        for (stored in listOf(
+            LiveCheckNotes.SQUAT_FRONT_REAR,
+            LiveCheckNotes.SQUAT_FRONT_REAR_DEPTH_NOT_MEASURED,
+            LiveCheckNotes.SQUAT_FRONT_REAR_HIP_SHIFT_NOT_MEASURED,
+            LiveCheckNotes.SQUAT_FRONT_REAR_KNEE_CAVE_ONLY
+        )) {
             assertEquals(stored, LiveCheckNotes.matching(stored))
             assertTrue(stored.length <= LiveCheckNotes.STORED_MAX_CHARS)
         }
