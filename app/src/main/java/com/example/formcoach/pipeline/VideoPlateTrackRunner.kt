@@ -20,9 +20,11 @@ import com.example.formcoach.core.pose.PlateTrackedSetResult
 import com.example.formcoach.core.pose.RgbFrame
 import com.example.formcoach.core.pose.YuvColorFormat
 import com.example.formcoach.core.pose.YuvToRgb
+import com.example.formcoach.core.pose.YuvUprightPlan
 import com.example.formcoach.core.time.RecordingTimeMapping
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -714,7 +716,7 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 }
             }
 
-            // Pass 1: anchorClipMs -> lastClipMs (zero frame buffering, 1 reusable RGB buffer)
+            // Pass 1: anchorClipMs -> lastClipMs (zero frame buffering, 1 reusable RGB buffer + reusable YUV scratch)
             val tTrackAll0 = System.nanoTime()
             var pass1Frames = 0
             var pass2Frames = 0
@@ -724,28 +726,27 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             var trackNs = 0L
             var session: BarbellPlateTracker.Session? = null
             var lastFallbackFrame: RgbFrame? = null
-            val reusableRgb = ByteArray(outW * outH * 3)
+            val frameByteSize = outW * outH * 3
+            val reusableRgb = ByteArray(frameByteSize)
+            val yuvScratch = YuvConversionScratch()
             val pass1StartMs = max(firstClipMs, anchorClipMs - 150L)
             decodeWindow(pass1StartMs, lastClipMs) { clipMs, img ->
                 pass1Frames += 1
                 val rawTsMs = clipMs + clipOriginRawMs
                 if (session == null) {
+                    val ty0 = System.nanoTime()
+                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb, converter(), yuvScratch)
+                    yuvNs += System.nanoTime() - ty0
+                    val frame = RgbFrame(rawTsMs, outW, outH, reusableRgb)
                     if (clipMs >= anchorClipMs) {
-                        val anchorBuf = ByteArray(outW * outH * 3)
-                        val ty0 = System.nanoTime()
-                        yuvImageToUprightRgb(img, rotation, outW, outH, anchorBuf, converter())
-                        yuvNs += System.nanoTime() - ty0
-                        session = BarbellPlateTracker.Session(RgbFrame(rawTsMs, outW, outH, anchorBuf), anchorBox, thresholds)
+                        // BarbellPlateTracker.Session copies anchor pixels in init and retains no reference to frame.rgb.
+                        session = BarbellPlateTracker.Session(frame, anchorBox, thresholds)
                     } else {
-                        val fb = ByteArray(outW * outH * 3)
-                        val ty0 = System.nanoTime()
-                        yuvImageToUprightRgb(img, rotation, outW, outH, fb, converter())
-                        yuvNs += System.nanoTime() - ty0
-                        lastFallbackFrame = RgbFrame(rawTsMs, outW, outH, fb)
+                        lastFallbackFrame = frame
                     }
                 } else {
                     val ty0 = System.nanoTime()
-                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb, converter())
+                    yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb, converter(), yuvScratch)
                     yuvNs += System.nanoTime() - ty0
                     val tt0 = System.nanoTime()
                     session!!.trackForward(RgbFrame(rawTsMs, outW, outH, reusableRgb))
@@ -758,20 +759,24 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 BarbellPlateTracker.Session(lf, anchorBox, thresholds)
             } ?: return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "no_frames_decoded")
 
-            // Pass 2: Chunked backward pass from anchor back to firstClipMs in 1.5s slices
+            // Pass 2: Chunked backward pass from anchor back to firstClipMs in 1.5s slices.
+            // PLT-2: reuse a single grow-only chunk buffer pool (capped at maxChunkFrames) because
+            // trackBackwardChunk processes frames synchronously and retains no references to RgbFrame.rgb.
             val tPass20 = System.nanoTime()
             val anchorActualClipMs = (finalSession.anchorTimestampMs - clipOriginRawMs).coerceAtLeast(firstClipMs)
             var chunkEndMs = anchorActualClipMs
+            val chunkBufPool = RgbBufferPool(frameByteSize)
+            val chunkFrames = ArrayList<RgbFrame>(60)
             while (chunkEndMs > firstClipMs) {
                 val chunkStartMs = max(firstClipMs, chunkEndMs - BACKWARD_CHUNK_MS)
-                val chunkFrames = ArrayList<RgbFrame>(60)
+                chunkFrames.clear()
                 codec.flush()
                 decodeWindow(chunkStartMs, chunkEndMs) { clipMs, img ->
                     val rawTsMs = clipMs + clipOriginRawMs
                     if (rawTsMs < finalSession.anchorTimestampMs) {
-                        val buf = ByteArray(outW * outH * 3)
+                        val buf = chunkBufPool.acquire(chunkFrames.size)
                         val ty0 = System.nanoTime()
-                        yuvImageToUprightRgb(img, rotation, outW, outH, buf, converter())
+                        yuvImageToUprightRgb(img, rotation, outW, outH, buf, converter(), yuvScratch)
                         yuvNs += System.nanoTime() - ty0
                         chunkFrames.add(RgbFrame(rawTsMs, outW, outH, buf))
                     }
@@ -948,7 +953,8 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
         outW: Int,
         outH: Int,
         outRgb: ByteArray,
-        yuvToRgb: YuvToRgb
+        yuvToRgb: YuvToRgb,
+        scratch: YuvConversionScratch
     ) {
         val crop = image.cropRect
         val srcW = crop.width()
@@ -956,54 +962,83 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
         val cropL = crop.left
         val cropT = crop.top
         val planes = image.planes
-        val yBuf = planes[0].buffer
-        val uBuf = planes[1].buffer
-        val vBuf = planes[2].buffer
         val yRowStride = planes[0].rowStride
         val yPixStride = planes[0].pixelStride
         val uvRowStride = planes[1].rowStride
         val uvPixStride = planes[1].pixelStride
-
-        val dispW = if (rotationDeg == 90 || rotationDeg == 270) srcH else srcW
-        val dispH = if (rotationDeg == 90 || rotationDeg == 270) srcW else srcH
-
-        var k = 0
-        for (oy in 0 until outH) {
-            val dy = ((oy + 0.5) * dispH / outH).toInt().coerceIn(0, dispH - 1)
-            for (ox in 0 until outW) {
-                val dx = ((ox + 0.5) * dispW / outW).toInt().coerceIn(0, dispW - 1)
-                // Map upright display coordinate (dx, dy) back to raw sensor coordinate (sx, sy)
-                val sx: Int
-                val sy: Int
-                when (rotationDeg) {
-                    90 -> {
-                        sx = dy
-                        sy = srcH - 1 - dx
-                    }
-                    180 -> {
-                        sx = srcW - 1 - dx
-                        sy = srcH - 1 - dy
-                    }
-                    270 -> {
-                        sx = srcW - 1 - dy
-                        sy = dx
-                    }
-                    else -> {
-                        sx = dx
-                        sy = dy
-                    }
-                }
-                val cx = cropL + sx
-                val cy = cropT + sy
-                val yVal = yBuf.get(cy * yRowStride + cx * yPixStride).toInt() and 0xFF
-                val uvOff = (cy shr 1) * uvRowStride + (cx shr 1) * uvPixStride
-                val uVal = uBuf.get(uvOff).toInt() and 0xFF
-                val vVal = vBuf.get(uvOff).toInt() and 0xFF
-                val rgb = yuvToRgb.toRgb(yVal, uVal, vVal)
-                outRgb[k++] = (rgb shr 16).toByte()
-                outRgb[k++] = (rgb shr 8).toByte()
-                outRgb[k++] = rgb.toByte()
-            }
+        scratch.copyPlanes(planes[0].buffer, planes[1].buffer, planes[2].buffer)
+        val cached = scratch.plan
+        val plan = if (cached != null && cached.matches(
+                srcW = srcW,
+                srcH = srcH,
+                cropL = cropL,
+                cropT = cropT,
+                yRowStride = yRowStride,
+                yPixStride = yPixStride,
+                uvRowStride = uvRowStride,
+                uvPixStride = uvPixStride,
+                rotationDeg = rotationDeg,
+                outW = outW,
+                outH = outH
+            )
+        ) {
+            cached
+        } else {
+            YuvUprightPlan.build(
+                srcW = srcW,
+                srcH = srcH,
+                cropL = cropL,
+                cropT = cropT,
+                yRowStride = yRowStride,
+                yPixStride = yPixStride,
+                uvRowStride = uvRowStride,
+                uvPixStride = uvPixStride,
+                rotationDeg = rotationDeg,
+                outW = outW,
+                outH = outH
+            ).also { scratch.plan = it }
         }
+        yuvToRgb.convertUprightRgb(scratch.y, scratch.u, scratch.v, plan, outRgb)
+    }
+}
+
+/** PLT-2: grow-only per-pass pool of reusable RGB frame buffers capped at the largest Pass-2 chunk. */
+internal class RgbBufferPool(private val frameByteSize: Int) {
+    private val buffers = ArrayList<ByteArray>(60)
+
+    val allocatedCount: Int get() = buffers.size
+
+    fun acquire(index: Int): ByteArray {
+        require(index >= 0) { "index must be non-negative: $index" }
+        while (buffers.size <= index) {
+            buffers.add(ByteArray(frameByteSize))
+        }
+        return buffers[index]
+    }
+}
+
+/** PLT-2: per-track reusable heap scratch buffers and cached [YuvUprightPlan] for bulk plane copies. */
+internal class YuvConversionScratch {
+    var y: ByteArray = ByteArray(0)
+        private set
+    var u: ByteArray = ByteArray(0)
+        private set
+    var v: ByteArray = ByteArray(0)
+        private set
+    var plan: YuvUprightPlan? = null
+
+    fun copyPlanes(yBuf: ByteBuffer, uBuf: ByteBuffer, vBuf: ByteBuffer) {
+        y = copyPlane(yBuf, y)
+        u = copyPlane(uBuf, u)
+        v = copyPlane(vBuf, v)
+    }
+
+    private fun copyPlane(buffer: ByteBuffer, scratch: ByteArray): ByteArray {
+        val dup = buffer.duplicate()
+        dup.rewind()
+        val len = dup.remaining()
+        val dst = if (scratch.size >= len) scratch else ByteArray(len)
+        dup.get(dst, 0, len)
+        return dst
     }
 }

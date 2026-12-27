@@ -663,4 +663,65 @@ class BarbellPlateTrackerTest {
         assertEquals(20_000.0, patient.pltWaveMaxRepDurationMs, 1e-9)
         assertEquals(200.0, jumpy.pltWaveMinRepDurationMs, 1e-9)
     }
+
+    @Test
+    fun `PLT-2 Session does not retain RgbFrame buffers across init, trackForward, or trackBackwardChunk`() {
+        val w = 200
+        val h = 320
+        val radius = 27.0
+        val frames = (0 until 15).map { i ->
+            val t = i * 100L
+            val cy = 120.0 + i * 6.0
+            val cx = 110.0 + (i % 3) * 1.5
+            renderGymFrame(timestampMs = t, w = w, h = h, plateCx = cx, plateCy = cy, radiusPx = radius, angleRad = i * 0.2)
+        }
+        val anchorIdx = 8
+        val anchorCy = 120.0 + anchorIdx * 6.0
+        val anchorCx = 110.0 + (anchorIdx % 3) * 1.5
+        val anchorBox = PlateAnchorBox(
+            timestampMs = frames[anchorIdx].timestampMs,
+            left = (anchorCx - radius) / w,
+            top = (anchorCy - radius) / h,
+            right = (anchorCx + radius) / w,
+            bottom = (anchorCy + radius) / h,
+            isStandard45cm = true
+        )
+
+        // Fresh unshared buffers
+        val freshSession = BarbellPlateTracker.Session(frames[anchorIdx], anchorBox, ThresholdConfig.DEFAULTS)
+        for (i in (anchorIdx + 1) until frames.size) {
+            freshSession.trackForward(frames[i])
+        }
+        freshSession.trackBackwardChunk(frames.subList(4, anchorIdx))
+        freshSession.trackBackwardChunk(frames.subList(0, 4))
+
+        // Reused buffers immediately scrambled after every call
+        val reusableFwd = ByteArray(w * h * 3)
+        frames[anchorIdx].rgb.copyInto(reusableFwd)
+        val pooledSession = BarbellPlateTracker.Session(
+            RgbFrame(frames[anchorIdx].timestampMs, w, h, reusableFwd),
+            anchorBox,
+            ThresholdConfig.DEFAULTS
+        )
+        reusableFwd.fill(0x7F.toByte())
+        for (i in (anchorIdx + 1) until frames.size) {
+            frames[i].rgb.copyInto(reusableFwd)
+            pooledSession.trackForward(RgbFrame(frames[i].timestampMs, w, h, reusableFwd))
+            reusableFwd.fill(if (i % 2 == 0) 0 else -1)
+        }
+        val chunkPool = Array(4) { ByteArray(w * h * 3) }
+        for (slice in listOf(frames.subList(4, anchorIdx), frames.subList(0, 4))) {
+            val chunk = slice.mapIndexed { idx, src ->
+                src.rgb.copyInto(chunkPool[idx])
+                RgbFrame(src.timestampMs, w, h, chunkPool[idx])
+            }
+            pooledSession.trackBackwardChunk(chunk)
+            chunkPool.forEach { it.fill(-1) }
+        }
+
+        val expected = freshSession.allSamples()
+        val actual = pooledSession.allSamples()
+        assertEquals(frames.size, actual.size)
+        assertEquals(expected, actual)
+    }
 }

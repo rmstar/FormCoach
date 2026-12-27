@@ -125,12 +125,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                 val clipMs = (candRawMs - clipOriginRawMs).coerceIn(0L, (durMs - 33L).coerceAtLeast(0L))
                 val tDec0 = System.nanoTime()
                 val currBmp = fetchScaledUpright(clipMs) ?: continue
-                val tDec1 = System.nanoTime()
-                decodeCurrNs += tDec1 - tDec0
-                val prevBmp = fetchScaledUpright((clipMs - MOTION_DELTA_MS).coerceAtLeast(0L))
-                val nextBmp = fetchScaledUpright(min(durMs, clipMs + MOTION_DELTA_MS))
-                val tDec2 = System.nanoTime()
-                decodeNbrNs += tDec2 - tDec1
+                decodeCurrNs += System.nanoTime() - tDec0
                 try {
                     val tTen0 = System.nanoTime()
                     val bw = currBmp.width
@@ -183,86 +178,93 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                             out
                         }
                     }
-                    if (decoded.isEmpty()) continue
-                    val tPost1 = System.nanoTime()
+                    // PLT-14: defer ±350 ms OPTION_CLOSEST neighbor decodes until D-FINE returns at least one box.
+                    withMotionNeighborsIfDetected(
+                        hasDetections = decoded.isNotEmpty(),
+                        clipMs = clipMs,
+                        durMs = durMs,
+                        fetch = ::fetchScaledUpright,
+                        recycle = Bitmap::recycle
+                    ) { prevBmp, nextBmp, nbrDecodeNs ->
+                        decodeNbrNs += nbrDecodeNs
+                        val tPost1 = System.nanoTime()
 
-                    val currLuma = pixelsToLuma(currPx)
-                    val prevPixels = prevBmp?.let { matchingPixels(it, bw, bh) }
-                    val nextPixels = nextBmp?.let { matchingPixels(it, bw, bh) }
-                    val prevLuma = prevPixels?.let(::pixelsToLuma) ?: currLuma
-                    val nextLuma = nextPixels?.let(::pixelsToLuma) ?: currLuma
+                        val currLuma = pixelsToLuma(currPx)
+                        val prevPixels = prevBmp?.let { matchingPixels(it, bw, bh) }
+                        val nextPixels = nextBmp?.let { matchingPixels(it, bw, bh) }
+                        val prevLuma = prevPixels?.let(::pixelsToLuma) ?: currLuma
+                        val nextLuma = nextPixels?.let(::pixelsToLuma) ?: currLuma
 
-                    val withMotion = decoded.map { det ->
-                        val mot = computeBoxMotionEnergy(currLuma, prevLuma, nextLuma, bw, bh, det)
-                        det.copy(motionEnergy = mot)
-                    }
-                    val lifterJoints = if (lifterFrames.isEmpty()) {
-                        null
-                    } else {
-                        OfflinePlateSelector.lifterJointsAt(lifterFrames, candRawMs, videoAspectWOverH, thresholds)
-                    }
-                    val selection = OfflinePlateSelector.selectMovingPlateInFrame(
-                        candidates = withMotion,
-                        imageWidthPx = bw,
-                        imageHeightPx = bh,
-                        thresholds = thresholds,
-                        lifterJoints = lifterJoints,
-                        poseScaleNormPerCm = poseScaleNormPerCm,
-                        poseSizeReliable = poseSizeReliable
-                    )
-                    if (selection.emptiedByChecks) {
-                        frameQueue.retryLater(candRawMs)
-                    }
-                    val neighbors = listOfNotNull(prevPixels, nextPixels)
-                    val frameBest = selection.best
-                    if (frameBest != null && (bestOverall == null || frameBest.rank > bestOverall.rank)) {
-                        // Reuse the two motion frames; no extra decode, media storage or network request.
-                        val match = PlateFaceMatcher.identifyMovingFace(
-                            frameBest.detection, bw, bh, currPx, neighbors, thresholds
-                        )
-                        if (match != null || bestFaceMatch == null || OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds)) {
-                            bestOverall = frameBest
-                            bestTimestampRawMs = candRawMs
-                            bestFaceMatch = match
+                        val withMotion = decoded.map { det ->
+                            val mot = computeBoxMotionEnergy(currLuma, prevLuma, nextLuma, bw, bh, det)
+                            det.copy(motionEnergy = mot)
                         }
-                        if (OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds) &&
-                            (bestFaceMatch != null || frameBest.detection.heightFrac >= 0.14)
-                        ) {
-                            postNs += System.nanoTime() - tPost1
-                            break
+                        val lifterJoints = if (lifterFrames.isEmpty()) {
+                            null
+                        } else {
+                            OfflinePlateSelector.lifterJointsAt(lifterFrames, candRawMs, videoAspectWOverH, thresholds)
                         }
-                    }
-                    // PLT-23: Visual-face-only rescue for small change plates below D-FINE's primary score/motion gate
-                    // or occluded by an oversized low-confidence sleeve box.
-                    if (bestFaceMatch == null &&
-                        (bestOverall == null || !OfflinePlateSelector.shouldEarlyExit(bestOverall, thresholds))
-                    ) {
-                        val rescueList = OfflinePlateSelector.selectFaceRescueCandidates(
+                        val selection = OfflinePlateSelector.selectMovingPlateInFrame(
                             candidates = withMotion,
                             imageWidthPx = bw,
                             imageHeightPx = bh,
                             thresholds = thresholds,
                             lifterJoints = lifterJoints,
                             poseScaleNormPerCm = poseScaleNormPerCm,
-                            poseSizeReliable = poseSizeReliable,
-                            primaryBox = bestOverall?.detection
+                            poseSizeReliable = poseSizeReliable
                         )
-                        for (cand in rescueList) {
-                            val match = PlateFaceMatcher.identifyMovingFace(cand, bw, bh, currPx, neighbors, thresholds)
-                            if (match != null) {
-                                val rank = cand.score * min(cand.motionEnergy, 35.0) * (0.6 + 2.5 * cand.heightFrac)
-                                bestOverall = ScoredPlateCandidate(cand, rank)
+                        if (selection.emptiedByChecks) {
+                            frameQueue.retryLater(candRawMs)
+                        }
+                        val neighbors = listOfNotNull(prevPixels, nextPixels)
+                        val frameBest = selection.best
+                        if (frameBest != null && (bestOverall == null || frameBest.rank > bestOverall.rank)) {
+                            // Reuse the two motion frames; no extra decode, media storage or network request.
+                            val match = PlateFaceMatcher.identifyMovingFace(
+                                frameBest.detection, bw, bh, currPx, neighbors, thresholds
+                            )
+                            if (match != null || bestFaceMatch == null || OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds)) {
+                                bestOverall = frameBest
                                 bestTimestampRawMs = candRawMs
                                 bestFaceMatch = match
+                            }
+                            if (OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds) &&
+                                (bestFaceMatch != null || frameBest.detection.heightFrac >= 0.14)
+                            ) {
+                                postNs += System.nanoTime() - tPost1
                                 break
                             }
                         }
+                        // PLT-23: Visual-face-only rescue for small change plates below D-FINE's primary score/motion gate
+                        // or occluded by an oversized low-confidence sleeve box.
+                        if (bestFaceMatch == null &&
+                            (bestOverall == null || !OfflinePlateSelector.shouldEarlyExit(bestOverall, thresholds))
+                        ) {
+                            val rescueList = OfflinePlateSelector.selectFaceRescueCandidates(
+                                candidates = withMotion,
+                                imageWidthPx = bw,
+                                imageHeightPx = bh,
+                                thresholds = thresholds,
+                                lifterJoints = lifterJoints,
+                                poseScaleNormPerCm = poseScaleNormPerCm,
+                                poseSizeReliable = poseSizeReliable,
+                                primaryBox = bestOverall?.detection
+                            )
+                            for (cand in rescueList) {
+                                val match = PlateFaceMatcher.identifyMovingFace(cand, bw, bh, currPx, neighbors, thresholds)
+                                if (match != null) {
+                                    val rank = cand.score * min(cand.motionEnergy, 35.0) * (0.6 + 2.5 * cand.heightFrac)
+                                    bestOverall = ScoredPlateCandidate(cand, rank)
+                                    bestTimestampRawMs = candRawMs
+                                    bestFaceMatch = match
+                                    break
+                                }
+                            }
+                        }
+                        postNs += System.nanoTime() - tPost1
                     }
-                    postNs += System.nanoTime() - tPost1
                 } finally {
                     currBmp.recycle()
-                    prevBmp?.recycle()
-                    nextBmp?.recycle()
                 }
             }
 
@@ -369,7 +371,8 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
         private const val TAG = "OnnxDfinePlateDetector"
         const val MODEL_ASSET_NAME = "plate_detector_dfine.onnx"
         private const val INPUT_NAME = "pixel_values"
-        private const val MOTION_DELTA_MS = 350L
+        @PublishedApi
+        internal const val MOTION_DELTA_MS = 350L
 
         @Volatile
         private var cachedSession: OrtSession? = null
@@ -423,5 +426,34 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                 }.getOrNull()
             }
         }
+    }
+}
+
+/**
+ * PLT-14: fetches `clipMs ± 350 ms` neighbor frames only when [hasDetections] is true, and guarantees both
+ * acquired frames are passed to [recycle] on normal completion, non-local `break`, or exception (including
+ * when the second fetch throws after the first succeeds).
+ */
+internal inline fun <T> withMotionNeighborsIfDetected(
+    hasDetections: Boolean,
+    clipMs: Long,
+    durMs: Long,
+    fetch: (Long) -> T?,
+    recycle: (T) -> Unit,
+    block: (prev: T?, next: T?, decodeNs: Long) -> Unit
+): Boolean {
+    if (!hasDetections) return false
+    var prev: T? = null
+    var next: T? = null
+    return try {
+        val t0 = System.nanoTime()
+        prev = fetch((clipMs - OnnxDfinePlateDetector.MOTION_DELTA_MS).coerceAtLeast(0L))
+        next = fetch(min(durMs, clipMs + OnnxDfinePlateDetector.MOTION_DELTA_MS))
+        val decodeNs = System.nanoTime() - t0
+        block(prev, next, decodeNs)
+        true
+    } finally {
+        prev?.let(recycle)
+        next?.let(recycle)
     }
 }

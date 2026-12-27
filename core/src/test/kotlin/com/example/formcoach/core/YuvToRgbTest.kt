@@ -5,8 +5,11 @@ import com.example.formcoach.core.pose.YuvColorFormat
 import com.example.formcoach.core.pose.YuvMatrix
 import com.example.formcoach.core.pose.YuvRange
 import com.example.formcoach.core.pose.YuvToRgb
+import com.example.formcoach.core.pose.YuvUprightPlan
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -187,5 +190,203 @@ class YuvToRgbTest {
             defaults.toMap() - "pltReadDeclaredVideoColours",
             off.toMap() - "pltReadDeclaredVideoColours"
         )
+    }
+
+    /** Exact pre-M_PLT10 per-pixel reference mapping from `VideoPlateTrackRunner.yuvImageToUprightRgb`. */
+    private fun referenceUprightRgb(
+        yBytes: ByteArray,
+        uBytes: ByteArray,
+        vBytes: ByteArray,
+        srcW: Int,
+        srcH: Int,
+        cropL: Int,
+        cropT: Int,
+        yRowStride: Int,
+        yPixStride: Int,
+        uvRowStride: Int,
+        uvPixStride: Int,
+        rotationDeg: Int,
+        outW: Int,
+        outH: Int,
+        converter: YuvToRgb
+    ): ByteArray {
+        val dispW = if (rotationDeg == 90 || rotationDeg == 270) srcH else srcW
+        val dispH = if (rotationDeg == 90 || rotationDeg == 270) srcW else srcH
+        val out = ByteArray(outW * outH * 3)
+        var k = 0
+        for (oy in 0 until outH) {
+            val dy = ((oy + 0.5) * dispH / outH).toInt().coerceIn(0, dispH - 1)
+            for (ox in 0 until outW) {
+                val dx = ((ox + 0.5) * dispW / outW).toInt().coerceIn(0, dispW - 1)
+                val sx: Int
+                val sy: Int
+                when (rotationDeg) {
+                    90 -> {
+                        sx = dy
+                        sy = srcH - 1 - dx
+                    }
+                    180 -> {
+                        sx = srcW - 1 - dx
+                        sy = srcH - 1 - dy
+                    }
+                    270 -> {
+                        sx = srcW - 1 - dy
+                        sy = dx
+                    }
+                    else -> {
+                        sx = dx
+                        sy = dy
+                    }
+                }
+                val cx = cropL + sx
+                val cy = cropT + sy
+                val yVal = yBytes[cy * yRowStride + cx * yPixStride].toInt() and 0xFF
+                val uvOff = (cy shr 1) * uvRowStride + (cx shr 1) * uvPixStride
+                val uVal = uBytes[uvOff].toInt() and 0xFF
+                val vVal = vBytes[uvOff].toInt() and 0xFF
+                val packed = converter.toRgb(yVal, uVal, vVal)
+                out[k++] = (packed shr 16).toByte()
+                out[k++] = (packed shr 8).toByte()
+                out[k++] = packed.toByte()
+            }
+        }
+        return out
+    }
+
+    @Test
+    fun `PLT-2 convertUprightRgb LUTs match toRgb across all formats and rotations`() {
+        val allFormats = YuvRange.entries.flatMap { r -> YuvMatrix.entries.map { m -> YuvColorFormat(r, m) } }
+        data class Case(
+            val bufW: Int,
+            val bufH: Int,
+            val cropL: Int,
+            val cropT: Int,
+            val srcW: Int,
+            val srcH: Int,
+            val yPixStride: Int,
+            val yPad: Int,
+            val uvPixStride: Int,
+            val uvPad: Int,
+            val trimTrailingUvByte: Boolean,
+            val outW: Int,
+            val outH: Int
+        )
+        val cases = listOf(
+            // Planar I420 with odd crop and padded row strides
+            Case(40, 28, cropL = 3, cropT = 5, srcW = 31, srcH = 19, yPixStride = 1, yPad = 7, uvPixStride = 1, uvPad = 5, trimTrailingUvByte = false, outW = 13, outH = 17),
+            // Semi-planar NV12/NV21 with exact Android Image trailing-byte boundary (rows * stride - 1)
+            Case(36, 24, cropL = 0, cropT = 0, srcW = 36, srcH = 24, yPixStride = 1, yPad = 0, uvPixStride = 2, uvPad = 0, trimTrailingUvByte = true, outW = 11, outH = 15),
+            // Strided luma pixelStride = 2 and padded semi-planar chroma
+            Case(24, 18, cropL = 2, cropT = 1, srcW = 20, srcH = 15, yPixStride = 2, yPad = 4, uvPixStride = 2, uvPad = 6, trimTrailingUvByte = false, outW = 9, outH = 7)
+        )
+        val rng = java.util.Random(42L)
+        for (c in cases) {
+            val yRowStride = c.bufW * c.yPixStride + c.yPad
+            val uvW = (c.bufW + 1) / 2
+            val uvH = (c.bufH + 1) / 2
+            val uvRowStride = uvW * c.uvPixStride + c.uvPad
+            val yBytes = ByteArray(c.bufH * yRowStride).also(rng::nextBytes)
+            val uvLen = uvH * uvRowStride - if (c.trimTrailingUvByte) 1 else 0
+            val uBytes = ByteArray(uvLen).also(rng::nextBytes)
+            val vBytes = ByteArray(uvLen).also(rng::nextBytes)
+            for (rot in listOf(0, 90, 180, 270, 45)) {
+                val plan = YuvUprightPlan.build(
+                    srcW = c.srcW, srcH = c.srcH, cropL = c.cropL, cropT = c.cropT,
+                    yRowStride = yRowStride, yPixStride = c.yPixStride,
+                    uvRowStride = uvRowStride, uvPixStride = c.uvPixStride,
+                    rotationDeg = rot, outW = c.outW, outH = c.outH
+                )
+                for (format in allFormats) {
+                    val converter = YuvToRgb(format)
+                    val expected = referenceUprightRgb(
+                        yBytes, uBytes, vBytes, c.srcW, c.srcH, c.cropL, c.cropT,
+                        yRowStride, c.yPixStride, uvRowStride, c.uvPixStride, rot, c.outW, c.outH, converter
+                    )
+                    val actual = ByteArray(c.outW * c.outH * 3)
+                    converter.convertUprightRgb(yBytes, uBytes, vBytes, plan, actual)
+                    assertArrayEquals("case=$c rot=$rot format=$format", expected, actual)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `PLT-2 convertUprightRgb matches legacy reference at 1280x720 to 270x480 and hits clamping extremes`() {
+        val srcW = 1280
+        val srcH = 720
+        val outW = 270
+        val outH = 480
+        val rng = java.util.Random(1234L)
+        val yBytes = ByteArray(srcW * srcH).also(rng::nextBytes)
+        val uBytes = ByteArray((srcH / 2) * srcW - 1).also(rng::nextBytes)
+        val vBytes = ByteArray((srcH / 2) * srcW - 1).also(rng::nextBytes)
+        val plan = YuvUprightPlan.build(
+            srcW = srcW, srcH = srcH, cropL = 0, cropT = 0,
+            yRowStride = srcW, yPixStride = 1, uvRowStride = srcW, uvPixStride = 2,
+            rotationDeg = 90, outW = outW, outH = outH
+        )
+        val converter = YuvToRgb(full709)
+        val expected = referenceUprightRgb(
+            yBytes, uBytes, vBytes, srcW, srcH, 0, 0, srcW, 1, srcW, 2, 90, outW, outH, converter
+        )
+        val actual = ByteArray(outW * outH * 3)
+        converter.convertUprightRgb(yBytes, uBytes, vBytes, plan, actual)
+        assertArrayEquals(expected, actual)
+
+        // Exhaustive 0..255 axis extremes across every format (256 * 18 * 18 = 82,944 triples/format).
+        val chromaVals = (0..255 step 15).toList()
+        for (format in YuvRange.entries.flatMap { r -> YuvMatrix.entries.map { m -> YuvColorFormat(r, m) } }) {
+            val c = YuvToRgb(format)
+            val yRow = ByteArray(256) { it.toByte() }
+            val p = YuvUprightPlan.build(256, 1, 0, 0, 256, 1, 128, 1, 0, 256, 1)
+            val out = ByteArray(256 * 3)
+            for (u in chromaVals) {
+                val uRow = ByteArray(128) { u.toByte() }
+                for (v in chromaVals) {
+                    val vRow = ByteArray(128) { v.toByte() }
+                    c.convertUprightRgb(yRow, uRow, vRow, p, out)
+                    for (y in 0..255) {
+                        val packed = c.toRgb(y, u, v)
+                        assertEquals("$format y=$y u=$u v=$v R", (packed shr 16) and 0xFF, out[y * 3].toInt() and 0xFF)
+                        assertEquals("$format y=$y u=$u v=$v G", (packed shr 8) and 0xFF, out[y * 3 + 1].toInt() and 0xFF)
+                        assertEquals("$format y=$y u=$u v=$v B", packed and 0xFF, out[y * 3 + 2].toInt() and 0xFF)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `PLT-2 YuvUprightPlan matches checks every field and rejects invalid dimensions`() {
+        val base = YuvUprightPlan.build(128, 64, 2, 4, 144, 1, 72, 2, 90, 32, 64)
+        assertTrue(base.matches(128, 64, 2, 4, 144, 1, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(126, 64, 2, 4, 144, 1, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 62, 2, 4, 144, 1, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 0, 4, 144, 1, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 2, 144, 1, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 160, 1, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 144, 2, 72, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 144, 1, 80, 2, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 144, 1, 72, 1, 90, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 144, 1, 72, 2, 270, 32, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 144, 1, 72, 2, 90, 30, 64))
+        assertFalse(base.matches(128, 64, 2, 4, 144, 1, 72, 2, 90, 32, 60))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            YuvUprightPlan.build(0, 64, 0, 0, 64, 1, 32, 1, 0, 16, 16)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            YuvUprightPlan.build(64, 0, 0, 0, 64, 1, 32, 1, 0, 16, 16)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            YuvUprightPlan.build(64, 64, 0, 0, 64, 1, 32, 1, 0, 0, 16)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            YuvUprightPlan.build(64, 64, 0, 0, 64, 1, 32, 1, 0, 16, 0)
+        }
+        val smallPlan = YuvUprightPlan.build(8, 8, 0, 0, 8, 1, 4, 1, 0, 4, 4)
+        assertThrows(IllegalArgumentException::class.java) {
+            YuvToRgb(full709).convertUprightRgb(ByteArray(64), ByteArray(16), ByteArray(16), smallPlan, ByteArray(4 * 4 * 3 - 1))
+        }
     }
 }
