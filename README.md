@@ -36,7 +36,7 @@ This personal prototype uses user-entered developer API keys stored in Android K
 
 ## Architecture Overview
 
-- **Interactive System Design & ADRs:** Open [docs/system-design/index.html](docs/system-design/index.html) in any browser for the full interactive architecture document (all 18 ADRs, rejected alternatives, latency/bitrate/token calculators, animated pipelines, and 21 external primary-source citations), or browse individual ADRs in [docs/adr/README.md](docs/adr/README.md).
+- **Interactive System Design & ADRs:** Open [docs/system-design/index.html](docs/system-design/index.html) in any browser for the full interactive architecture document (all 19 ADRs, rejected alternatives, latency/bitrate/token calculators, animated pipelines, and 21 external primary-source citations), or browse individual ADRs in [docs/adr/README.md](docs/adr/README.md).
 - **`:core` (Pure Kotlin, `TEST-4`, ≥ 90% JaCoCo line coverage enforced — currently `95.1%`):**
   - **Pose & Framing (`POSE-1..13`, `FRM-1..9`):** `OneEuroFilter` smoothing, visibility-hold gating, near-side selection, standing & lying-bench `px/cm` scale calibration (`Geometry.benchScalePxPerCm`), index-finger occlusion gating (`BP-6`), and lift-specific `FramingEvaluator`.
   - **State & Variant Auto-Detection (`SEG-1..7`):** `LiftStateMachine`, `SetLocalizer` (`0 s / 15 s / 90 s` lead-in invariance `REC-7`), `SquatVariantClassifier` (`High Bar`, `Low Bar`, `SSB`, `Box Barbell`, `Box SSB`), `BenchVariantClassifier` (`Flat`, `Paused`, `Close-Grip`, `Incline`), and `OverheadPressVariantClassifier` (`Strict`, `Push Press`).

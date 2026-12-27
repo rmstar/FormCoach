@@ -56,9 +56,9 @@ Investigating the Dec 25, 2026 8:36 PM rear-view back squat (`set 159`, 3 actual
   ```bash
   ./gradlew :app:connectedDebugAndroidTest
   ```
-- **On-phone `set 159` restore & re-measure** — deferred until `M_TRK1` and `M_CUE3` complete so a single APK install covers all three milestones.
+- **On-phone `set 159` restore & re-measure (completed 2026-12-26 after installing `a331699`):** Restored the full unmodified `37.43 s` clip (`trimmed_start=0`, `trimmed_end=36,944 ms`, `ai_rep_times_json=NULL`, `ai_plate_box_json=NULL`) and re-ran standard `static_8fps_low` (`gemini-helium`, `8 fps`, `MEDIA_RESOLUTION_LOW`, `ThinkingLevel.LOW`, 12 keyframes) end-to-end on Pixel 9. Verified `3/3` counted `PLATE_TRACKED` reps (`cloud-sized 45cm plate`, `HIGH` confidence via `M_PSZ3`): Rep 1 `70.75 cm` / `0.42 m/s`, Rep 2 `65.34 cm` / `0.39 m/s`, Rep 3 `64.94 cm` / `0.32 m/s` (avg `0.38 m/s`, `24%` slowdown, `0` faults, `SQ-11:hip_shift_not_measured` on all 3 reps, no `PLT-19` bar-travel warning). AI review (`41,806` in / `299` out / `827` thought / `0` cached) cost `$0.0712` (`42.3 s` TTFS, `43.5 s` total, `issues: []`) plus `$0.0049` (`gemini-4-hydrogen` `plate_sizer`, `7.3 s`). `PRAGMA integrity_check = ok`, `0` crashes, and 16-table DB diff touched only `set 159` (`reps 766 → 767`, `faults 1335 → 1333`, `coach_reports 317 → 318`, `sets` row `159`, `sqlite_sequence`).
 
 ## 5. Known gaps & Section 19 items encountered
 
-- `eval/baseline.json` still reflects the pre-`M_TRIM3` baseline (`65/71`), so `set 98` and `set 131` improvements are verified by the `evalSavedSets` run without yet locking them as hard baseline requirements.
+- `eval/baseline.json` updated in the follow-up docs/baseline commit to lock in `66/71` (`set 98` and `set 131` upgraded `WRONG_COUNT → CORRECT_MEASURED`, `set 98` `shownCountCorrect: false → true`, `0` regressions).
 - On `set 161` (front-45° oblique squat), BlazePose still reports false `SQ-2`/`SQ-3` when the 45 lb plate occludes the near shoulder/hip at depth; tracked separately outside `M_TRIM3`.

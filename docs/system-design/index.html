@@ -73,7 +73,7 @@
       <nav>
         <ul class="toc-list">
           <li><a class="toc-link active" href="#sec-overview">System overview &amp; three loops</a></li>
-          <li><a class="toc-link" href="#sec-adrs">Architecture decisions (18 ADRs)</a></li>
+          <li><a class="toc-link" href="#sec-adrs">Architecture decisions (19 ADRs)</a></li>
           <li><a class="toc-link" href="#sec-math">Latency, video size &amp; cost math</a></li>
           <li><a class="toc-link" href="#sec-models">Gemini models &amp; prompt reference</a></li>
           <li><a class="toc-link" href="#sec-timebase">Recording clock &amp; video trimming</a></li>
@@ -302,11 +302,11 @@
       </section>
 
       <!-- ================================================================
-           SECTION 2: ALL 18 ARCHITECTURE DECISIONS (ADRs)
+           SECTION 2: ALL 19 ARCHITECTURE DECISIONS (ADRs)
            ================================================================ -->
       <section id="sec-adrs" class="doc-section">
         <div class="section-header">
-          <h2>Architecture decisions &amp; rejected alternatives (18 ADRs)</h2>
+          <h2>Architecture decisions &amp; rejected alternatives (19 ADRs)</h2>
         </div>
         <p class="section-intro">
           Every major engineering trade-off is stored alongside the codebase as an immutable Architecture Decision Record.<a class="cite" href="#cite-18" data-cite="18">[18]</a>
@@ -318,10 +318,10 @@
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
           <div id="adr-domain-chips" class="segmented"></div>
           <div style="display:flex;align-items:center;gap:8px;">
-            <span id="adr-count" style="font-size:var(--text-sm);color:var(--text-muted);">Showing 18 of 18 decisions</span>
+            <span id="adr-count" style="font-size:var(--text-sm);color:var(--text-muted);">Showing 19 of 19 decisions</span>
             <select id="adr-status-filter" style="width:auto;" aria-label="Filter decisions by status">
               <option value="All">All statuses</option>
-              <option value="Accepted">Accepted (16)</option>
+              <option value="Accepted">Accepted (17)</option>
               <option value="Superseded">Replaced (2)</option>
             </select>
             <button type="button" id="adr-expand-all" class="btn">Expand all</button>
@@ -932,7 +932,7 @@
           <details class="zippy" style="margin-bottom:0;">
             <summary><span class="zippy-label">Benchmark impact across 71 lifter-confirmed gym sets</span></summary>
             <div class="zippy-body">
-              In our 71-set confirmed real-gym evaluation study (<a href="https://github.com/rmstar/FormCoach/blob/main/docs/REP_COUNT_RULE.md" target="_blank" rel="noopener"><code>REP_COUNT_RULE.md</code> ↗</a>), body tracking alone got <strong>56/71</strong> right. Adding plate tracking lifted accuracy to 60/71, and adding two precision safeguards—refusing to delete a rep the AI itself timed, and keeping agreeing Body + AI counts over a lone automatic plate error—raised combined accuracy to <strong>65/71 with zero regressions</strong>.
+              In our 71-set confirmed real-gym evaluation study (<a href="https://github.com/rmstar/FormCoach/blob/main/docs/REP_COUNT_RULE.md" target="_blank" rel="noopener"><code>REP_COUNT_RULE.md</code> ↗</a>), body tracking alone got <strong>56/71</strong> right. Adding plate tracking lifted accuracy to 60/71, adding two precision safeguards—refusing to delete a rep the AI itself timed, and keeping agreeing Body + AI counts over a lone automatic plate error—raised combined accuracy to <strong>65/71</strong>, and hardening mid-descent squat rep segmentation and rear-view trimming lifted it further to <strong>66/71 with zero regressions</strong>.
             </div>
           </details>
         </div>
@@ -1025,7 +1025,7 @@
         </div>
 
         <details class="zippy">
-          <summary><span class="zippy-label">Why 5 noisy on-device rules were turned off or tightened <span class="zippy-tag">(empirical failure evidence, ADR 13 &amp; 14)</span></span></summary>
+          <summary><span class="zippy-label">Why 7 noisy on-device rules were turned off or tightened <span class="zippy-tag">(empirical failure evidence, ADR 13, 14 &amp; 19)</span></span></summary>
           <div class="zippy-body">
             <div class="table-wrap" style="margin:0;">
               <table>
