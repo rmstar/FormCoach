@@ -86,6 +86,7 @@ object BarbellPlateTracker {
     private const val A_BINS = 16
     private const val B_BINS = 16
     private const val TOTAL_BINS = L_BINS * A_BINS * B_BINS
+    private const val FINE_GRID_MAX_SIZE = 9 * 9
 
     // Precomputed sRGB -> linear LUT (256 entries) for fast CIE Lab conversion
     private val SRGB_TO_LIN = DoubleArray(256) { i ->
@@ -148,10 +149,24 @@ object BarbellPlateTracker {
         private val initTmpl: FloatArray
         private var fwdTmpl: FloatArray
         private var bwdTmpl: FloatArray
+        private val fwdTmplStats: TemplateStats
+        private val bwdTmplStats: TemplateStats
         private var fwdLastX: Double
         private var fwdLastY: Double
         private var bwdLastX: Double
         private var bwdLastY: Double
+
+        // PLT-2: reusable per-session scratch arrays so stepFrame allocates zero temporary FloatArrays/IntArrays
+        // once the search ROI reaches its full size.
+        private var pmapScratch = FloatArray(0)
+        internal var pmapAllocCount: Int = 0
+            private set
+        private val fineGridScratch = FloatArray(FINE_GRID_MAX_SIZE)
+        private val ellOffScratch: IntArray
+        internal var ellOffRoiW: Int = -1
+            private set
+        internal val fwdTmplUpdateCount: Int get() = fwdTmplStats.updateCount
+        internal val bwdTmplUpdateCount: Int get() = bwdTmplStats.updateCount
 
         private val backwardSamplesRev = mutableListOf<PlateTrackSample>()
         private val forwardSamples = mutableListOf<PlateTrackSample>()
@@ -241,6 +256,7 @@ object BarbellPlateTracker {
             }
             ellDx = dxList.toIntArray()
             ellDy = dyList.toIntArray()
+            ellOffScratch = IntArray(ellDx.size)
 
             // Outer rim ring at radius 0.54..0.66 of box size (in box-origin coordinates; can be slightly negative or > box)
             val rxRingIn = boxWidthPx * 0.54
@@ -281,6 +297,8 @@ object BarbellPlateTracker {
             initTmpl = extractRgbPatch(anchorFrame, bx1 + insetX, by1 + insetY, tmplW, tmplH)
             fwdTmpl = initTmpl.copyOf()
             bwdTmpl = initTmpl.copyOf()
+            fwdTmplStats = TemplateStats(tmplW, tmplH).also { it.update(fwdTmpl, tmplW, tmplH) }
+            bwdTmplStats = TemplateStats(tmplW, tmplH).also { it.copyFrom(fwdTmplStats) }
             fwdLastX = anchorCenterX
             fwdLastY = anchorCenterY
             bwdLastX = anchorCenterX
@@ -302,6 +320,7 @@ object BarbellPlateTracker {
             bwdLastX = anchorCenterX
             bwdLastY = anchorCenterY
             initTmpl.copyInto(bwdTmpl)
+            bwdTmplStats.update(bwdTmpl, tmplW, tmplH)
             backwardSamplesRev.clear()
             trackBackwardChunk(preAnchorFramesChronological)
         }
@@ -315,7 +334,7 @@ object BarbellPlateTracker {
             for (i in chunkChronological.lastIndex downTo 0) {
                 val fr = chunkChronological[i]
                 if (fr.timestampMs >= anchorTimestampMs) continue
-                val s = stepFrame(fr, bwdLastX, bwdLastY, bwdTmpl)
+                val s = stepFrame(fr, bwdLastX, bwdLastY, bwdTmpl, bwdTmplStats)
                 backwardSamplesRev.add(s)
                 if (s.locked) {
                     bwdLastX = s.centerX
@@ -326,7 +345,7 @@ object BarbellPlateTracker {
 
         /** Tracks one streaming frame AFTER [anchorTimestampMs]. */
         fun trackForward(frame: RgbFrame): PlateTrackSample {
-            val s = stepFrame(frame, fwdLastX, fwdLastY, fwdTmpl)
+            val s = stepFrame(frame, fwdLastX, fwdLastY, fwdTmpl, fwdTmplStats)
             forwardSamples.add(s)
             if (s.locked) {
                 fwdLastX = s.centerX
@@ -337,7 +356,13 @@ object BarbellPlateTracker {
 
         fun allSamples(): List<PlateTrackSample> = backwardSamplesRev.asReversed() + forwardSamples
 
-        private fun stepFrame(frame: RgbFrame, lastX: Double, lastY: Double, tmpl: FloatArray): PlateTrackSample {
+        private fun stepFrame(
+            frame: RgbFrame,
+            lastX: Double,
+            lastY: Double,
+            tmpl: FloatArray,
+            tmplStats: TemplateStats
+        ): PlateTrackSample {
             val w = frame.width
             val h = frame.height
             val rad = max(20, (boxHeightPx * 0.50).roundToInt())
@@ -351,8 +376,14 @@ object BarbellPlateTracker {
                 return PlateTrackSample(frame.timestampMs, Double.NaN, Double.NaN, 0.0, false)
             }
 
-            // Build Lab probability map for ROI once
-            val pmap = FloatArray(roiW * roiH)
+            // Build Lab probability map for ROI once (reusing grow-only pmapScratch; every cell in 0 until pmapSize is overwritten).
+            val pmapSize = roiW * roiH
+            val pmap = if (pmapScratch.size >= pmapSize) {
+                pmapScratch
+            } else {
+                pmapAllocCount += 1
+                FloatArray(pmapSize).also { pmapScratch = it }
+            }
             val rgb = frame.rgb
             for (ry in 0 until roiH) {
                 val fy = sy1 + ry
@@ -364,39 +395,19 @@ object BarbellPlateTracker {
                 }
             }
 
-            // Precompute template mean & norm for NCC
-            val nccStep = if (tmplW * tmplH > 900) 2 else 1
-            var tSum = 0.0
-            var tCount = 0
-            var ty = 0
-            while (ty < tmplH) {
-                val tRow = ty * tmplW
-                var tx = 0
-                while (tx < tmplW) {
-                    val idx = (tRow + tx) * 3
-                    tSum += tmpl[idx] + tmpl[idx + 1] + tmpl[idx + 2]
-                    tCount += 3
-                    tx += nccStep
+            // Cache flattened ellipse offsets for the active ROI stride.
+            val ellOff = ellOffScratch
+            if (ellOffRoiW != roiW) {
+                for (k in ellDx.indices) {
+                    ellOff[k] = ellDy[k] * roiW + ellDx[k]
                 }
-                ty += nccStep
+                ellOffRoiW = roiW
             }
-            val tMean = tSum / max(1, tCount)
-            var tVar = 0.0
-            ty = 0
-            while (ty < tmplH) {
-                val tRow = ty * tmplW
-                var tx = 0
-                while (tx < tmplW) {
-                    val idx = (tRow + tx) * 3
-                    val d0 = tmpl[idx] - tMean
-                    val d1 = tmpl[idx + 1] - tMean
-                    val d2 = tmpl[idx + 2] - tMean
-                    tVar += d0 * d0 + d1 * d1 + d2 * d2
-                    tx += nccStep
-                }
-                ty += nccStep
-            }
-            val tStd = sqrt(tVar).coerceAtLeast(1e-5)
+
+            val nccStep = tmplStats.nccStep
+            val tCount = tmplStats.tCount
+            val tStd = tmplStats.tStd
+            val tCentered = tmplStats.tCentered
 
             val maxOx = roiW - boxWidthPx
             val maxOy = roiH - boxHeightPx
@@ -404,9 +415,10 @@ object BarbellPlateTracker {
 
             fun scoreAt(ox: Int, oy: Int): Float {
                 // 1. Center-surround elliptical foreground-vs-rim Lab likelihood (rotation-invariant, zero center plateau)
+                val baseOff = oy * roiW + ox
                 var hSum = 0.0f
-                for (k in ellDx.indices) {
-                    hSum += pmap[(oy + ellDy[k]) * roiW + (ox + ellDx[k])]
+                for (k in ellOff.indices) {
+                    hSum += pmap[baseOff + ellOff[k]]
                 }
                 val inMean = hSum * invEllCount
                 val sHist = if (inMean < 0.25f) {
@@ -426,10 +438,10 @@ object BarbellPlateTracker {
                     0.70f * inMean + 0.30f * (1.0f - outMean)
                 }
 
-                // 2. Inscribed RGB NCC
+                // 2. Inscribed RGB NCC (exact Long sum, cached double-precision centered template)
                 val baseX = sx1 + ox + insetX
                 val baseY = sy1 + oy + insetY
-                var iSum = 0.0
+                var iSum = 0L
                 var yy = 0
                 while (yy < tmplH) {
                     val fRow = (baseY + yy) * w + baseX
@@ -441,23 +453,23 @@ object BarbellPlateTracker {
                     }
                     yy += nccStep
                 }
-                val iMean = iSum / max(1, tCount)
+                val iMean = iSum.toDouble() / max(1, tCount)
                 var dot = 0.0
                 var iVar = 0.0
+                var ci = 0
                 yy = 0
                 while (yy < tmplH) {
                     val fRow = (baseY + yy) * w + baseX
-                    val tRow = yy * tmplW
                     var xx = 0
                     while (xx < tmplW) {
                         val p = (fRow + xx) * 3
-                        val ti = (tRow + xx) * 3
                         val a0 = (rgb[p].toInt() and 0xFF) - iMean
                         val a1 = (rgb[p + 1].toInt() and 0xFF) - iMean
                         val a2 = (rgb[p + 2].toInt() and 0xFF) - iMean
-                        val b0 = tmpl[ti] - tMean
-                        val b1 = tmpl[ti + 1] - tMean
-                        val b2 = tmpl[ti + 2] - tMean
+                        val b0 = tCentered[ci]
+                        val b1 = tCentered[ci + 1]
+                        val b2 = tCentered[ci + 2]
+                        ci += 3
                         dot += a0 * b0 + a1 * b1 + a2 * b2
                         iVar += a0 * a0 + a1 * a1 + a2 * a2
                         xx += nccStep
@@ -494,7 +506,10 @@ object BarbellPlateTracker {
             val fMaxY = min(maxOy, bestOy + 4)
             val fineW = fMaxX - fMinX + 1
             val fineH = fMaxY - fMinY + 1
-            val fineGrid = FloatArray(fineW * fineH)
+            require(fineW * fineH <= fineGridScratch.size) {
+                "fineGrid size ${fineW * fineH} exceeds ${fineGridScratch.size}"
+            }
+            val fineGrid = fineGridScratch
             bestScore = -1.0f
             for (fy in fMinY..fMaxY) {
                 for (fx in fMinX..fMaxX) {
@@ -551,6 +566,7 @@ object BarbellPlateTracker {
                             k += 3
                         }
                     }
+                    tmplStats.update(tmpl, tmplW, tmplH)
                 }
             }
 
@@ -572,6 +588,67 @@ object BarbellPlateTracker {
                 }
             }
             return out
+        }
+
+        private class TemplateStats(tmplW: Int, tmplH: Int) {
+            val nccStep: Int = if (tmplW * tmplH > 900) 2 else 1
+            val tCount: Int
+            val tCentered: DoubleArray
+            var tStd: Double = 1e-5
+                private set
+            var updateCount: Int = 0
+                private set
+
+            init {
+                val cols = (tmplW + nccStep - 1) / nccStep
+                val rows = (tmplH + nccStep - 1) / nccStep
+                tCount = cols * rows * 3
+                tCentered = DoubleArray(tCount)
+            }
+
+            fun update(tmpl: FloatArray, tmplW: Int, tmplH: Int) {
+                var tSum = 0.0
+                var ty = 0
+                while (ty < tmplH) {
+                    val tRow = ty * tmplW
+                    var tx = 0
+                    while (tx < tmplW) {
+                        val idx = (tRow + tx) * 3
+                        tSum += tmpl[idx] + tmpl[idx + 1] + tmpl[idx + 2]
+                        tx += nccStep
+                    }
+                    ty += nccStep
+                }
+                val mean = tSum / max(1, tCount)
+                var tVar = 0.0
+                var ci = 0
+                ty = 0
+                while (ty < tmplH) {
+                    val tRow = ty * tmplW
+                    var tx = 0
+                    while (tx < tmplW) {
+                        val idx = (tRow + tx) * 3
+                        val d0 = tmpl[idx] - mean
+                        val d1 = tmpl[idx + 1] - mean
+                        val d2 = tmpl[idx + 2] - mean
+                        tCentered[ci] = d0
+                        tCentered[ci + 1] = d1
+                        tCentered[ci + 2] = d2
+                        ci += 3
+                        tVar += d0 * d0 + d1 * d1 + d2 * d2
+                        tx += nccStep
+                    }
+                    ty += nccStep
+                }
+                tStd = sqrt(tVar).coerceAtLeast(1e-5)
+                updateCount += 1
+            }
+
+            fun copyFrom(other: TemplateStats) {
+                other.tCentered.copyInto(tCentered)
+                tStd = other.tStd
+                updateCount += 1
+            }
         }
     }
 

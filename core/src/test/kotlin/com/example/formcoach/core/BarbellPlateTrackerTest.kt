@@ -724,4 +724,93 @@ class BarbellPlateTrackerTest {
         assertEquals(frames.size, actual.size)
         assertEquals(expected, actual)
     }
+
+    @Test
+    fun `PLT-2 stepFrame reuses pmapScratch across full and shrunk ROIs and updates ellOffRoiW`() {
+        val w = 200
+        val h = 320
+        val radius = 27.0
+        // Start near the right edge (clipped ROI), move inward to center (full ROI), then return to right edge.
+        val cxPath = listOf(165.0, 160.0, 150.0, 138.0, 124.0, 110.0, 100.0, 100.0, 100.0, 102.0, 98.0, 110.0, 125.0, 142.0, 158.0, 166.0)
+        val frames = cxPath.mapIndexed { i, cx ->
+            renderGymFrame(timestampMs = i * 66L, w = w, h = h, plateCx = cx, plateCy = 160.0, radiusPx = radius)
+        }
+        val anchorBox = PlateAnchorBox(
+            timestampMs = 0L,
+            left = (cxPath[0] - radius) / w,
+            top = (160.0 - radius) / h,
+            right = (cxPath[0] + radius) / w,
+            bottom = (160.0 + radius) / h,
+            isStandard45cm = true
+        )
+        val session = BarbellPlateTracker.Session(frames[0], anchorBox, ThresholdConfig.DEFAULTS)
+        assertEquals(0, session.pmapAllocCount)
+
+        session.trackForward(frames[1])
+        val edgeRoiW = session.ellOffRoiW
+        val allocAfterEdge = session.pmapAllocCount
+        assertEquals(1, allocAfterEdge)
+
+        // Move into center (index 2..6) so ROI grows to full unclipped width.
+        for (i in 2..6) session.trackForward(frames[i])
+        val centerRoiW = session.ellOffRoiW
+        val allocAtCenter = session.pmapAllocCount
+        assertTrue("expected center ROI ($centerRoiW) > edge ROI ($edgeRoiW)", centerRoiW > edgeRoiW)
+        assertTrue("expected pmapScratch to grow only when ROI expands ($allocAtCenter)", allocAtCenter in 2..5)
+
+        // Additional centered frames and shrinking back toward the right edge must allocate 0 new pmapScratch arrays.
+        for (i in 7 until frames.size) session.trackForward(frames[i])
+        assertEquals(allocAtCenter, session.pmapAllocCount)
+        assertTrue("expected shrunk ROI (${session.ellOffRoiW}) < center ROI ($centerRoiW)", session.ellOffRoiW < centerRoiW)
+    }
+
+    @Test
+    fun `PLT-2 template stats skip update when occluded and trackBackward resets cleanly for both nccSteps`() {
+        for (radius in listOf(12.0, 27.0)) { // radius 12 -> nccStep=1 (<=900 px), radius 27 -> nccStep=2 (>900 px)
+            val w = 200
+            val h = 320
+            val anchorBox = PlateAnchorBox(
+                timestampMs = 500L,
+                left = (115.0 - radius) / w,
+                top = (150.0 - radius) / h,
+                right = (115.0 + radius) / w,
+                bottom = (150.0 + radius) / h,
+                isStandard45cm = true
+            )
+            val anchor = renderGymFrame(500L, w, h, plateCx = 115.0, plateCy = 150.0, radiusPx = radius, angleRad = 0.0)
+            val session = BarbellPlateTracker.Session(anchor, anchorBox, ThresholdConfig.DEFAULTS)
+            assertEquals(1, session.fwdTmplUpdateCount)
+            assertEquals(1, session.bwdTmplUpdateCount)
+
+            // Strongly locked forward frame with slight spin updates template stats once.
+            val locked = session.trackForward(renderGymFrame(566L, w, h, plateCx = 116.0, plateCy = 153.0, radiusPx = radius, angleRad = 0.15))
+            assertTrue("radius=$radius expected score >= 0.62, got ${locked.confidence}", locked.confidence >= 0.62)
+            assertEquals(2, session.fwdTmplUpdateCount)
+
+            // Occluded frame must not trigger template-stats recomputation.
+            session.trackForward(renderGymFrame(632L, w, h, plateCx = 116.0, plateCy = 156.0, radiusPx = radius, occludePlate = true))
+            assertEquals(2, session.fwdTmplUpdateCount)
+
+            // Calling trackBackward twice after bwdTmpl mutates must reset stats and return identical samples.
+            val preFrames = (0 until 5).map { i ->
+                renderGymFrame(
+                    timestampMs = i * 100L,
+                    w = w,
+                    h = h,
+                    plateCx = 115.0 - (5 - i) * 0.5,
+                    plateCy = 150.0 - (5 - i) * 3.0,
+                    radiusPx = radius,
+                    angleRad = -(5 - i) * 0.15
+                )
+            }
+            session.trackBackward(preFrames)
+            val firstRun = session.allSamples()
+            val bwdUpdatesAfterFirst = session.bwdTmplUpdateCount
+            assertTrue("radius=$radius expected bwd template updates > 2, got $bwdUpdatesAfterFirst", bwdUpdatesAfterFirst > 2)
+
+            session.trackBackward(preFrames)
+            val secondRun = session.allSamples()
+            assertEquals("radius=$radius repeated trackBackward must match identically", firstRun, secondRun)
+        }
+    }
 }
