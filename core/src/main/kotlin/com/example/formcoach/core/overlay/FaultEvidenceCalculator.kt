@@ -374,7 +374,7 @@ object FaultEvidenceCalculator {
             ),
             markers = listOf(
                 EvidenceMarker(bar.toNorm(), role, tag = "Bar"),
-                EvidenceMarker(midfoot.toNorm(), EvidenceRole.TARGET_GREEN, tag = "Midfoot")
+                EvidenceMarker(midfoot.toNorm(), EvidenceRole.TARGET_GREEN, tag = "Mid-foot")
             ),
             polylines = if (trailPoints.size >= 2) {
                 listOf(EvidencePolyline(trailPoints, EvidenceRole.PHASE_CONCENTRIC))
@@ -385,7 +385,7 @@ object FaultEvidenceCalculator {
             labels = listOf(
                 EvidenceLabel(
                     anchor = NormPoint((midfoot.x + bar.x) * 0.5, (bar.y - 0.04).coerceAtLeast(0.06)),
-                    text = "${signedFmt1(offsetCm)} cm vs midfoot",
+                    text = "${signedFmt1(offsetCm)} cm vs mid-foot",
                     role = role
                 )
             )
@@ -993,7 +993,7 @@ object FaultEvidenceCalculator {
                     topLeft = NormPoint(leftX, 0.35),
                     bottomRight = NormPoint(rightX, 0.75),
                     role = EvidenceRole.TARGET_GREEN,
-                    label = "8–20 cm caudal"
+                    label = "8–20 cm below shoulder"
                 )
             ),
             markers = listOf(EvidenceMarker(touch.toNorm(), role, tag = "Touch")),
@@ -1003,7 +1003,7 @@ object FaultEvidenceCalculator {
             labels = listOf(
                 EvidenceLabel(
                     anchor = NormPoint(touch.x, (touch.y - 0.05).coerceAtLeast(0.08)),
-                    text = "Touch ${fmt1(caudalDistCm)} cm caudal of shoulder",
+                    text = "Touch ${fmt1(caudalDistCm)} cm below shoulder",
                     role = role
                 )
             )

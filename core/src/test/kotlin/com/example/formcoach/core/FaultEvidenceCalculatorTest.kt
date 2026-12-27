@@ -134,6 +134,14 @@ class FaultEvidenceCalculatorTest {
                 assertTrue("$faultId missing band", spec.bands.isNotEmpty())
                 assertTrue("$faultId missing reference line", spec.lines.isNotEmpty())
                 assertTrue("$faultId missing label", spec.labels.isNotEmpty())
+                if (faultId == "BP-1") {
+                    assertTrue(spec.labels.all { !it.text.contains("caudal", ignoreCase = true) })
+                    assertTrue(spec.bands.all { it.label?.contains("caudal", ignoreCase = true) != true })
+                    assertTrue(spec.labels.any { it.text.contains("below shoulder") })
+                }
+                if (faultId == "DL-1") {
+                    assertTrue(spec.labels.any { it.text.contains("mid-foot") })
+                }
             }
             "DL-4", "DL-5", "DL-10", "OP-1" -> {
                 assertTrue("$faultId missing wedge", spec.wedges.isNotEmpty())
@@ -219,8 +227,8 @@ class FaultEvidenceCalculatorTest {
 
         val dl1TooClose = FaultDisplayNames.visualCoachingGuideFor("DL-1", measuredValue = -2.5)
         val dl1TooFar = FaultDisplayNames.visualCoachingGuideFor("DL-1", measuredValue = 5.0)
-        assertTrue(dl1TooClose.redWhatHappened.contains("ankles"))
-        assertTrue(dl1TooFar.redWhatHappened.contains("front of your shins"))
+        assertTrue(dl1TooClose.redWhatHappened.contains("behind mid-foot"))
+        assertTrue(dl1TooFar.redWhatHappened.contains("over your toes"))
         assertEquals("Lowering the Bar", FaultDisplayNames.visualCoachingGuideFor("DL-11").phaseTitle)
         assertEquals("Setup on the Floor", FaultDisplayNames.visualCoachingGuideFor("DL-4").phaseTitle)
     }

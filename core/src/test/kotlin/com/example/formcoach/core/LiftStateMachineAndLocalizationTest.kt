@@ -297,8 +297,8 @@ class LiftStateMachineAndLocalizationTest {
         // Also verify directional DL-1 titles & plain-English sanitization (zero internal codes or threshold jargon)
         val forwardTitle = com.example.formcoach.core.rules.FaultDisplayNames.directionalTitleFor("DL-1", 8.4)
         val backwardTitle = com.example.formcoach.core.rules.FaultDisplayNames.directionalTitleFor("DL-1", -6.8)
-        assertTrue(forwardTitle.contains("far from your shins"))
-        assertTrue(backwardTitle.contains("close to your ankles"))
+        assertTrue(forwardTitle.contains("over your toes"))
+        assertTrue(backwardTitle.contains("behind mid-foot"))
 
         val sanitized = com.example.formcoach.core.rules.FaultDisplayNames.sanitizeUserText(
             "Measured DL-6 (105.2 vs threshold 165.0) on rep(s) 1, 2."

@@ -134,7 +134,8 @@ class CueArbiter(
             val mutedSetup = selectHighestPriorityFault(setupFaults.filter { it.faultId in mutedFaultIds }) {
                 CueLibrary.entryFor(it.faultId)?.liveCue != null
             } ?: return CueDecision(false, null, null, false, null)
-            val cardText = CueLibrary.entryFor(mutedSetup.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+            val cardText = CueLibrary.spokenLiveCueFor(mutedSetup.faultId, mutedSetup.measuredValue)
+                ?: return CueDecision(false, null, null, false, null)
             val entry = CueLogEntry(
                 timestampMs = timestampMs,
                 faultIdOrEvent = mutedSetup.faultId,
@@ -146,7 +147,8 @@ class CueArbiter(
             cueLog += entry
             return CueDecision(false, null, cardText, false, entry)
         }
-        val cueText = CueLibrary.entryFor(chosen.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+        val cueText = CueLibrary.spokenLiveCueFor(chosen.faultId, chosen.measuredValue)
+            ?: return CueDecision(false, null, null, false, null)
 
         lastSetupCueTimestampMs = timestampMs
         val speak = cueTimingMode != CueTimingMode.MODE_C
@@ -187,7 +189,8 @@ class CueArbiter(
             val mutedEcc = selectHighestPriorityFault(eccentricFaults.filter { it.faultId in mutedFaultIds }) {
                 CueLibrary.entryFor(it.faultId)?.liveCue != null
             } ?: return CueDecision(false, null, null, false, null)
-            val cardText = CueLibrary.entryFor(mutedEcc.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+            val cardText = CueLibrary.spokenLiveCueFor(mutedEcc.faultId, mutedEcc.measuredValue)
+                ?: return CueDecision(false, null, null, false, null)
             val entry = CueLogEntry(
                 timestampMs = timestampMs,
                 faultIdOrEvent = mutedEcc.faultId,
@@ -199,7 +202,8 @@ class CueArbiter(
             cueLog += entry
             return CueDecision(false, null, cardText, false, entry)
         }
-        val text = CueLibrary.entryFor(chosen.faultId)?.liveCue ?: return CueDecision(false, null, null, false, null)
+        val text = CueLibrary.spokenLiveCueFor(chosen.faultId, chosen.measuredValue)
+            ?: return CueDecision(false, null, null, false, null)
         val speak = cueTimingMode == CueTimingMode.MODE_B
         val entry = CueLogEntry(
             timestampMs = timestampMs,
@@ -392,11 +396,10 @@ class CueArbiter(
         ) { CueLibrary.entryFor(it.faultId)?.tip != null || CueLibrary.entryFor(it.faultId)?.betweenRepCue != null }
 
         if (thirdOccurrenceCandidate != null) {
-            val libEntry = CueLibrary.entryFor(thirdOccurrenceCandidate.faultId)
-            val tipText = CueLibrary.directionalBetweenRepCueFor(
+            val tipText = CueLibrary.spokenTipFor(
                 thirdOccurrenceCandidate.faultId,
                 thirdOccurrenceCandidate.measuredValue
-            ) ?: libEntry?.tip ?: libEntry?.betweenRepCue ?: ""
+            ) ?: ""
             silencedFaultsInSet += thirdOccurrenceCandidate.faultId
             lastSpokenRepFaultId = thirdOccurrenceCandidate.faultId
             lastSeenRepIndexForFault[thirdOccurrenceCandidate.faultId] = repEval.repNumber

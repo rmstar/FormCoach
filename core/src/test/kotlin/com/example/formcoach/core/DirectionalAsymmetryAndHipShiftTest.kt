@@ -271,4 +271,75 @@ class DirectionalAsymmetryAndHipShiftTest {
         assertTrue(FaultEvidenceCalculator.presentable(stored, defaults).arrows.isEmpty())
         assertEquals(stored.arrows.size, FaultEvidenceCalculator.presentable(stored, on).arrows.size)
     }
+
+    @Test
+    fun `M_CUE4 CueArbiter routes directional DL-1 setup, between-rep, and 3rd-rep escalation plus OP-3 bent elbows`() {
+        val dlArbiter = CueArbiter(cueTimingMode = CueTimingMode.MODE_A)
+        val backSetup = dlArbiter.onSetupEvaluated(1_000L, listOf(fault("DL-1", -5.03)), true, 28.0, true)
+        assertEquals(CueLibrary.DL1_TOO_FAR_BACK_LIVE_CUE, backSetup.textToSpeak)
+
+        val fwdSetup = dlArbiter.onSetupEvaluated(5_000L, listOf(fault("DL-1", +6.4)), true, 28.0, true)
+        assertEquals(CueLibrary.DL1_TOO_FAR_FORWARD_LIVE_CUE, fwdSetup.textToSpeak)
+
+        val r1 = dlArbiter.onRepCompleted(8_000L, repEval(1, fault("DL-1", -5.03)), true, true, 28.0, true)
+        assertEquals(CueLibrary.DL1_TOO_FAR_BACK_BETWEEN_REP_CUE, r1.textToSpeak)
+        val r2 = dlArbiter.onRepCompleted(11_000L, repEval(2, fault("DL-1", -5.2)), true, true, 28.0, true)
+        assertFalse(r2.shouldSpeak)
+        assertEquals(CueLibrary.DL1_TOO_FAR_BACK_BETWEEN_REP_CUE, r2.repCardCueText)
+        val r3 = dlArbiter.onRepCompleted(14_000L, repEval(3, fault("DL-1", -5.4)), true, true, 28.0, true)
+        assertTrue(r3.shouldSpeak)
+        assertEquals(CueLibrary.DL1_TOO_FAR_BACK_TIP, r3.textToSpeak)
+
+        val mutedArbiter = CueArbiter(cueTimingMode = CueTimingMode.MODE_A, mutedFaultIds = setOf("DL-1"))
+        val mutedSetup = mutedArbiter.onSetupEvaluated(1_000L, listOf(fault("DL-1", -5.03)), true, 28.0, true)
+        assertFalse(mutedSetup.shouldSpeak)
+        assertEquals(CueLibrary.DL1_TOO_FAR_BACK_LIVE_CUE, mutedSetup.repCardCueText)
+
+        val opArbiter = CueArbiter(cueTimingMode = CueTimingMode.MODE_A)
+        val op1 = opArbiter.onRepCompleted(2_000L, repEval(1, fault("OP-3", 150.0)), true, true, 28.0, true)
+        assertEquals(CueLibrary.OP3_BENT_ELBOWS_BETWEEN_REP_CUE, op1.textToSpeak)
+        opArbiter.onRepCompleted(5_000L, repEval(2, fault("OP-3", 148.0)), true, true, 28.0, true)
+        val op3 = opArbiter.onRepCompleted(8_000L, repEval(3, fault("OP-3", 152.0)), true, true, 28.0, true)
+        assertEquals(CueLibrary.OP3_BENT_ELBOWS_TIP, op3.textToSpeak)
+    }
+
+    @Test
+    fun `M_CUE4 NextSetFocusBuilder uses measuredValue for BOTH and visualCoachingGuideFor is directional and split`() {
+        val bothIssue = CoachReportIssueDto(
+            id = "DL-1",
+            title = "Bar over midfoot",
+            severity = 2,
+            source = IssueSource.BOTH,
+            confidence = 0.9,
+            reps = listOf(3),
+            timestamps = listOf(IssueTimestampRangeDto(1.0, 2.0)),
+            whatISee = "Bar started behind mid-foot.",
+            whyItMatters = "Shifts balance.",
+            correctionCue = "Roll the bar back.",
+            drill = "Setup checks"
+        )
+        val focusBoth = NextSetFocusBuilder.build(
+            issues = listOf(bothIssue),
+            nextSetFocus = null,
+            countedRepCount = 3,
+            measuredValuesByFaultId = mapOf("DL-1" to -5.03)
+        )
+        assertEquals(CueLibrary.DL1_TOO_FAR_BACK_BETWEEN_REP_CUE, focusBoth.single().action)
+        assertTrue(focusBoth.single().context!!.contains("behind mid-foot"))
+
+        // Directional greenHowToFix
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("SQ-11", +6.0).greenHowToFix.contains("right foot"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("SQ-11", -6.0).greenHowToFix.contains("left foot"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("BP-8", +3.0).greenHowToFix.contains("right arm"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("BP-8", -3.0).greenHowToFix.contains("left arm"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("OP-8", +3.0).greenHowToFix.contains("right arm"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("OP-8", -3.0).greenHowToFix.contains("left arm"))
+
+        // Split visual guides
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("SQ-7").redWhatHappened.contains("forward and back"))
+        assertFalse(FaultDisplayNames.visualCoachingGuideFor("BP-2").redWhatHappened.contains("wrist", ignoreCase = true))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("BP-6").redWhatHappened.contains("Wrists bent backward"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("OP-4").redWhatHappened.contains("Elbows dropped behind"))
+        assertTrue(FaultDisplayNames.visualCoachingGuideFor("OP-6").greenHowToFix.contains("front shoulders"))
+    }
 }

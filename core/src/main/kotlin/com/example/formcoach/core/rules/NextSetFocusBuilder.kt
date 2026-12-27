@@ -44,7 +44,9 @@ object NextSetFocusBuilder {
             )
         for ((idx, issue) in prioritized) {
             if (items.size >= MAX_ITEMS) break
-            val measured = if (issue.source == com.example.formcoach.core.gemini.IssueSource.MEASURED) {
+            val measured = if (issue.source == com.example.formcoach.core.gemini.IssueSource.MEASURED ||
+                issue.source == com.example.formcoach.core.gemini.IssueSource.BOTH
+            ) {
                 measuredValuesByFaultId[issue.id.trim().uppercase()]
             } else {
                 null

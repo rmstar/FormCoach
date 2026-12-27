@@ -276,4 +276,40 @@ class TrendsCoachingSummaryCalculatorTest {
             TrendsCoachingSummaryCalculator.buildSummary(deadliftReport, emptyMap(), phoneMeasuresSquatDepth = false).whatYouDidWell
         )
     }
+
+    @Test
+    fun `M_CUE4 Trends preserves directional AI DL-1 cue and uses neutral wording when unreviewed`() {
+        val baseTs = 1_720_000_000_000L
+        val setInput = TrendSetInput(
+            setId = 60L, sessionId = 1L, createdAtMs = baseTs,
+            liftType = LiftType.DEADLIFT, variant = LiftVariant.CONVENTIONAL,
+            reps = listOf(makeRep(1), makeRep(2), makeRep(3, faults = listOf("DL-1" to 2)))
+        )
+        val report = LongitudinalTrendsCalculator.buildReport(
+            sets = listOf(setInput), nowMs = baseTs + 10_000L, liftFilter = LiftType.DEADLIFT
+        )
+        val unreviewed = TrendsCoachingSummaryCalculator.buildSummary(report, emptyMap())
+        assertEquals("Bar wasn't centered over your mid-foot", unreviewed.focusForNextSet.single().title)
+        assertEquals("Center the bar over the middle of your foot.", unreviewed.focusForNextSet.single().correctionCue)
+
+        val stored = mapOf(
+            60L to SetCoachingReportInput(
+                setId = 60L, createdAtMs = baseTs, mode = "default",
+                positives = emptyList(),
+                issues = listOf(
+                    makeAiIssue(
+                        "DL-1",
+                        "Bar started too far back",
+                        2,
+                        listOf(3),
+                        "Roll the bar slightly forward over your shoelaces.",
+                        IssueSource.VISUAL
+                    )
+                )
+            )
+        )
+        val reviewed = TrendsCoachingSummaryCalculator.buildSummary(report, stored)
+        assertEquals("Bar started too far back", reviewed.focusForNextSet.single().title)
+        assertEquals("Roll the bar slightly forward over your shoelaces.", reviewed.focusForNextSet.single().correctionCue)
+    }
 }

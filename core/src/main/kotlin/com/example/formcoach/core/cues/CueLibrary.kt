@@ -53,7 +53,7 @@ object CueLibrary {
             priorityRank = 3,
             liveCue = "Drop hips — shoulders over bar.",
             betweenRepCue = null,
-            tip = "Drop your hips a touch so your shoulders sit just in front of the bar.",
+            tip = "Drop your hips a touch so your shoulder blades sit directly over the bar.",
             drill = null
         ),
         CueEntry(
@@ -69,9 +69,9 @@ object CueLibrary {
             faultId = "DL-1",
             liftType = LiftType.DEADLIFT,
             priorityRank = 5,
-            liveCue = "Bring bar closer to shins.",
-            betweenRepCue = "Start bar closer to your shins.",
-            tip = "Roll the bar back until it sits about an inch from your shins over mid-foot.",
+            liveCue = "Center bar over mid-foot.",
+            betweenRepCue = "Center the bar over the middle of your foot.",
+            tip = "Start with the bar centered over the middle of your foot (your shoelaces) before you bend your knees to touch it.",
             drill = "Paused setup checks before each pull"
         ),
         CueEntry(
@@ -134,7 +134,7 @@ object CueLibrary {
             priorityRank = 12,
             liveCue = null,
             betweenRepCue = "Hips back first on the way down.",
-            tip = "Push your hips back and slide the bar down your thighs; bend your knees after it passes them.",
+            tip = "Push your hips back and slide the bar down your thighs; wait until it clears your knees to bend them.",
             drill = "Romanian deadlifts"
         ),
 
@@ -144,7 +144,7 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 1,
             liveCue = null,
-            betweenRepCue = "Chest up out of the hole.",
+            betweenRepCue = "Chest up out of the bottom.",
             tip = "Drive your upper back into the bar as you stand so hips and shoulders rise together.",
             drill = "Pause squats; tempo squats; front squats"
         ),
@@ -162,8 +162,8 @@ object CueLibrary {
             liftType = LiftType.BACK_SQUAT,
             priorityRank = 3,
             liveCue = null,
-            betweenRepCue = "Sit deeper — hips below knees.",
-            tip = "Hip crease below the top of the knee; try a slightly wider stance or toes out a touch.",
+            betweenRepCue = "Sit deeper — hip crease to knee level.",
+            tip = "Drop your hip crease to knee level; try a slightly wider stance or toes out a touch.",
             drill = "Box or pin squats at depth"
         ),
         CueEntry(
@@ -300,7 +300,7 @@ object CueLibrary {
             priorityRank = 8,
             liveCue = null,
             betweenRepCue = "Press evenly with both arms.",
-            tip = "Press evenly; check grip symmetry on the knurl.",
+            tip = "Press evenly; check that both hands match the grip rings.",
             drill = "Light-load even pressing"
         ),
         CueEntry(
@@ -338,7 +338,7 @@ object CueLibrary {
             priorityRank = 3,
             liveCue = null,
             betweenRepCue = "Lock out over your ears — head through.",
-            tip = "Finish with the bar over your shoulders and midfoot; shrug up at the top.",
+            tip = "Finish with the bar over your shoulders and mid-foot; shrug up at the top.",
             drill = "Overhead holds"
         ),
         CueEntry(
@@ -347,7 +347,7 @@ object CueLibrary {
             priorityRank = 4,
             liveCue = "Elbows slightly forward.",
             betweenRepCue = null,
-            tip = "Start with your elbows just in front of the bar, bar on your front delts.",
+            tip = "Start with your elbows just in front of the bar, resting on your front shoulders.",
             drill = null
         ),
         CueEntry(
@@ -356,7 +356,7 @@ object CueLibrary {
             priorityRank = 5,
             liveCue = "Bar on your shoulders.",
             betweenRepCue = null,
-            tip = "Rest the bar on your front delts, not out in front.",
+            tip = "Rest the bar on your front shoulders, not out in front.",
             drill = null
         ),
         CueEntry(
@@ -402,24 +402,64 @@ object CueLibrary {
      * CUE-9: Complete list of fixed cue phrases to pre-synthesize into local audio files
      * at first launch and whenever the TTS voice changes for sub-100 ms playback.
      */
-    // M_CUE3: short imperative directional between-rep cues (<= 12 words, CUE-8) pre-cached in SoundPool (CUE-9).
+    // M_CUE3 / M_CUE4: short imperative directional cues (live <= 6w, between-rep <= 12w, CUE-8) pre-cached in SoundPool (CUE-9).
+    const val OP3_ELBOW_ANGLE_MIN_THRESHOLD = 60.0
+    const val DL1_TOO_FAR_FORWARD_LIVE_CUE = "Roll bar back over mid-foot."
+    const val DL1_TOO_FAR_BACK_LIVE_CUE = "Roll bar forward over mid-foot."
+    const val DL1_TOO_FAR_FORWARD_BETWEEN_REP_CUE = "Roll the bar slightly back over your mid-foot (shoelaces)."
+    const val DL1_TOO_FAR_BACK_BETWEEN_REP_CUE = "Roll the bar slightly forward over your mid-foot (shoelaces)."
+    const val DL1_TOO_FAR_FORWARD_TIP =
+        "Roll the bar slightly back until it sits over the middle of your foot (your shoelaces), not out over your toes."
+    const val DL1_TOO_FAR_BACK_TIP =
+        "Roll the bar slightly forward until it sits over the middle of your foot (your shoelaces), not tucked behind it."
+    const val OP3_BENT_ELBOWS_BETWEEN_REP_CUE = "Lock your elbows all the way out overhead."
+    const val OP3_BENT_ELBOWS_TIP =
+        "Press all the way up until both elbows are fully straight, then shrug gently at the top."
     const val SQ11_SHIFT_LEFT_CUE = "Push harder through your right foot, hips shifted left."
     const val SQ11_SHIFT_RIGHT_CUE = "Push harder through your left foot, hips shifted right."
     const val UNEVEN_PRESS_RIGHT_LAGGED_CUE = "Drive your right arm faster, it lagged behind."
     const val UNEVEN_PRESS_LEFT_LAGGED_CUE = "Drive your left arm faster, it lagged behind."
 
+    fun directionalLiveCueFor(faultId: String, measuredValue: Double?): String? {
+        if (measuredValue == null || !measuredValue.isFinite() || measuredValue == 0.0) return null
+        return when (faultId.trim().uppercase()) {
+            "DL-1" -> if (measuredValue > 0.0) DL1_TOO_FAR_FORWARD_LIVE_CUE else DL1_TOO_FAR_BACK_LIVE_CUE
+            else -> null
+        }
+    }
+
+    fun spokenLiveCueFor(faultId: String, measuredValue: Double?): String? =
+        directionalLiveCueFor(faultId, measuredValue)
+            ?: entryFor(faultId.trim().uppercase())?.liveCue
+
     fun directionalBetweenRepCueFor(faultId: String, measuredValue: Double?): String? {
         if (measuredValue == null || !measuredValue.isFinite() || measuredValue == 0.0) return null
         return when (faultId.trim().uppercase()) {
+            "DL-1" -> if (measuredValue > 0.0) DL1_TOO_FAR_FORWARD_BETWEEN_REP_CUE else DL1_TOO_FAR_BACK_BETWEEN_REP_CUE
+            "OP-3" -> if (measuredValue >= OP3_ELBOW_ANGLE_MIN_THRESHOLD) OP3_BENT_ELBOWS_BETWEEN_REP_CUE else null
             "SQ-11" -> if (measuredValue > 0.0) SQ11_SHIFT_LEFT_CUE else SQ11_SHIFT_RIGHT_CUE
             "OP-8", "BP-8" -> if (measuredValue > 0.0) UNEVEN_PRESS_RIGHT_LAGGED_CUE else UNEVEN_PRESS_LEFT_LAGGED_CUE
             else -> null
         }
     }
 
+    fun directionalTipFor(faultId: String, measuredValue: Double?): String? {
+        if (measuredValue == null || !measuredValue.isFinite() || measuredValue == 0.0) return null
+        return when (faultId.trim().uppercase()) {
+            "DL-1" -> if (measuredValue > 0.0) DL1_TOO_FAR_FORWARD_TIP else DL1_TOO_FAR_BACK_TIP
+            "OP-3" -> if (measuredValue >= OP3_ELBOW_ANGLE_MIN_THRESHOLD) OP3_BENT_ELBOWS_TIP else null
+            else -> null
+        }
+    }
+
     fun spokenBetweenRepCueFor(faultId: String, measuredValue: Double?): String? =
         directionalBetweenRepCueFor(faultId, measuredValue)
-            ?: entryFor(faultId)?.let { it.betweenRepCue ?: it.liveCue }
+            ?: entryFor(faultId.trim().uppercase())?.let { it.betweenRepCue ?: it.liveCue }
+
+    fun spokenTipFor(faultId: String, measuredValue: Double?): String? =
+        directionalTipFor(faultId, measuredValue)
+            ?: directionalBetweenRepCueFor(faultId, measuredValue)
+            ?: entryFor(faultId.trim().uppercase())?.let { it.tip ?: it.betweenRepCue }
 
     fun allCacheablePhrases(maxRepCount: Int = 20): List<String> {
         val phrases = linkedSetOf(
@@ -430,6 +470,14 @@ object CueLibrary {
             CLEAN_REP_CUE,
             IMPROVED_REP_CUE,
             MISSED_REP_END_SET_NOTE,
+            DL1_TOO_FAR_FORWARD_LIVE_CUE,
+            DL1_TOO_FAR_BACK_LIVE_CUE,
+            DL1_TOO_FAR_FORWARD_BETWEEN_REP_CUE,
+            DL1_TOO_FAR_BACK_BETWEEN_REP_CUE,
+            DL1_TOO_FAR_FORWARD_TIP,
+            DL1_TOO_FAR_BACK_TIP,
+            OP3_BENT_ELBOWS_BETWEEN_REP_CUE,
+            OP3_BENT_ELBOWS_TIP,
             SQ11_SHIFT_LEFT_CUE,
             SQ11_SHIFT_RIGHT_CUE,
             UNEVEN_PRESS_RIGHT_LAGGED_CUE,

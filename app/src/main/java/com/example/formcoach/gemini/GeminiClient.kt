@@ -355,6 +355,10 @@ object RulesOnlyReportBuilder {
             .take(3)
 
         val issues = topFaultGroups.map { (faultId, pairs) ->
+            val consensusMeasured = FaultDisplayNames.consensusMeasuredValueForFault(
+                faultId,
+                pairs.map { it.second.measuredValue }
+            )
             val sampleFault = pairs.first().second
             val cueEntry = CueLibrary.entryFor(faultId)
             val affectedReps = pairs.map { it.first }.distinct().sorted()
@@ -370,23 +374,23 @@ object RulesOnlyReportBuilder {
 
             val plainTitle = FaultDisplayNames.directionalTitleFor(
                 faultIdOrTitle = faultId,
-                measuredValue = sampleFault.measuredValue
+                measuredValue = consensusMeasured
             ).take(60)
             val plainCue = FaultDisplayNames.directionalCueFor(
                 faultId = faultId,
-                measuredValue = sampleFault.measuredValue,
-                fallbackCue = cueEntry?.betweenRepCue ?: cueEntry?.liveCue
+                measuredValue = consensusMeasured,
+                fallbackCue = CueLibrary.spokenBetweenRepCueFor(faultId, consensusMeasured)
             )
             val plainObservation = FaultDisplayNames.plainEnglishObservation(
                 faultId = faultId,
-                measuredValue = sampleFault.measuredValue,
+                measuredValue = consensusMeasured,
                 affectedReps = affectedReps.ifEmpty { listOf(1) }
             )
 
             CoachReportIssueDto(
                 id = faultId,
                 title = plainTitle,
-                severity = sampleFault.severity.coerceIn(1, 3),
+                severity = pairs.maxOf { it.second.severity }.coerceIn(1, 3),
                 source = IssueSource.MEASURED,
                 confidence = sampleFault.confidence.coerceIn(0.0, 1.0),
                 reps = affectedReps.ifEmpty { listOf(1) },
@@ -394,7 +398,7 @@ object RulesOnlyReportBuilder {
                     listOf(IssueTimestampRangeDto(0.5, 2.0))
                 },
                 whatISee = plainObservation,
-                whyItMatters = (cueEntry?.tip ?: "Staying balanced over your feet improves leverage and protects your joints.").take(240),
+                whyItMatters = FaultDisplayNames.whyItMattersFor(faultId, consensusMeasured).take(240),
                 correctionCue = plainCue,
                 drill = (cueEntry?.drill ?: "Controlled tempo reps at 70% working weight.").take(120)
             )
@@ -432,6 +436,14 @@ object RulesOnlyReportBuilder {
             }
             if (ruleEvaluation.repEvaluations.any { r -> r.notEvaluated.any { it.reason == RulesEngine.COUNTED_FROM_TOP_REASON } }) {
                 add(RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID)
+            }
+            val countedRuleReps = ruleEvaluation.repEvaluations.filter { it.counted }
+            if (countedRuleReps.isNotEmpty()) {
+                for (fid in listOf("DL-6", "DL-7", "DL-9", "DL-10", "SQ-2", "BP-4", "BP-5", "BP-7", "OP-1", "OP-3", "OP-5")) {
+                    if (countedRuleReps.all { r -> r.notEvaluated.any { it.faultId.equals(fid, ignoreCase = true) } }) {
+                        add(fid)
+                    }
+                }
             }
         }
         val positives = FaultDisplayNames.positiveHighlightsForSet(

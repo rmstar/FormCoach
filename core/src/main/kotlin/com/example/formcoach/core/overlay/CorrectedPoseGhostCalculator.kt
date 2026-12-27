@@ -123,7 +123,7 @@ object CorrectedPoseGhostCalculator {
                 val finalWrist = enforceLength(targetElbow, targetWrist, forearmLen)
                 CorrectedPoseGhostSpec(
                     faultId = faultId,
-                    label = "Corrected setup: Bar over midfoot",
+                    label = "Corrected setup: Bar over mid-foot",
                     segments = buildFullBodySegments(
                         cShoulder = shoulder,
                         cElbow = targetElbow,
@@ -265,7 +265,7 @@ object CorrectedPoseGhostCalculator {
                 val finalWrist = enforceLength(cElbow, targetWrist, forearmLen)
                 CorrectedPoseGhostSpec(
                     faultId = faultId,
-                    label = "Corrected rack: Bar on front delts",
+                    label = "Corrected rack: Bar on front shoulders",
                     segments = buildFullBodySegments(
                         cShoulder = shoulder,
                         cElbow = cElbow,

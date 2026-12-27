@@ -213,6 +213,32 @@ class VideoIssuesRobolectricTest {
         assertEquals(1, withAi.size)
         assertTrue(withAi.first().fromAiReview)
         assertEquals(1600L, withAi.first().reps.first().momentMs) // 1200 + (2000 - 1200) / 2
+
+        // M_CUE4: DL-1 < 0 uses behind mid-foot title, mixed OP-3 (cm + deg) stays neutral, AI-only DL-1 keeps its title
+        val dl1BackTargets = buildVideoIssueTargets(
+            faults = listOf(fault(1, "DL-1", 2, "SETUP", null).copy(measuredValue = -5.03)),
+            reps = reps,
+            aiIssues = emptyList()
+        )
+        assertEquals("Bar started too far back (behind mid-foot)", dl1BackTargets.single().title)
+
+        val mixedOp3Targets = buildVideoIssueTargets(
+            faults = listOf(
+                fault(1, "OP-3", 2, "LOCKOUT", null).copy(measuredValue = 8.0),
+                fault(2, "OP-3", 2, "LOCKOUT", null).copy(measuredValue = 150.0)
+            ),
+            reps = reps,
+            aiIssues = emptyList()
+        )
+        assertEquals("Overhead lockout was incomplete or forward", mixedOp3Targets.single().title)
+
+        val aiDl1 = ai.copy(
+            id = "DL-1",
+            title = "Bar started too far back",
+            correctionCue = "Roll the bar slightly forward over your shoelaces."
+        )
+        val aiDl1Targets = buildVideoIssueTargets(emptyList(), reps, listOf(aiDl1))
+        assertEquals("Bar started too far back", aiDl1Targets.single().title)
     }
 
     @Test

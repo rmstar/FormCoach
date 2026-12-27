@@ -1,6 +1,7 @@
 package com.example.formcoach.core.rules
 
 import com.example.formcoach.core.config.LiftType
+import com.example.formcoach.core.cues.CueLibrary
 
 /**
  * Structured plain-English copy for the annotated telestrator visual card inside each Coaching Card.
@@ -21,7 +22,7 @@ object FaultDisplayNames {
 
     private val TITLES: Map<String, String> = mapOf(
         // Deadlift
-        "DL-1" to "Bar started too far from your shins",
+        "DL-1" to "Bar wasn't centered over your mid-foot",
         "DL-2" to "Shoulders started ahead of the bar",
         "DL-3" to "Shoulders started behind the bar",
         "DL-4" to "Hips started high at setup",
@@ -57,7 +58,7 @@ object FaultDisplayNames {
         "BP-5" to "Bounced the bar off your chest",
         "BP-6" to "Wrists bent back under the bar",
         "BP-7" to "Elbows stopped short of full lockout",
-        "BP-8" to "Uneven press or elbow flare",
+        "BP-8" to "Uneven press or tilted lockout",
         "BP-9" to "Feet shifted during the press",
         "BP-10" to "Bench speed slowed across the set",
         "BP-ECC" to "Lowered too quickly to your chest",
@@ -65,7 +66,7 @@ object FaultDisplayNames {
         // Overhead Press
         "OP-1" to "Leaned back excessively during press",
         "OP-2" to "Bar looped out around your face",
-        "OP-3" to "Bar finished forward of your shoulders",
+        "OP-3" to "Overhead lockout was incomplete or forward",
         "OP-4" to "Elbows dropped behind the bar at setup",
         "OP-5" to "Used leg drive instead of strict press",
         "OP-6" to "Bar started too far in front of shoulders",
@@ -136,6 +137,24 @@ object FaultDisplayNames {
         return best
     }
 
+    /**
+     * Like [consensusSignedValue], and for dual-unit `OP-3` (horizontal offset in cm `< 60` vs elbow angle
+     * in degrees `>= 60`) returns `null` when both failure modes occur in the same set so a grouped label
+     * stays neutral instead of picking one mode over the other.
+     */
+    fun consensusMeasuredValueForFault(faultId: String, values: Iterable<Double?>): Double? {
+        if (faultId.trim().uppercase() == "OP-3") {
+            var hasOffset = false
+            var hasElbow = false
+            for (v in values) {
+                if (v == null || !v.isFinite() || v == 0.0) continue
+                if (v >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD) hasElbow = true else hasOffset = true
+                if (hasOffset && hasElbow) return null
+            }
+        }
+        return consensusSignedValue(values)
+    }
+
     /** Extracts a signed `measured=...` number recorded in [com.example.formcoach.core.cues.CueLogEntry.triggerValues]. */
     fun parseMeasuredValueFromTriggerValues(triggerValues: String?): Double? {
         if (triggerValues.isNullOrBlank()) return null
@@ -148,11 +167,11 @@ object FaultDisplayNames {
         fallbackTitle: String? = null
     ): String {
         val normId = faultIdOrTitle.trim().uppercase()
-        if (normId == "DL-1") {
-            return if (measuredValue != null && measuredValue < 0.0) {
-                "Bar started too close to your ankles"
+        if (normId == "DL-1" && measuredValue != null && measuredValue.isFinite() && measuredValue != 0.0) {
+            return if (measuredValue < 0.0) {
+                "Bar started too far back (behind mid-foot)"
             } else {
-                "Bar started too far from your shins"
+                "Bar started too far forward (over your toes)"
             }
         }
         if (normId == "SQ-11" && measuredValue != null && measuredValue != 0.0) {
@@ -162,8 +181,12 @@ object FaultDisplayNames {
                 "Hips shifted toward your right side"
             }
         }
-        if (normId == "OP-3" && measuredValue != null && measuredValue >= 60.0) {
-            return "Elbows stopped short of full lockout"
+        if (normId == "OP-3" && measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0) {
+            return if (measuredValue >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD) {
+                "Elbows stopped short of full lockout"
+            } else {
+                "Bar finished forward of your shoulders"
+            }
         }
         if (normId == "OP-8" && measuredValue != null && measuredValue != 0.0) {
             return if (measuredValue > 0.0) {
@@ -185,7 +208,8 @@ object FaultDisplayNames {
         if (mapped != null) {
             val isGenericOrAmbiguousFallback = cleanFallback == null ||
                 fallbackTitle.contains("Technique fault", ignoreCase = true) ||
-                fallbackTitle.contains("midfoot", ignoreCase = true) ||
+                fallbackTitle.contains("bar over midfoot", ignoreCase = true) ||
+                fallbackTitle.contains("bar over mid-foot", ignoreCase = true) ||
                 cleanFallback.endsWith(".")
             if (isGenericOrAmbiguousFallback) {
                 return mapped
@@ -200,14 +224,22 @@ object FaultDisplayNames {
 
     fun shortLabelForFaultId(faultId: String, measuredValue: Double? = null): String {
         val normId = faultId.trim().uppercase()
-        if (normId == "DL-1" && measuredValue != null && measuredValue < 0.0) {
-            return "Bar started too close to your ankles"
+        if (normId == "DL-1" && measuredValue != null && measuredValue.isFinite() && measuredValue != 0.0) {
+            return if (measuredValue < 0.0) {
+                "Bar started too far back (behind mid-foot)"
+            } else {
+                "Bar started too far forward (over your toes)"
+            }
         }
         if (normId == "SQ-11" && measuredValue != null && measuredValue != 0.0) {
             return if (measuredValue > 0.0) "Hips shifted toward your left side" else "Hips shifted toward your right side"
         }
-        if (normId == "OP-3" && measuredValue != null && measuredValue >= 60.0) {
-            return "Elbows stopped short of full lockout"
+        if (normId == "OP-3" && measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0) {
+            return if (measuredValue >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD) {
+                "Elbows stopped short of full lockout"
+            } else {
+                "Bar finished forward of your shoulders"
+            }
         }
         if (normId == "OP-8" && measuredValue != null && measuredValue != 0.0) {
             return if (measuredValue > 0.0) "Right arm lagged behind your left" else "Left arm lagged behind your right"
@@ -221,6 +253,7 @@ object FaultDisplayNames {
     private val SYMPTOM_ONLY_CUE_PREFIXES: List<String> = listOf(
         "bar drifted",
         "bar started",
+        "bar wasn't centered",
         "bar touched",
         "bar looped",
         "bar finished",
@@ -258,7 +291,8 @@ object FaultDisplayNames {
         "forward-and-back",
         "too far over the bar",
         "a bit high",
-        "bar over midfoot"
+        "bar over midfoot",
+        "overhead lockout"
     )
 
     private val LEGACY_SYMPTOM_CUES: Set<String> = setOf(
@@ -290,27 +324,27 @@ object FaultDisplayNames {
     fun directionalCueFor(faultId: String, measuredValue: Double?, fallbackCue: String?): String {
         val normId = faultId.trim().uppercase()
         if (normId == "DL-1") {
-            return if (measuredValue != null && measuredValue < 0.0) {
-                "Start the bar an inch forward over mid-foot."
-            } else {
-                "Roll the bar back closer to your shins."
-            }
+            CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
         }
         if (normId == "SQ-3") {
             return "Keep your weight centered over your whole foot."
         }
         if (normId == "SQ-11") {
-            com.example.formcoach.core.cues.CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
+            CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
             val cleanAi = fallbackCue?.let(::sanitizeUserText)?.takeIf {
                 it.isNotBlank() && !isSymptomOnlyCue(it, normId) && hasExplicitSide(it)
             }
             return cleanAi ?: "Push evenly through both feet so your hips stay centered."
         }
-        if (normId == "OP-3" && measuredValue != null && measuredValue >= 60.0) {
-            return "Press all the way to full elbow lockout overhead."
+        if (normId == "OP-3" && measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0) {
+            return if (measuredValue >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD) {
+                CueLibrary.OP3_BENT_ELBOWS_BETWEEN_REP_CUE
+            } else {
+                "Bring your head gently through to stack the bar over your ears."
+            }
         }
         if (normId == "OP-8" || normId == "BP-8") {
-            com.example.formcoach.core.cues.CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
+            CueLibrary.directionalBetweenRepCueFor(normId, measuredValue)?.let { return it }
             val cleanAi = fallbackCue?.let(::sanitizeUserText)?.takeIf {
                 it.isNotBlank() && !isSymptomOnlyCue(it, normId) && hasExplicitSide(it)
             }
@@ -320,7 +354,8 @@ object FaultDisplayNames {
             candidate.isNotBlank() && !isSymptomOnlyCue(candidate, normId)
         }
         return cleanCue ?: when (normId) {
-            "DL-2" -> "Drop your hips slightly so shoulders stack over the bar."
+            "DL-1" -> "Center the bar over the middle of your foot."
+            "DL-2" -> "Drop your hips slightly so your shoulder blades stack over the bar."
             "DL-3" -> "Bring your shoulder blades forward directly over the bar."
             "DL-4" -> "Drop your hips a touch and lift your chest."
             "DL-5" -> "Hinge your hips slightly higher before you pull."
@@ -332,7 +367,7 @@ object FaultDisplayNames {
             "DL-11" -> "Push your hips back first before bending your knees."
             "DL-12" -> "Brace your core hard and keep your back flat."
             "DL-13", "SQ-10", "OP-7", "BP-10" -> "Take full rest before your next set to keep bar speed crisp."
-            "SQ-1" -> "Sit deeper until your hips pass below your knees."
+            "SQ-1" -> "Sit deeper until your hip crease reaches knee level."
             "SQ-2" -> "Drive your chest and upper back up into the bar."
             "SQ-4" -> "Keep your heels planted flat through the whole rep."
             "SQ-5" -> "Lower smoothly under control for about two seconds."
@@ -341,7 +376,7 @@ object FaultDisplayNames {
             "SQ-8" -> "Push your knees outward in line with your toes."
             "SQ-9" -> "Brace your core and stop just above where your lower back tucks."
             "SQ-12" -> "Drive your upper back and elbows up into the bar."
-            "BP-1" -> "Touch lower on your sternum with elbows tucked ~45°."
+            "BP-1" -> "Touch lower on your chest with elbows tucked ~45°."
             "BP-2" -> "Stack your wrists directly over your elbows at the chest."
             "BP-3" -> "Press up and slightly back toward your shoulders."
             "BP-4" -> "Drive feet into the floor while keeping glutes on the pad."
@@ -352,7 +387,7 @@ object FaultDisplayNames {
             "BP-ECC" -> "Lower the bar smoothly onto your lower chest under control."
             "OP-1" -> "Keep your ribs down and squeeze your glutes as you press."
             "OP-2" -> "Pull your chin back and press straight up close to your face."
-            "OP-3" -> "Bring your head gently through to stack the bar over your ears."
+            "OP-3" -> "Press all the way up and stack the bar over your ears."
             "OP-4" -> "Set your elbows slightly in front of the bar."
             "OP-5" -> "Lock your knees and squeeze your glutes before pressing."
             "OP-6" -> "Rest the bar back onto your front shoulders."
@@ -372,10 +407,13 @@ object FaultDisplayNames {
             else -> "On Reps ${affectedReps.joinToString(", ")}"
         }
         return when (faultId.trim().uppercase()) {
-            "DL-1" -> if (measuredValue != null && measuredValue < 0.0) {
-                "$repsPhrase, the bar started too close against your ankles instead of centered over the middle of your foot."
-            } else {
-                "$repsPhrase, the bar started too far out in front of your shins (away from your body toward your toes)."
+            "DL-1" -> when {
+                measuredValue != null && measuredValue.isFinite() && measuredValue < 0.0 ->
+                    "$repsPhrase, the bar started too far back (behind mid-foot) instead of centered over your shoelaces."
+                measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0 ->
+                    "$repsPhrase, the bar started too far forward (over your toes) instead of centered over your shoelaces."
+                else ->
+                    "$repsPhrase, the bar wasn't centered over the middle of your foot at the start."
             }
             "DL-2" -> "$repsPhrase, your shoulders started well out in front of the bar, shifting balance toward your toes."
             "DL-3" -> "$repsPhrase, your shoulders started behind the bar with your shins pushed forward."
@@ -407,7 +445,7 @@ object FaultDisplayNames {
                 else ->
                     "$repsPhrase, your hips shifted sideways toward one leg coming out of the bottom."
             }
-            "SQ-12" -> "$repsPhrase, your upper back rounded forward under the bar as you drove out of the hole."
+            "SQ-12" -> "$repsPhrase, your upper back rounded forward under the bar as you drove out of the bottom."
             "BP-1" -> "$repsPhrase, the bar touched high toward your neck instead of your lower chest."
             "BP-2" -> "$repsPhrase, your wrists weren't stacked directly above your elbows at the chest."
             "BP-3" -> "$repsPhrase, the bar pressed straight up instead of arcing slightly back over your shoulders."
@@ -427,14 +465,17 @@ object FaultDisplayNames {
             "BP-10" -> "Your bench pressing speed slowed noticeably toward the end of the set."
             "OP-1" -> "$repsPhrase, you leaned backward excessively to press the weight overhead."
             "OP-2" -> "$repsPhrase, the bar looped forward out around your face instead of traveling close."
-            "OP-3" -> if (measuredValue != null && measuredValue >= 60.0) {
-                "$repsPhrase, your elbows stopped slightly bent short of full lockout overhead."
-            } else {
-                "$repsPhrase, the bar finished slightly in front of your shoulders at the top."
+            "OP-3" -> when {
+                measuredValue != null && measuredValue.isFinite() && measuredValue >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD ->
+                    "$repsPhrase, your elbows stopped slightly bent short of full lockout overhead."
+                measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0 ->
+                    "$repsPhrase, the bar finished slightly in front of your shoulders at the top."
+                else ->
+                    "$repsPhrase, your overhead lockout was incomplete or slightly forward of your shoulders."
             }
             "OP-4" -> "$repsPhrase, your elbows sat behind the bar in the start position instead of slightly in front."
             "OP-5" -> "$repsPhrase, your knees dipped to help drive the bar up instead of pressing strictly."
-            "OP-6" -> "$repsPhrase, the bar started out in front of your shoulders instead of resting on your front delts."
+            "OP-6" -> "$repsPhrase, the bar started out in front of your shoulders instead of resting on your front shoulders."
             "OP-7" -> "Your upward pressing speed slowed noticeably toward the end of the set."
             "OP-8" -> when {
                 measuredValue != null && measuredValue > 0.0 ->
@@ -457,26 +498,31 @@ object FaultDisplayNames {
         measuredValue: Double? = null
     ): VisualCoachingGuide {
         return when (faultId.trim().uppercase()) {
-            "DL-1" -> if (measuredValue != null && measuredValue < 0.0) {
-                VisualCoachingGuide(
+            "DL-1" -> when {
+                measuredValue != null && measuredValue.isFinite() && measuredValue < 0.0 -> VisualCoachingGuide(
                     phaseTitle = "Setup on the Floor",
                     isTwoStepSequence = false,
-                    redWhatHappened = "Bar started pressed back against your ankles instead of over mid-foot.",
-                    greenHowToFix = "Move the bar forward along the green arrow onto the dashed mid-foot line."
+                    redWhatHappened = "Bar started too far back (behind mid-foot) instead of over your shoelaces.",
+                    greenHowToFix = "Roll the bar slightly forward along the green arrow onto the dashed mid-foot line."
                 )
-            } else {
-                VisualCoachingGuide(
+                measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0 -> VisualCoachingGuide(
                     phaseTitle = "Setup on the Floor",
                     isTwoStepSequence = false,
-                    redWhatHappened = "Bar started out in front of your shins toward your toes.",
-                    greenHowToFix = "Roll the bar back along the green arrow onto the dashed mid-foot line."
+                    redWhatHappened = "Bar started too far forward (over your toes) away from mid-foot.",
+                    greenHowToFix = "Roll the bar slightly back along the green arrow onto the dashed mid-foot line."
+                )
+                else -> VisualCoachingGuide(
+                    phaseTitle = "Setup on the Floor",
+                    isTwoStepSequence = false,
+                    redWhatHappened = "Bar started off-center from the middle of your foot.",
+                    greenHowToFix = "Center the bar on the dashed green mid-foot line (over your shoelaces)."
                 )
             }
             "DL-2" -> VisualCoachingGuide(
                 phaseTitle = "Setup on the Floor",
                 isTwoStepSequence = false,
                 redWhatHappened = "Shoulders started out ahead of the bar, shifting weight toward your toes.",
-                greenHowToFix = "Sit your hips back and down into the dashed green posture over the bar."
+                greenHowToFix = "Sit your hips back and down so your shoulder blades stack over the bar."
             )
             "DL-3" -> VisualCoachingGuide(
                 phaseTitle = "Setup on the Floor",
@@ -556,11 +602,17 @@ object FaultDisplayNames {
                 redWhatHappened = "Driving up from the bottom (1 to 2), your hips rose faster than your chest.",
                 greenHowToFix = "Drive your upper back into the bar to keep the dashed green chest angle."
             )
-            "SQ-3", "SQ-7" -> VisualCoachingGuide(
+            "SQ-3" -> VisualCoachingGuide(
                 phaseTitle = "Mid-Squat Balance",
                 isTwoStepSequence = false,
                 redWhatHappened = "Bar shifted forward toward your toes away from mid-foot.",
                 greenHowToFix = "Stay balanced over your whole foot along the dashed green mid-foot line."
+            )
+            "SQ-7" -> VisualCoachingGuide(
+                phaseTitle = "Mid-Squat Balance",
+                isTwoStepSequence = false,
+                redWhatHappened = "Bar swung forward and back away from a straight vertical line over mid-foot.",
+                greenHowToFix = "Keep the bar moving straight up and down along the dashed green mid-foot line."
             )
             "SQ-4" -> VisualCoachingGuide(
                 phaseTitle = "Bottom of Squat",
@@ -603,25 +655,38 @@ object FaultDisplayNames {
                     else ->
                         "Pelvis shifted sideways toward one leg away from the center of your stance."
                 },
-                greenHowToFix = "Drive evenly through both feet to keep your hips on the dashed green center line."
+                greenHowToFix = when {
+                    measuredValue != null && measuredValue > 0.0 ->
+                        "Push harder through your right foot to bring your hips onto the dashed green center line."
+                    measuredValue != null && measuredValue < 0.0 ->
+                        "Push harder through your left foot to bring your hips onto the dashed green center line."
+                    else ->
+                        "Push evenly through both feet to keep your hips on the dashed green center line."
+                }
             )
             "SQ-12" -> VisualCoachingGuide(
-                phaseTitle = "Driving Out of Hole",
+                phaseTitle = "Driving Out of Bottom",
                 isTwoStepSequence = false,
-                redWhatHappened = "Upper back folded forward under the bar or SSB pad.",
+                redWhatHappened = "Upper back folded forward under the bar or pad.",
                 greenHowToFix = "Drive your upper back and elbows up into the bar along the dashed green chest line."
             )
             "BP-1" -> VisualCoachingGuide(
                 phaseTitle = "Touch on Chest",
                 isTwoStepSequence = false,
                 redWhatHappened = "Bar touched high toward your neck instead of your lower chest.",
-                greenHowToFix = "Touch lower on your sternum toward the green target point."
+                greenHowToFix = "Touch lower on your chest toward the green target point."
             )
-            "BP-2", "BP-6" -> VisualCoachingGuide(
+            "BP-2" -> VisualCoachingGuide(
                 phaseTitle = "Bottom on Chest",
                 isTwoStepSequence = false,
-                redWhatHappened = "Forearms and wrists angled away from a vertical stack under the bar.",
-                greenHowToFix = "Stack your wrists and forearms along the dashed green vertical line."
+                redWhatHappened = "Forearms angled away from a vertical stack under the bar.",
+                greenHowToFix = "Stack your forearms straight up along the dashed green vertical line."
+            )
+            "BP-6" -> VisualCoachingGuide(
+                phaseTitle = "Bottom on Chest",
+                isTwoStepSequence = false,
+                redWhatHappened = "Wrists bent backward under the weight of the bar.",
+                greenHowToFix = "Set the bar low in your palms so your wrists stay straight along the dashed green line."
             )
             "BP-3" -> VisualCoachingGuide(
                 phaseTitle = "Pressing Path",
@@ -632,7 +697,7 @@ object FaultDisplayNames {
             "BP-4" -> VisualCoachingGuide(
                 phaseTitle = "Pressing Off Chest",
                 isTwoStepSequence = false,
-                redWhatHappened = "Glutes lifted up off the bench pad as you drove the bar up.",
+                redWhatHappened = "Hips lifted up off the bench pad as you drove the bar up.",
                 greenHowToFix = "Push feet back toward your shoulders to keep hips planted on the dashed green pad line."
             )
             "BP-5" -> VisualCoachingGuide(
@@ -652,7 +717,14 @@ object FaultDisplayNames {
                     else ->
                         "One hand trailed lower than the other, tilting the bar."
                 },
-                greenHowToFix = "Check symmetric grip on the knurling and drive evenly to the dashed green level bar line."
+                greenHowToFix = when {
+                    measuredValue != null && measuredValue > 0.0 ->
+                        "Check that both hands match the grip rings and drive your right arm faster to level the bar."
+                    measuredValue != null && measuredValue < 0.0 ->
+                        "Check that both hands match the grip rings and drive your left arm faster to level the bar."
+                    else ->
+                        "Check that both hands match the grip rings and press evenly to the dashed green level bar line."
+                }
             )
             "BP-9" -> VisualCoachingGuide(
                 phaseTitle = "Leg Drive Base",
@@ -678,26 +750,40 @@ object FaultDisplayNames {
                 redWhatHappened = "Bar looped forward out away from your face.",
                 greenHowToFix = "Tuck your chin slightly and press close along the dashed green vertical line."
             )
-            "OP-3" -> if (measuredValue != null && measuredValue >= 60.0) {
-                VisualCoachingGuide(
-                    phaseTitle = "Top Lockout",
-                    isTwoStepSequence = false,
-                    redWhatHappened = "Elbows stopped slightly bent short of full extension overhead.",
-                    greenHowToFix = "Punch all the way up and shrug slightly onto the dashed green stacked line."
-                )
-            } else {
-                VisualCoachingGuide(
-                    phaseTitle = "Top Lockout",
-                    isTwoStepSequence = false,
-                    redWhatHappened = "Bar finished slightly out in front of your shoulders.",
-                    greenHowToFix = "Bring your head gently through so the bar stacks on the dashed green line."
-                )
+            "OP-3" -> when {
+                measuredValue != null && measuredValue.isFinite() && measuredValue >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD ->
+                    VisualCoachingGuide(
+                        phaseTitle = "Top Lockout",
+                        isTwoStepSequence = false,
+                        redWhatHappened = "Elbows stopped slightly bent short of full extension overhead.",
+                        greenHowToFix = "Lock both elbows all the way out overhead onto the dashed green stacked line."
+                    )
+                measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0 ->
+                    VisualCoachingGuide(
+                        phaseTitle = "Top Lockout",
+                        isTwoStepSequence = false,
+                        redWhatHappened = "Bar finished slightly out in front of your shoulders.",
+                        greenHowToFix = "Bring your head gently through so the bar stacks on the dashed green line."
+                    )
+                else ->
+                    VisualCoachingGuide(
+                        phaseTitle = "Top Lockout",
+                        isTwoStepSequence = false,
+                        redWhatHappened = "Bar finished slightly forward of your shoulders or elbows stopped short of lockout.",
+                        greenHowToFix = "Lock your elbows fully and stack the bar over your ears on the dashed green line."
+                    )
             }
-            "OP-4", "OP-6" -> VisualCoachingGuide(
+            "OP-4" -> VisualCoachingGuide(
                 phaseTitle = "Rack Setup",
                 isTwoStepSequence = false,
-                redWhatHappened = "Bar and elbows started out of alignment at the shoulders.",
-                greenHowToFix = "Set elbows slightly in front of the bar matching the dashed green setup posture."
+                redWhatHappened = "Elbows dropped behind the bar in the start position.",
+                greenHowToFix = "Set your elbows slightly in front of the bar matching the dashed green setup posture."
+            )
+            "OP-6" -> VisualCoachingGuide(
+                phaseTitle = "Rack Setup",
+                isTwoStepSequence = false,
+                redWhatHappened = "Bar started out in front of your shoulders instead of resting on them.",
+                greenHowToFix = "Rest the bar back onto your front shoulders along the dashed green setup posture."
             )
             "OP-5" -> VisualCoachingGuide(
                 phaseTitle = "Start of Press",
@@ -716,7 +802,14 @@ object FaultDisplayNames {
                     else ->
                         "One hand trailed lower than the other, tilting the bar overhead."
                 },
-                greenHowToFix = "Drive evenly through both hands to finish on the dashed green level bar line."
+                greenHowToFix = when {
+                    measuredValue != null && measuredValue > 0.0 ->
+                        "Drive your right arm faster to finish level on the dashed green bar line overhead."
+                    measuredValue != null && measuredValue < 0.0 ->
+                        "Drive your left arm faster to finish level on the dashed green bar line overhead."
+                    else ->
+                        "Drive evenly through both hands to finish on the dashed green level bar line."
+                }
             )
             else -> VisualCoachingGuide(
                 phaseTitle = "Key Position",
@@ -724,6 +817,74 @@ object FaultDisplayNames {
                 redWhatHappened = "Red highlight marks where your position drifted out of alignment.",
                 greenHowToFix = "Aim toward the dashed green alignment guide on your next set."
             )
+        }
+    }
+
+    /**
+     * Plain-English rationale explaining why a fault matters (used in offline rules-only reports so
+     * `why_it_matters` never repeats the how-to-fix tip or gives a wrong-direction cue).
+     */
+    fun whyItMattersFor(faultId: String, measuredValue: Double? = null): String {
+        val normId = faultId.trim().uppercase()
+        return when (normId) {
+            "DL-1" -> when {
+                measuredValue != null && measuredValue.isFinite() && measuredValue < 0.0 ->
+                    "Starting behind mid-foot shifts balance back toward your heels and crowds your shins off the floor."
+                measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0 ->
+                    "Starting forward of mid-foot increases stress on your lower back and pulls your balance toward your toes."
+                else ->
+                    "Keeping the bar over mid-foot keeps your balance centered and gives the strongest pull off the floor."
+            }
+            "DL-2" -> "Starting too far ahead of the bar shifts weight onto your toes and makes the bar drift forward."
+            "DL-3" -> "Starting behind the bar pushes your shins forward and forces the bar to loop around your knees."
+            "DL-4" -> "Starting with hips very high shifts more of the lift onto your lower back and less onto your legs."
+            "DL-5" -> "Starting too low turns the setup into a squat and pushes the bar forward around your knees."
+            "DL-6" -> "Pulling with bent elbows puts extra strain on your biceps tendons and creates a jerky start."
+            "DL-7" -> "When hips shoot up early, your lower back has to finish the pull on its own with higher shear."
+            "DL-8" -> "Letting the bar drift away from your legs increases the lever arm on your lower back."
+            "DL-9" -> "Finishing short leaves hip extension incomplete and cuts off the top of the lift."
+            "DL-10" -> "Leaning back past vertical compresses the lower back without adding strength to the lockout."
+            "DL-11" -> "Bending your knees early forces the bar forward around your kneecaps on the way down."
+            "DL-12" -> "Rounding the lower back under heavy load increases stress on the spine."
+            "SQ-1" -> "Stopping high shortens the range of motion and makes set-to-set progress harder to compare."
+            "SQ-2" -> "When hips rise faster than your chest, the squat tips forward and loads the lower back more heavily."
+            "SQ-3" -> "Drifting forward toward your toes costs balance and shifts work away from your strongest drive."
+            "SQ-4" -> "Lifting your heels shrinks your base of support and shifts load forward onto your knees."
+            "SQ-5" -> "Dropping too fast makes it harder to stay tight and balanced at the bottom."
+            "SQ-6" -> "Stopping short keeps you slightly bent between reps instead of resetting your brace at the top."
+            "SQ-7" -> "Extra forward-and-back swing wastes energy correcting balance instead of driving straight up."
+            "SQ-8" -> "Letting your knees cave inward puts uneven stress on the knee joints during the drive up."
+            "SQ-9" -> "Tucking the lower back under at the bottom adds flexion load to the spine."
+            "SQ-11" -> "Shifting sideways loads one hip and leg harder than the other as you stand up."
+            "SQ-12" -> "Folding through the upper back tips the bar forward and makes the drive up harder to hold."
+            "BP-1" -> "Touching too high toward your neck flares the elbows and puts extra stress on the shoulders."
+            "BP-2" -> "Angled forearms leak pressing force and put extra strain on your elbows and shoulders."
+            "BP-3" -> "Pressing straight up leaves the bar out in front of your shoulders, making lockout harder."
+            "BP-4" -> "Lifting your hips off the bench cuts out stable leg drive and compresses the lower back."
+            "BP-5" -> "Bouncing the bar off your chest reduces control and relies on rebound instead of strength."
+            "BP-6" -> "Bent wrists put extra strain on the wrist joint and keep the bar behind your forearm bones."
+            "BP-7" -> "Stopping short leaves the rep incomplete at the top and reduces triceps lockout strength."
+            "BP-8" -> "An uneven press loads one shoulder and arm harder than the other and tilts the bar."
+            "BP-9" -> "Shifting your feet breaks your base of support and reduces stability on the bench."
+            "OP-1" -> "Leaning far back shifts stress from your shoulders and upper back into your lower back."
+            "OP-2" -> "Looping the bar out around your face adds leverage against your shoulders and slows the press."
+            "OP-3" -> when {
+                measuredValue != null && measuredValue.isFinite() && measuredValue >= CueLibrary.OP3_ELBOW_ANGLE_MIN_THRESHOLD ->
+                    "Stopping with bent elbows leaves the lockout incomplete and puts extra strain on the arms."
+                measuredValue != null && measuredValue.isFinite() && measuredValue > 0.0 ->
+                    "Finishing forward of your shoulders makes the bar harder to hold overhead and stresses the shoulders."
+                else ->
+                    "Stacking the bar over your shoulders with straight elbows is the strongest, most stable lockout."
+            }
+            "OP-4" -> "Elbows behind the bar push the first part of the press forward instead of straight up."
+            "OP-5" -> "Dipping your knees adds leg drive instead of testing strict overhead pressing strength."
+            "OP-6" -> "Starting the bar out in front of your shoulders makes the launch heavier and less stable."
+            "OP-8" -> "Tilting the bar overhead loads one shoulder and arm unevenly."
+            "BP-ECC", "OP-ECC" ->
+                "Lowering too quickly reduces control and tension right before you press back up."
+            "DL-13", "SQ-10", "BP-10", "OP-7" ->
+                "Noticeable speed drop across a set signals rising fatigue and makes technique harder to hold."
+            else -> "Staying balanced and stacked over your base improves leverage and protects your joints."
         }
     }
 
@@ -749,15 +910,17 @@ object FaultDisplayNames {
                     // SEG-8 (M_RDL2): reps counted from the top (RDLs) skip floor-deadlift checks; never praise
                     // "off the floor" mechanics when those checks were not run.
                     if (RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID !in notMeasuredFaultIds) {
-                        if ("DL-7" !in detectedFaultIds) {
+                        if ("DL-7" !in detectedFaultIds && "DL-7" !in notMeasuredFaultIds) {
                             add("Drove smoothly off the floor with your chest and hips rising together.")
                         }
-                        if ("DL-9" !in detectedFaultIds && "DL-10" !in detectedFaultIds) {
+                        if ("DL-9" !in detectedFaultIds && "DL-10" !in detectedFaultIds &&
+                            "DL-9" !in notMeasuredFaultIds && "DL-10" !in notMeasuredFaultIds
+                        ) {
                             add("Finished tall and balanced at the top of $repWord without over-leaning back.")
-                        } else if ("DL-10" !in detectedFaultIds) {
+                        } else if ("DL-10" !in detectedFaultIds && "DL-10" !in notMeasuredFaultIds) {
                             add("Kept a controlled top position without leaning your lower back past vertical.")
                         }
-                        if ("DL-6" !in detectedFaultIds) {
+                        if ("DL-6" !in detectedFaultIds && "DL-6" !in notMeasuredFaultIds) {
                             add("Kept your arms long and straight for clean tension off the floor.")
                         }
                         if ("DL-13" !in detectedFaultIds && repCount >= 2) {
@@ -772,29 +935,29 @@ object FaultDisplayNames {
                     if ("SQ-4" !in detectedFaultIds && "SQ-4" !in notMeasuredFaultIds) {
                         add("Kept your heels planted with stable balance through your feet.")
                     }
-                    if ("SQ-2" !in detectedFaultIds) {
+                    if ("SQ-2" !in detectedFaultIds && "SQ-2" !in notMeasuredFaultIds) {
                         add("Kept your chest tall driving up out of the bottom.")
                     }
                 }
                 LiftType.BENCH_PRESS -> {
-                    if ("BP-4" !in detectedFaultIds) {
+                    if ("BP-4" !in detectedFaultIds && "BP-4" !in notMeasuredFaultIds) {
                         add("Kept your hips planted firmly on the bench throughout $repWord.")
                     }
-                    if ("BP-5" !in detectedFaultIds) {
+                    if ("BP-5" !in detectedFaultIds && "BP-5" !in notMeasuredFaultIds) {
                         add("Controlled the bar cleanly onto your chest without bouncing.")
                     }
-                    if ("BP-7" !in detectedFaultIds) {
+                    if ("BP-7" !in detectedFaultIds && "BP-7" !in notMeasuredFaultIds) {
                         add("Finished with strong, stable elbow lockouts at the top.")
                     }
                 }
                 LiftType.OVERHEAD_PRESS -> {
-                    if ("OP-5" !in detectedFaultIds) {
+                    if ("OP-5" !in detectedFaultIds && "OP-5" !in notMeasuredFaultIds) {
                         add("Kept your legs braced for a clean strict press across $repWord.")
                     }
-                    if ("OP-1" !in detectedFaultIds) {
+                    if ("OP-1" !in detectedFaultIds && "OP-1" !in notMeasuredFaultIds) {
                         add("Stayed tall through your core without leaning back excessively.")
                     }
-                    if ("OP-3" !in detectedFaultIds) {
+                    if ("OP-3" !in detectedFaultIds && "OP-3" !in notMeasuredFaultIds) {
                         add("Stacked the bar cleanly overhead at the top of each rep.")
                     }
                 }
@@ -827,7 +990,7 @@ object FaultDisplayNames {
             .replace(Regex("""^(?:DL|SQ|BP|OP)-\d+\s*[:\-–—]\s*""", RegexOption.IGNORE_CASE), "")
             .replace(
                 Regex("""Primary focus:\s*Bar over midfoot\.?""", RegexOption.IGNORE_CASE),
-                "Primary focus: Roll the bar back closer to your shins."
+                "Primary focus: Center the bar over the middle of your foot."
             )
             .replace(
                 Regex("""\bNext[\s-]set cue:""", RegexOption.IGNORE_CASE),

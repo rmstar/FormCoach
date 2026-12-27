@@ -2939,7 +2939,7 @@ fun PostSetReviewScreen(
     val consensusMeasuredByFaultId: Map<String, Double?> = remember(reviewState.faults) {
         reviewState.faults
             .groupBy { it.faultId.trim().uppercase() }
-            .mapValues { (_, list) -> FaultDisplayNames.consensusSignedValue(list.map { it.measuredValue }) }
+            .mapValues { (fid, list) -> FaultDisplayNames.consensusMeasuredValueForFault(fid, list.map { it.measuredValue }) }
     }
 
     val measuredFaultIdsInSet: Set<String> = remember(reviewState.reps) {
@@ -2987,6 +2987,14 @@ fun PostSetReviewScreen(
                     }
                     if (reviewState.reps.any { it.counted && it.notEvaluatedJson.contains("\"${RulesEngine.COUNTED_FROM_TOP_STORED_ENTRY}\"") }) {
                         add(RulesEngine.COUNTED_FROM_TOP_NOT_EVALUATED_ID)
+                    }
+                    val countedReps = reviewState.reps.filter { it.counted }
+                    if (countedReps.isNotEmpty()) {
+                        for (fid in listOf("DL-6", "DL-7", "DL-9", "DL-10", "SQ-2", "BP-4", "BP-5", "BP-7", "OP-1", "OP-3", "OP-5")) {
+                            if (countedReps.all { it.notEvaluatedJson.contains("\"$fid:") }) {
+                                add(fid)
+                            }
+                        }
                     }
                 }
                 FaultDisplayNames.positiveHighlightsForSet(lt, countedCount, measuredFaultIdsInSet, notMeasuredFaultIds)
@@ -4143,7 +4151,7 @@ fun PostSetReviewScreen(
                         else -> Color(0xFF00E5FF)
                     }
 
-                    val issueMeasuredValue = if (issue.source == IssueSource.MEASURED) {
+                    val issueMeasuredValue = if (issue.source == IssueSource.MEASURED || issue.source == IssueSource.BOTH) {
                         val normId = issue.id.trim().uppercase()
                         val matchingRepIds = if (issue.reps.isNotEmpty()) {
                             reviewState.reps.filter { it.repIndex in issue.reps }.map { it.id }.toSet()
@@ -4154,7 +4162,7 @@ fun PostSetReviewScreen(
                             f.faultId.trim().equals(normId, ignoreCase = true) &&
                                 (matchingRepIds.isEmpty() || f.repId in matchingRepIds)
                         }
-                        FaultDisplayNames.consensusSignedValue(matchingFaults.map { it.measuredValue })
+                        FaultDisplayNames.consensusMeasuredValueForFault(normId, matchingFaults.map { it.measuredValue })
                     } else {
                         null
                     }
@@ -4365,6 +4373,7 @@ fun PostSetReviewScreen(
                                     videoStartOffsetRawMs = setTrimStartMs,
                                     nearSide = nearSideForReview,
                                     scalePxPerCm = setScalePxPerCm,
+                                    measuredValue = issueMeasuredValue,
                                     thresholds = thresholds,
                                     onWatchSlowMo = triggerWatchIssueSlowMo,
                                     // DPT-4: no depth picture while the phone does not measure squat depth
@@ -5245,10 +5254,12 @@ fun PostSetReviewScreen(
                             // the issue has a drawing), labeled as AI-spotted; numbers are measured, not the AI's.
                             val aiIssue = issues.firstOrNull { it.id.uppercase() == selectedIssueTarget.faultId }
                             val aiCue = aiIssue?.correctionCue?.let { FaultDisplayNames.sanitizeUserText(it) }?.takeIf { it.isNotBlank() }
-                            val resolvedAiCue = if (FaultDisplayNames.hasExplicitSide(aiCue)) {
-                                FaultDisplayNames.directionalCueFor(selectedIssueTarget.faultId, null, aiCue)
+                            val usableAiCue = aiCue?.takeIf { !FaultDisplayNames.isSymptomOnlyCue(it, selectedIssueTarget.faultId) }
+                            val isDirectionalFault = selectedIssueTarget.faultId in setOf("DL-1", "OP-3", "SQ-11", "BP-8", "OP-8")
+                            val resolvedAiCue = if (usableAiCue != null && (isDirectionalFault || FaultDisplayNames.hasExplicitSide(usableAiCue))) {
+                                FaultDisplayNames.directionalCueFor(selectedIssueTarget.faultId, null, usableAiCue)
                             } else {
-                                built.cue ?: aiCue
+                                built.cue ?: usableAiCue
                             }
                             built.copy(
                                 title = selectedIssueTarget.title,

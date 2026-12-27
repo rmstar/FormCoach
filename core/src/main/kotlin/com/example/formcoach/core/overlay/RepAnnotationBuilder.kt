@@ -82,6 +82,7 @@ object RepAnnotationBuilder {
 
     const val LEGEND_HIPS_RISE = "Red = what you did • green dashed = where you started (at lift-off)."
     const val LEGEND_VERTICAL = "Red = your torso • light dashed line = straight up (vertical)."
+    const val LEGEND_HORIZONTAL = "Red = your torso • light dashed line = flat (horizontal)."
     const val LEGEND_DEPTH = "Light dashed line = knee level • red arrow = how far your hip is from it."
     const val LEGEND_LOCKOUT = "Red = the joint that didn't fully straighten • light = straight enough."
 
@@ -102,7 +103,7 @@ object RepAnnotationBuilder {
 
     fun cueFor(faultId: String, measuredValue: Double? = null): String? =
         CueLibrary.spokenBetweenRepCueFor(faultId, measuredValue)
-            ?: CueLibrary.entryFor(faultId.uppercase())?.tip
+            ?: CueLibrary.spokenTipFor(faultId, measuredValue)
 
     fun build(
         faultId: String,
@@ -244,7 +245,7 @@ object RepAnnotationBuilder {
         return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = atMoment, legend = LEGEND_HIPS_RISE)
     }
 
-    /** DL-4 / DL-5: back angle at setup vs the acceptable range, read against vertical. */
+    /** DL-4 / DL-5: back angle at setup vs the acceptable range, read against horizontal (0° flat, 90° upright). */
     private fun setupBackAngle(
         base: RepAnnotation,
         frames: List<PoseFrame>,
@@ -279,13 +280,15 @@ object RepAnnotationBuilder {
                 curSh.normalizedPoint.x - curHip.normalizedPoint.x,
                 curSh.normalizedPoint.y - curHip.normalizedPoint.y
             )
-            segments += AnnotationSegment(curHip.norm(), NormPoint(curHip.normalizedPoint.x, curHip.normalizedPoint.y - torsoLen), AnnotationRole.REFERENCE, dashed = true)
+            val dirX = if (curSh.normalizedPoint.x >= curHip.normalizedPoint.x) 1.0 else -1.0
+            val refEndX = (curHip.normalizedPoint.x + dirX * torsoLen).coerceIn(0.02, 0.98)
+            segments += AnnotationSegment(curHip.norm(), NormPoint(refEndX, curHip.normalizedPoint.y), AnnotationRole.REFERENCE, dashed = true)
             segments += AnnotationSegment(curHip.norm(), curSh.norm(), AnnotationRole.CURRENT)
             Geometry.backAngle(current, side, t)?.degrees?.let { live ->
                 texts += AnnotationText(NormPoint(curHip.normalizedPoint.x + 0.02, curHip.normalizedPoint.y - 0.02), "Back ${live.roundToInt()}°", AnnotationRole.CURRENT)
             }
         }
-        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = inSetup, legend = LEGEND_VERTICAL)
+        return base.copy(metricsText = metrics, segments = segments, texts = texts, atFaultMoment = inSetup, legend = LEGEND_HORIZONTAL)
     }
 
     /** DL-10 / OP-1: leaning back past vertical at lockout / during the press. */

@@ -1529,4 +1529,57 @@ class GeminiContractIntegrationTest {
         assertNull(noKeyResp.result)
         assertEquals("no_api_key", noKeyResp.failureReason)
     }
+
+    @Test
+    fun `M_CUE4 RulesOnlyReportBuilder uses consensus sign, real whyItMatters, and skips unmeasured positives`() {
+        val req = buildSampleDebriefRequest()
+        fun dl1(measured: Double) = com.example.formcoach.core.rules.DetectedFault(
+            faultId = "DL-1",
+            severity = 2,
+            confidence = 0.9,
+            phase = com.example.formcoach.core.state.RepPhase.SETUP,
+            startFrameIndex = 0,
+            endFrameIndex = 5,
+            startTimestampMs = 100L,
+            endTimestampMs = 300L,
+            measuredValue = measured,
+            thresholdUsed = 5.0
+        )
+        val unmeasuredDl7 = listOf(com.example.formcoach.core.rules.NotEvaluatedReason("DL-7", "oblique_view"))
+
+        val backEval = req.ruleEvaluation.copy(
+            repEvaluations = listOf(
+                com.example.formcoach.core.rules.RepRuleEvaluation(1, true, false, listOf(dl1(-5.03)), unmeasuredDl7)
+            ),
+            setLevelFaults = emptyList()
+        )
+        val backReport = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            LiftType.DEADLIFT, backEval, req.segmentedReps.take(1), req.timeMapping
+        )
+        val backIssue = backReport.issues.single()
+        assertEquals("Bar started too far back (behind mid-foot)", backIssue.title)
+        assertEquals(
+            com.example.formcoach.core.cues.CueLibrary.DL1_TOO_FAR_BACK_BETWEEN_REP_CUE,
+            backIssue.correctionCue
+        )
+        assertTrue(backIssue.whyItMatters.contains("behind mid-foot"))
+        assertFalse(backIssue.whyItMatters.contains("Roll the bar", ignoreCase = true))
+        assertTrue(backReport.positives.none { it.contains("chest and hips rising together", ignoreCase = true) })
+
+        // Mixed DL-1 (+6.0 on rep 1, -6.0 on rep 2) stays neutral instead of taking rep 1's sign
+        val mixedEval = req.ruleEvaluation.copy(
+            repEvaluations = listOf(
+                com.example.formcoach.core.rules.RepRuleEvaluation(1, true, false, listOf(dl1(+6.0)), emptyList()),
+                com.example.formcoach.core.rules.RepRuleEvaluation(2, true, false, listOf(dl1(-6.0)), emptyList())
+            ),
+            setLevelFaults = emptyList()
+        )
+        val mixedReport = RulesOnlyReportBuilder.buildRulesOnlyFallbackReport(
+            LiftType.DEADLIFT, mixedEval, req.segmentedReps.take(2), req.timeMapping
+        )
+        val mixedIssue = mixedReport.issues.single()
+        assertEquals("Bar wasn't centered over your mid-foot", mixedIssue.title)
+        assertEquals("Center the bar over the middle of your foot.", mixedIssue.correctionCue)
+        assertTrue(mixedReport.positives.any { it.contains("chest and hips rising together", ignoreCase = true) })
+    }
 }
