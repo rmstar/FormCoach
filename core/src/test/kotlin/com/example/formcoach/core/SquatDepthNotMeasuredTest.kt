@@ -578,14 +578,26 @@ class SquatDepthNotMeasuredTest {
         val byDefault = FramingEvaluator.evaluate(frontOn, LiftType.BACK_SQUAT, BodySide.LEFT, off)
         assertEquals(CameraViewAngle.FRONT_REAR, byDefault.viewAngle)
         assertEquals(
-            "Front/rear view — tracking knee cave & hip shift (use 20°–45° front-oblique or side for bar path).",
+            "Front/rear view — tracking knee cave (use 20°–45° front-oblique or side for bar path).",
             byDefault.guidanceMessage
         )
         assertFalse(byDefault.guidanceMessage.contains("depth", ignoreCase = true))
+        assertFalse(byDefault.guidanceMessage.contains("hip shift", ignoreCase = true))
         val withReading = FramingEvaluator.evaluate(frontOn, LiftType.BACK_SQUAT, BodySide.LEFT, on)
         assertEquals(
-            "Front/rear view — tracking depth, knee cave & hip shift (use 20°–45° front-oblique or side for bar path).",
+            "Front/rear view — tracking depth & knee cave (use 20°–45° front-oblique or side for bar path).",
             withReading.guidanceMessage
+        )
+        val withHipShiftOnly = FramingEvaluator.evaluate(
+            frontOn, LiftType.BACK_SQUAT, BodySide.LEFT, off.withOverride("sq11PhoneHipShiftEnabled", 1.0)
+        )
+        assertEquals(FramingEvaluator.SQUAT_FRONT_REAR_GUIDANCE_DEPTH_NOT_MEASURED, withHipShiftOnly.guidanceMessage)
+        val withBoth = FramingEvaluator.evaluate(
+            frontOn, LiftType.BACK_SQUAT, BodySide.LEFT, on.withOverride("sq11PhoneHipShiftEnabled", 1.0)
+        )
+        assertEquals(
+            "Front/rear view — tracking depth, knee cave & hip shift (use 20°–45° front-oblique or side for bar path).",
+            withBoth.guidanceMessage
         )
         assertEquals("nothing else on the checklist depends on the switch", byDefault.copy(guidanceMessage = ""), withReading.copy(guidanceMessage = ""))
         // No other hint names depth: every lift, from the side and from the front or behind

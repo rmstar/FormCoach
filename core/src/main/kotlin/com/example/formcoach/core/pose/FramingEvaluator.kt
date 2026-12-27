@@ -57,16 +57,31 @@ data class LiftCameraSetupGuide(
  */
 object FramingEvaluator {
 
-    /** The camera screen's hint for a squat seen from the front or behind, with the phone's depth reading switched on (DPT-1). */
+    /** The camera screen's hint for a squat seen from the front or behind, with both depth and hip shift on. */
     const val SQUAT_FRONT_REAR_GUIDANCE =
         "Front/rear view — tracking depth, knee cave & hip shift (use 20°–45° front-oblique or side for bar path)."
 
-    /** DPT-4: the same hint while the phone does not measure squat depth (the default). Depth is not tracked. */
+    /** DPT-4: depth off, hip shift on (ADR 19 opt-in). */
     const val SQUAT_FRONT_REAR_GUIDANCE_DEPTH_NOT_MEASURED =
         "Front/rear view — tracking knee cave & hip shift (use 20°–45° front-oblique or side for bar path)."
 
-    fun squatFrontRearGuidance(phoneMeasuresSquatDepth: Boolean): String =
-        if (phoneMeasuresSquatDepth) SQUAT_FRONT_REAR_GUIDANCE else SQUAT_FRONT_REAR_GUIDANCE_DEPTH_NOT_MEASURED
+    /** M_FRM3 / ADR 19: depth on, hip shift off (default for SQ-11). */
+    const val SQUAT_FRONT_REAR_GUIDANCE_HIP_SHIFT_NOT_MEASURED =
+        "Front/rear view — tracking depth & knee cave (use 20°–45° front-oblique or side for bar path)."
+
+    /** M_FRM3 / DPT-4 / ADR 19: default when neither squat depth nor lateral hip shift is measured on the phone. */
+    const val SQUAT_FRONT_REAR_GUIDANCE_KNEE_CAVE_ONLY =
+        "Front/rear view — tracking knee cave (use 20°–45° front-oblique or side for bar path)."
+
+    fun squatFrontRearGuidance(
+        phoneMeasuresSquatDepth: Boolean,
+        phoneMeasuresSquatHipShift: Boolean = true
+    ): String = when {
+        phoneMeasuresSquatDepth && phoneMeasuresSquatHipShift -> SQUAT_FRONT_REAR_GUIDANCE
+        phoneMeasuresSquatDepth -> SQUAT_FRONT_REAR_GUIDANCE_HIP_SHIFT_NOT_MEASURED
+        phoneMeasuresSquatHipShift -> SQUAT_FRONT_REAR_GUIDANCE_DEPTH_NOT_MEASURED
+        else -> SQUAT_FRONT_REAR_GUIDANCE_KNEE_CAVE_ONLY
+    }
 
     fun cameraSetupGuideFor(liftType: LiftType): LiftCameraSetupGuide = when (liftType) {
         LiftType.BACK_SQUAT -> LiftCameraSetupGuide(
@@ -307,7 +322,10 @@ object FramingEvaluator {
         val guidance = when {
             !fullBodyVisible -> "Step into the frame so your full body is visible with margin."
             !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.FRONT_REAR ->
-                squatFrontRearGuidance(thresholds.phoneMeasuresSquatDepth)
+                squatFrontRearGuidance(
+                    phoneMeasuresSquatDepth = thresholds.phoneMeasuresSquatDepth,
+                    phoneMeasuresSquatHipShift = thresholds.phoneMeasuresSquatHipShift
+                )
             !sideViewDetected && liftType == LiftType.BACK_SQUAT && viewAngle == CameraViewAngle.OBLIQUE ->
                 "Oblique angle — good plate visibility (tracks reps, speed & AI video; 90° side adds sagittal angles)."
             !sideViewDetected && liftType == LiftType.BENCH_PRESS && viewAngle == CameraViewAngle.FRONT_REAR ->

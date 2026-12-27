@@ -715,33 +715,51 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
             }
 
             // Pass 1: anchorClipMs -> lastClipMs (zero frame buffering, 1 reusable RGB buffer)
+            val tTrackAll0 = System.nanoTime()
+            var pass1Frames = 0
+            var pass2Frames = 0
+            var pass2Chunks = 0
+            var maxChunkFrames = 0
+            var yuvNs = 0L
+            var trackNs = 0L
             var session: BarbellPlateTracker.Session? = null
             var lastFallbackFrame: RgbFrame? = null
             val reusableRgb = ByteArray(outW * outH * 3)
             val pass1StartMs = max(firstClipMs, anchorClipMs - 150L)
             decodeWindow(pass1StartMs, lastClipMs) { clipMs, img ->
+                pass1Frames += 1
                 val rawTsMs = clipMs + clipOriginRawMs
                 if (session == null) {
                     if (clipMs >= anchorClipMs) {
                         val anchorBuf = ByteArray(outW * outH * 3)
+                        val ty0 = System.nanoTime()
                         yuvImageToUprightRgb(img, rotation, outW, outH, anchorBuf, converter())
+                        yuvNs += System.nanoTime() - ty0
                         session = BarbellPlateTracker.Session(RgbFrame(rawTsMs, outW, outH, anchorBuf), anchorBox, thresholds)
                     } else {
                         val fb = ByteArray(outW * outH * 3)
+                        val ty0 = System.nanoTime()
                         yuvImageToUprightRgb(img, rotation, outW, outH, fb, converter())
+                        yuvNs += System.nanoTime() - ty0
                         lastFallbackFrame = RgbFrame(rawTsMs, outW, outH, fb)
                     }
                 } else {
+                    val ty0 = System.nanoTime()
                     yuvImageToUprightRgb(img, rotation, outW, outH, reusableRgb, converter())
+                    yuvNs += System.nanoTime() - ty0
+                    val tt0 = System.nanoTime()
                     session!!.trackForward(RgbFrame(rawTsMs, outW, outH, reusableRgb))
+                    trackNs += System.nanoTime() - tt0
                 }
             }
+            val pass1Ms = (System.nanoTime() - tTrackAll0) / 1_000_000L
 
             val finalSession = session ?: lastFallbackFrame?.let { lf ->
                 BarbellPlateTracker.Session(lf, anchorBox, thresholds)
             } ?: return PlateTrackedSetResult(emptyList(), 0.0, 0.0, 0, usable = false, rejectionReason = "no_frames_decoded")
 
             // Pass 2: Chunked backward pass from anchor back to firstClipMs in 1.5s slices
+            val tPass20 = System.nanoTime()
             val anchorActualClipMs = (finalSession.anchorTimestampMs - clipOriginRawMs).coerceAtLeast(firstClipMs)
             var chunkEndMs = anchorActualClipMs
             while (chunkEndMs > firstClipMs) {
@@ -752,18 +770,27 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                     val rawTsMs = clipMs + clipOriginRawMs
                     if (rawTsMs < finalSession.anchorTimestampMs) {
                         val buf = ByteArray(outW * outH * 3)
+                        val ty0 = System.nanoTime()
                         yuvImageToUprightRgb(img, rotation, outW, outH, buf, converter())
+                        yuvNs += System.nanoTime() - ty0
                         chunkFrames.add(RgbFrame(rawTsMs, outW, outH, buf))
                     }
                 }
                 if (chunkFrames.isNotEmpty()) {
+                    pass2Chunks += 1
+                    pass2Frames += chunkFrames.size
+                    if (chunkFrames.size > maxChunkFrames) maxChunkFrames = chunkFrames.size
+                    val tt0 = System.nanoTime()
                     finalSession.trackBackwardChunk(chunkFrames)
+                    trackNs += System.nanoTime() - tt0
                 }
                 chunkEndMs = chunkStartMs
             }
+            val pass2Ms = (System.nanoTime() - tPass20) / 1_000_000L
 
             val poseScaleInTrackPxPerCm = poseScaleNormPerCm?.takeIf { it > 0.0 }?.times(outH.toDouble())
-            return BarbellPlateTracker.extractReps(
+            val tExt0 = System.nanoTime()
+            val result = BarbellPlateTracker.extractReps(
                 samples = finalSession.allSamples(),
                 repWindowsRawMs = repWindowsRawMs,
                 liftType = liftType,
@@ -779,6 +806,18 @@ object AndroidVideoPlateTrackRunner : PlateTrackRunner {
                 frameHeightPx = finalSession.frameHeight,
                 plateWidthPx = finalSession.boxWidthPx
             )
+            val extractMs = (System.nanoTime() - tExt0) / 1_000_000L
+            val totalMs = (System.nanoTime() - tTrackAll0) / 1_000_000L
+            val yuvMs = yuvNs / 1_000_000L
+            val trackMs = trackNs / 1_000_000L
+            val decodeMs = (pass1Ms + pass2Ms - yuvMs - trackMs).coerceAtLeast(0L)
+            Log.i(
+                TAG,
+                "PlateTrack profile ${videoFile.name}: ${outW}x${outH} total=${totalMs}ms " +
+                    "pass1=${pass1Ms}ms(${pass1Frames}f) pass2=${pass2Ms}ms(${pass2Frames}f/${pass2Chunks}ch maxCh=${maxChunkFrames}f) " +
+                    "codecDecode~=${decodeMs}ms yuv=${yuvMs}ms track=${trackMs}ms extract=${extractMs}ms reps=${result.reps.size}"
+            )
+            return result
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }

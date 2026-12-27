@@ -107,6 +107,11 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
             var bestFaceMatch: PlateFaceMatch? = null
             var bestTimestampRawMs = candidateTimestampsRawMs.first()
             val startAllNs = System.nanoTime()
+            var decodeCurrNs = 0L
+            var decodeNbrNs = 0L
+            var tensorNs = 0L
+            var onnxNs = 0L
+            var postNs = 0L
             val videoAspectWOverH = dispW.toDouble() / dispH.coerceAtLeast(1).toDouble()
             // PLT-14: starting frames first; a frame the lifter/size checks left empty is retried a little later.
             val frameQueue = PlateCandidateFrameQueue(
@@ -118,10 +123,16 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
             while (true) {
                 val candRawMs = frameQueue.next() ?: break
                 val clipMs = (candRawMs - clipOriginRawMs).coerceIn(0L, (durMs - 33L).coerceAtLeast(0L))
+                val tDec0 = System.nanoTime()
                 val currBmp = fetchScaledUpright(clipMs) ?: continue
+                val tDec1 = System.nanoTime()
+                decodeCurrNs += tDec1 - tDec0
                 val prevBmp = fetchScaledUpright((clipMs - MOTION_DELTA_MS).coerceAtLeast(0L))
                 val nextBmp = fetchScaledUpright(min(durMs, clipMs + MOTION_DELTA_MS))
+                val tDec2 = System.nanoTime()
+                decodeNbrNs += tDec2 - tDec1
                 try {
+                    val tTen0 = System.nanoTime()
                     val bw = currBmp.width
                     val bh = currBmp.height
                     val currPx = IntArray(bw * bh)
@@ -147,6 +158,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                         }
                     }
 
+                    tensorNs += System.nanoTime() - tTen0
                     val rescueScore = thresholds.pltOfflineFaceRescueMinScore
                     val decodeMinScore = if (PlateFaceMatcher.isAnyEnabled(thresholds) && rescueScore.isFinite() && rescueScore > 0.0) {
                         min(thresholds.pltOfflineMinScore, rescueScore)
@@ -154,19 +166,25 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                         thresholds.pltOfflineMinScore
                     }
                     val decoded = OnnxTensor.createTensor(env, FloatBuffer.wrap(floatData), inputShape).use { tensor ->
+                        val tOnnx0 = System.nanoTime()
                         session.run(mapOf(INPUT_NAME to tensor)).use { result ->
+                            onnxNs += System.nanoTime() - tOnnx0
+                            val tPost0 = System.nanoTime()
                             val logitsOut = flattenLogits(result.get(0).value)
                             val boxesOut = flattenBoxes(result.get(1).value)
-                            OfflinePlateSelector.decodeDfineOutputs(
+                            val out = OfflinePlateSelector.decodeDfineOutputs(
                                 logits = logitsOut,
                                 predBoxes = boxesOut,
                                 contentWidthPx = copyW,
                                 contentHeightPx = copyH,
                                 minScore = decodeMinScore
                             )
+                            postNs += System.nanoTime() - tPost0
+                            out
                         }
                     }
                     if (decoded.isEmpty()) continue
+                    val tPost1 = System.nanoTime()
 
                     val currLuma = pixelsToLuma(currPx)
                     val prevPixels = prevBmp?.let { matchingPixels(it, bw, bh) }
@@ -210,6 +228,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                         if (OfflinePlateSelector.shouldEarlyExit(frameBest, thresholds) &&
                             (bestFaceMatch != null || frameBest.detection.heightFrac >= 0.14)
                         ) {
+                            postNs += System.nanoTime() - tPost1
                             break
                         }
                     }
@@ -239,6 +258,7 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                             }
                         }
                     }
+                    postNs += System.nanoTime() - tPost1
                 } finally {
                     currBmp.recycle()
                     prevBmp?.recycle()
@@ -246,11 +266,19 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                 }
             }
 
-            val winner = bestOverall ?: return null
             val elapsedMs = (System.nanoTime() - startAllNs) / 1_000_000L
+            val split = "decodeCurr=${decodeCurrNs / 1_000_000L}ms decodeNbr=${decodeNbrNs / 1_000_000L}ms " +
+                "tensor=${tensorNs / 1_000_000L}ms onnx=${onnxNs / 1_000_000L}ms post=${postNs / 1_000_000L}ms"
+            val winner = bestOverall ?: run {
+                Log.i(
+                    TAG,
+                    "Offline D-FINE miss on ${videoFile.name} in ${elapsedMs}ms over ${frameQueue.framesLookedAt} frames ($split)"
+                )
+                return null
+            }
             Log.i(
                 TAG,
-                "Offline D-FINE hit on ${videoFile.name} in ${elapsedMs}ms over ${frameQueue.framesLookedAt} frames: score=${"%.2f".format(winner.detection.score)} " +
+                "Offline D-FINE hit on ${videoFile.name} in ${elapsedMs}ms over ${frameQueue.framesLookedAt} frames ($split): score=${"%.2f".format(winner.detection.score)} " +
                     "mot=${"%.1f".format(winner.detection.motionEnergy)} box=[${"%.3f".format(winner.detection.left)},${"%.3f".format(winner.detection.top)}," +
                     "${"%.3f".format(winner.detection.right)},${"%.3f".format(winner.detection.bottom)}]"
             )
@@ -384,9 +412,11 @@ class OnnxDfinePlateDetector(context: Context) : OfflinePlateDetector {
                         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                     }
                     val env = OrtEnvironment.getEnvironment()
+                    val tLoad0 = System.nanoTime()
                     val session = env.createSession(localFile.absolutePath, opts)
+                    val loadMs = (System.nanoTime() - tLoad0) / 1_000_000L
                     cachedSession = session
-                    Log.i(TAG, "Loaded offline D-FINE plate detector (${localFile.length() / 1_000_000} MB)")
+                    Log.i(TAG, "Loaded offline D-FINE plate detector (${localFile.length() / 1_000_000} MB) in ${loadMs}ms")
                     session
                 }.onFailure {
                     Log.w(TAG, "Failed to initialize ONNX D-FINE plate detector", it)
