@@ -1,6 +1,8 @@
 package com.example.formcoach.ui
 
 import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import com.example.formcoach.audio.CueAudioPlayer
 import com.example.formcoach.audio.CueLatencySample
 import com.example.formcoach.audio.FakeCueAudioPlayer
@@ -52,8 +54,11 @@ import com.example.formcoach.core.state.SegmentedRep
 import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.RecordingClockAligner
 import com.example.formcoach.core.time.SystemClock
+import com.example.formcoach.data.StagedWorkoutBackup
 import com.example.formcoach.data.StorageRetentionManager
 import com.example.formcoach.data.StorageStatusSummary
+import com.example.formcoach.data.WorkoutBackupException
+import com.example.formcoach.data.WorkoutBackupRepository
 import com.example.formcoach.data.db.BaselineEntity
 import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.CueLogEntity
@@ -104,8 +109,10 @@ import com.example.formcoach.pipeline.ThermalStateSnapshot
 import com.example.formcoach.pipeline.VideoProcessor
 import java.io.File
 import java.util.Collections
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -117,6 +124,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -284,6 +292,21 @@ class FormCoachController(
 
     private val _lastExportedDiagnosticsFile = MutableStateFlow<File?>(null)
     val lastExportedDiagnosticsFile: StateFlow<File?> = _lastExportedDiagnosticsFile.asStateFlow()
+
+    /** DATA-1..3 (ADR 20): Settings → Workout data export/backup/restore UI state. */
+    private val _workoutDataUiState = MutableStateFlow(WorkoutDataUiState())
+    val workoutDataUiState: StateFlow<WorkoutDataUiState> = _workoutDataUiState.asStateFlow()
+    private val workoutDataLock = Any()
+    private var workoutDataJob: Job? = null
+    private var pendingStagedBackup: StagedWorkoutBackup? = null
+
+    private fun newWorkoutBackupRepository(): WorkoutBackupRepository = WorkoutBackupRepository(
+        context = context,
+        database = database,
+        clock = clock,
+        operationMutex = repairHistoryMutex,
+        activeApiKeyProvider = { settingsRepository.apiKeyStore.getApiKey() }
+    )
 
     // GEM-7/17: a result belongs to the review that requested it, not whichever set
     // is in front when the network returns. Serialize invalidation with speech dispatch.
@@ -2003,7 +2026,264 @@ class FormCoachController(
         return file
     }
 
+    fun requestExportCsvDialog() {
+        launchEstimateForDialog(showCsv = true)
+    }
+
+    fun requestCreateBackupDialog() {
+        launchEstimateForDialog(showCsv = false)
+    }
+
+    private fun launchEstimateForDialog(showCsv: Boolean) {
+        if (_workoutDataUiState.value.isBusy) return
+        discardPendingStagedBackup()
+        val job = scope.launch {
+            _workoutDataUiState.value = WorkoutDataUiState(
+                busyKind = WorkoutDataBusyKind.ESTIMATING,
+                busyMessage = if (showCsv) "Counting recorded sets…" else "Calculating backup contents…"
+            )
+            try {
+                val repo = newWorkoutBackupRepository()
+                val estimate = repo.estimateExport()
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    exportEstimate = estimate,
+                    showExportCsvDialog = showCsv,
+                    showCreateBackupDialog = !showCsv
+                )
+            } catch (err: CancellationException) {
+                _workoutDataUiState.value = WorkoutDataUiState()
+                throw err
+            } catch (err: Throwable) {
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Could not inspect workout history: ${err.message ?: "unknown error"}",
+                    statusIsError = true
+                )
+            }
+        }
+        synchronized(workoutDataLock) { workoutDataJob = job }
+    }
+
+    fun exportWorkoutCsvToUri(uri: Uri) {
+        if (_workoutDataUiState.value.isBusy) return
+        val job = scope.launch {
+            _workoutDataUiState.value = WorkoutDataUiState(
+                busyKind = WorkoutDataBusyKind.EXPORTING_CSV,
+                busyMessage = "Exporting workout CSV…"
+            )
+            try {
+                val out = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri) }
+                    ?: throw WorkoutBackupException("Could not open the selected file for writing.")
+                val count = withContext(Dispatchers.IO) {
+                    out.use { stream -> newWorkoutBackupRepository().exportCsv(stream) }
+                }
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Exported $count ${if (count == 1) "set" else "sets"} to CSV.",
+                    statusIsError = false
+                )
+            } catch (err: CancellationException) {
+                deletePartialDocumentAsync(uri)
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "CSV export cancelled.",
+                    statusIsError = false
+                )
+                throw err
+            } catch (err: Throwable) {
+                deletePartialDocumentAsync(uri)
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "CSV export failed: ${err.message ?: "unknown error"}",
+                    statusIsError = true
+                )
+            }
+        }
+        synchronized(workoutDataLock) { workoutDataJob = job }
+    }
+
+    fun exportWorkoutBackupToUri(uri: Uri, includeMedia: Boolean) {
+        if (_workoutDataUiState.value.isBusy) return
+        val job = scope.launch {
+            _workoutDataUiState.value = WorkoutDataUiState(
+                busyKind = WorkoutDataBusyKind.EXPORTING_BACKUP,
+                busyMessage = "Creating backup archive…"
+            )
+            try {
+                val out = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri) }
+                    ?: throw WorkoutBackupException("Could not open the selected file for writing.")
+                val manifest = withContext(Dispatchers.IO) {
+                    out.use { stream ->
+                        newWorkoutBackupRepository().exportBackupArchive(
+                            outputStream = stream,
+                            includeMedia = includeMedia,
+                            onProgress = { msg -> _workoutDataUiState.update { it.copy(busyMessage = msg) } }
+                        )
+                    }
+                }
+                val setsCount = manifest.counts.sets
+                val mediaNote = if (manifest.media.isNotEmpty()) {
+                    " and ${manifest.media.size} media ${if (manifest.media.size == 1) "file" else "files"}"
+                } else {
+                    ""
+                }
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Backup saved ($setsCount ${if (setsCount == 1) "set" else "sets"}$mediaNote).",
+                    statusIsError = false
+                )
+            } catch (err: CancellationException) {
+                deletePartialDocumentAsync(uri)
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Backup cancelled.",
+                    statusIsError = false
+                )
+                throw err
+            } catch (err: Throwable) {
+                deletePartialDocumentAsync(uri)
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Backup failed: ${err.message ?: "unknown error"}",
+                    statusIsError = true
+                )
+            }
+        }
+        synchronized(workoutDataLock) { workoutDataJob = job }
+    }
+
+    fun inspectBackupUri(uri: Uri) {
+        if (_workoutDataUiState.value.isBusy) return
+        discardPendingStagedBackup()
+        val job = scope.launch {
+            _workoutDataUiState.value = WorkoutDataUiState(
+                busyKind = WorkoutDataBusyKind.INSPECTING_BACKUP,
+                busyMessage = "Validating backup archive…"
+            )
+            try {
+                val repo = newWorkoutBackupRepository()
+                val input = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri) }
+                    ?: throw WorkoutBackupException("Could not open the selected backup file.")
+                val staged = input.use { stream ->
+                    repo.inspectAndStageBackup(
+                        inputStream = stream,
+                        onProgress = { msg -> _workoutDataUiState.update { it.copy(busyMessage = msg) } }
+                    )
+                }
+                synchronized(workoutDataLock) { pendingStagedBackup = staged }
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    pendingRestorePreview = staged.plan.preview
+                )
+            } catch (err: CancellationException) {
+                discardPendingStagedBackup()
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Restore cancelled. No data was changed.",
+                    statusIsError = false
+                )
+                throw err
+            } catch (err: Throwable) {
+                discardPendingStagedBackup()
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = err.message ?: "Backup could not be read. No data was changed.",
+                    statusIsError = true
+                )
+            }
+        }
+        synchronized(workoutDataLock) { workoutDataJob = job }
+    }
+
+    fun confirmPendingRestore() {
+        val staged = synchronized(workoutDataLock) {
+            val s = pendingStagedBackup
+            pendingStagedBackup = null
+            s
+        } ?: return
+        val job = scope.launch {
+            _workoutDataUiState.value = WorkoutDataUiState(
+                busyKind = WorkoutDataBusyKind.RESTORING_BACKUP,
+                busyMessage = "Restoring workouts…"
+            )
+            try {
+                val result = newWorkoutBackupRepository().commitRestore(
+                    staged = staged,
+                    onProgress = { msg -> _workoutDataUiState.update { it.copy(busyMessage = msg) } }
+                )
+                val summary = buildString {
+                    append("Restored ${result.setsAdded} ${if (result.setsAdded == 1) "set" else "sets"}")
+                    if (result.repsAdded > 0) append(", ${result.repsAdded} reps")
+                    if (result.reportsAdded > 0) append(", ${result.reportsAdded} reports")
+                    if (result.baselinesAdded > 0) append(", ${result.baselinesAdded} baselines")
+                    if (result.mediaFilesRestored > 0) append(", ${result.mediaFilesRestored} media files")
+                    append(".")
+                    if (result.duplicatesSkipped > 0 || result.conflictsSkipped > 0) {
+                        append(" Skipped ${result.duplicatesSkipped} duplicate and ${result.conflictsSkipped} conflicting items (existing data kept).")
+                    }
+                }
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = summary,
+                    statusIsError = false,
+                    lastSkippedItems = result.skippedItems
+                )
+            } catch (err: CancellationException) {
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = "Restore cancelled. No data was changed.",
+                    statusIsError = false
+                )
+                throw err
+            } catch (err: Throwable) {
+                _workoutDataUiState.value = WorkoutDataUiState(
+                    statusMessage = err.message ?: "Restore failed. No data was changed.",
+                    statusIsError = true
+                )
+            }
+        }
+        synchronized(workoutDataLock) { workoutDataJob = job }
+    }
+
+    fun cancelOrDismissWorkoutData() {
+        val job = synchronized(workoutDataLock) {
+            val current = workoutDataJob
+            workoutDataJob = null
+            current
+        }
+        job?.cancel()
+        discardPendingStagedBackup()
+        _workoutDataUiState.update {
+            if (it.isBusy) {
+                WorkoutDataUiState(statusMessage = "Operation cancelled.", statusIsError = false)
+            } else {
+                it.copy(
+                    showExportCsvDialog = false,
+                    showCreateBackupDialog = false,
+                    pendingRestorePreview = null
+                )
+            }
+        }
+    }
+
+    fun clearWorkoutDataStatus() {
+        _workoutDataUiState.update {
+            it.copy(statusMessage = null, statusIsError = false, lastSkippedItems = emptyList())
+        }
+    }
+
+    private fun discardPendingStagedBackup() {
+        val staged = synchronized(workoutDataLock) {
+            val s = pendingStagedBackup
+            pendingStagedBackup = null
+            s
+        } ?: return
+        scope.launch(Dispatchers.IO) { staged.discard() }
+    }
+
+    private suspend fun deletePartialDocumentAsync(uri: Uri) {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            runCatching {
+                if (DocumentsContract.isDocumentUri(context, uri)) {
+                    DocumentsContract.deleteDocument(context.contentResolver, uri)
+                } else if (uri.scheme == "file") {
+                    uri.path?.let { File(it).delete() }
+                }
+            }
+        }
+    }
+
     fun deleteAllUserData() {
+        cancelOrDismissWorkoutData()
+        clearWorkoutDataStatus()
         scope.launch {
             database.clearAllUserTables()
             settingsRepository.clearAllSettingsAndKeys()
@@ -2018,7 +2298,7 @@ class FormCoachController(
 
     companion object {
         private val repairHistoryMutex = kotlinx.coroutines.sync.Mutex()
-        private const val HISTORY_REPAIR_PREFS = "formcoach_history_repair"
+        internal const val HISTORY_REPAIR_PREFS = "formcoach_history_repair"
 
         /** Bump whenever repair logic changes so every saved live set is re-processed exactly once with the new logic. */
         /** v2: re-run form checks once so stored faults get exact moments and the PRD DL-7 window (no AI calls). */

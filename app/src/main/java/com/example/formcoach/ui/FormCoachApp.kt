@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import com.example.formcoach.core.trends.RpeScale
 import com.example.formcoach.core.trends.SetCoachingReportInput
 import android.Manifest
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -357,6 +358,7 @@ fun FormCoachApp(
     val selfTestReport by controller.selfTestReport.collectAsState()
     val replayResult by controller.lastReplayResult.collectAsState()
     val exportedDiagnosticsFile by controller.lastExportedDiagnosticsFile.collectAsState()
+    val workoutDataState by controller.workoutDataUiState.collectAsState()
     val hasApiKey by controller.settingsRepository.apiKeyStore.hasApiKeyFlow.collectAsState()
     val thermalState by controller.thermalStateFlow.collectAsState()
     val lastCueLatency by controller.lastCueLatencyFlow.collectAsState()
@@ -841,7 +843,16 @@ fun FormCoachApp(
                         },
                         mutedCues = mutedCues,
                         onUnmuteCue = { lift, faultId -> controller.unmuteCue(lift, faultId) },
-                        onUnmuteAllCues = { entries -> controller.unmuteAllCues(entries) }
+                        onUnmuteAllCues = { entries -> controller.unmuteAllCues(entries) },
+                        workoutDataState = workoutDataState,
+                        onRequestExportCsv = { controller.requestExportCsvDialog() },
+                        onRequestCreateBackup = { controller.requestCreateBackupDialog() },
+                        onExportCsvUri = { uri -> controller.exportWorkoutCsvToUri(uri) },
+                        onExportBackupUri = { uri, includeMedia -> controller.exportWorkoutBackupToUri(uri, includeMedia) },
+                        onInspectRestoreUri = { uri -> controller.inspectBackupUri(uri) },
+                        onConfirmRestore = { controller.confirmPendingRestore() },
+                        onCancelOrDismissWorkoutData = { controller.cancelOrDismissWorkoutData() },
+                        onDismissWorkoutDataStatus = { controller.clearWorkoutDataStatus() }
                     )
 
                     AppScreen.THRESHOLD_EDITOR -> ThresholdEditorScreen(
@@ -6501,7 +6512,16 @@ fun SettingsScreen(
     onDeleteAllData: () -> Unit,
     mutedCues: List<com.example.formcoach.core.cues.MutedCueEntry> = emptyList(),
     onUnmuteCue: (String, String) -> Unit = { _, _ -> },
-    onUnmuteAllCues: (List<com.example.formcoach.core.cues.MutedCueEntry>) -> Unit = {}
+    onUnmuteAllCues: (List<com.example.formcoach.core.cues.MutedCueEntry>) -> Unit = {},
+    workoutDataState: WorkoutDataUiState = WorkoutDataUiState(),
+    onRequestExportCsv: () -> Unit = {},
+    onRequestCreateBackup: () -> Unit = {},
+    onExportCsvUri: (Uri) -> Unit = {},
+    onExportBackupUri: (Uri, Boolean) -> Unit = { _, _ -> },
+    onInspectRestoreUri: (Uri) -> Unit = {},
+    onConfirmRestore: () -> Unit = {},
+    onCancelOrDismissWorkoutData: () -> Unit = {},
+    onDismissWorkoutDataStatus: () -> Unit = {}
 ) {
     val settingsFocus = LocalFocusManager.current
     var apiKeyInput by rememberSaveable { mutableStateOf("") }
@@ -6832,6 +6852,19 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 2c. Workout data (DATA-1..3 / ADR 20: CSV export, portable backup archive & non-destructive restore)
+        WorkoutDataSection(
+            state = workoutDataState,
+            onRequestExportCsv = onRequestExportCsv,
+            onRequestCreateBackup = onRequestCreateBackup,
+            onExportCsvUri = onExportCsvUri,
+            onExportBackupUri = onExportBackupUri,
+            onInspectRestoreUri = onInspectRestoreUri,
+            onConfirmRestore = onConfirmRestore,
+            onCancelOrDismiss = onCancelOrDismissWorkoutData,
+            onDismissStatus = onDismissWorkoutDataStatus
+        )
 
         // 3. About & Privacy
         OutlinedButton(

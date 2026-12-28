@@ -16,6 +16,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM lifter_profiles ORDER BY id ASC LIMIT 1")
     suspend fun getPrimaryLifterProfile(): LifterProfileEntity?
 
+    @Query("SELECT * FROM lifter_profiles ORDER BY id ASC")
+    suspend fun getAllLifterProfiles(): List<LifterProfileEntity>
+
     @Query("SELECT * FROM lifter_profiles ORDER BY id ASC LIMIT 1")
     fun observePrimaryLifterProfile(): Flow<LifterProfileEntity?>
 
@@ -125,6 +128,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM reps ORDER BY set_id DESC, `index` ASC")
     fun observeAllReps(): Flow<List<RepEntity>>
 
+    @Query("SELECT * FROM reps ORDER BY set_id ASC, `index` ASC, id ASC")
+    suspend fun getAllReps(): List<RepEntity>
+
     @Query("SELECT * FROM reps WHERE set_id = :setId ORDER BY `index` ASC")
     fun observeRepsForSet(setId: Long): Flow<List<RepEntity>>
 
@@ -143,6 +149,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM faults")
     fun observeAllFaults(): Flow<List<FaultEntity>>
 
+    @Query("SELECT * FROM faults ORDER BY rep_id ASC, id ASC")
+    suspend fun getAllFaults(): List<FaultEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCueLogs(logs: List<CueLogEntity>): List<Long>
 
@@ -151,6 +160,9 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM cue_logs WHERE set_id = :setId ORDER BY timestamp ASC")
     fun observeCueLogsForSet(setId: Long): Flow<List<CueLogEntity>>
+
+    @Query("SELECT * FROM cue_logs ORDER BY set_id ASC, timestamp ASC, id ASC")
+    suspend fun getAllCueLogs(): List<CueLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCoachReport(report: CoachReportEntity): Long
@@ -183,6 +195,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM coach_reports ORDER BY created_at DESC, id DESC")
     fun observeAllCoachReports(): Flow<List<CoachReportEntity>>
 
+    @Query("SELECT * FROM coach_reports ORDER BY set_id ASC, created_at ASC, id ASC")
+    suspend fun getAllCoachReports(): List<CoachReportEntity>
+
     /** S2S-1: every set stored under this lift; the previous-set rule picks from them. */
     @Query("SELECT * FROM sets WHERE lift = :lift")
     suspend fun getSetsForLift(lift: String): List<SetEntity>
@@ -195,6 +210,9 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM snippets WHERE report_issue_id = :reportId ORDER BY start_ts ASC")
     fun observeSnippetsForReport(reportId: Long): Flow<List<SnippetEntity>>
+
+    @Query("SELECT * FROM snippets ORDER BY report_issue_id ASC, start_ts ASC, id ASC")
+    suspend fun getAllSnippets(): List<SnippetEntity>
 
     /** REC-6 (M_DEL1): the snippet clips cut for every review of this set, not only for the latest one. */
     @Query(
@@ -227,6 +245,9 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM feedback WHERE report_id = :reportId ORDER BY issue_index ASC")
     fun observeFeedbackForReport(reportId: Long): Flow<List<FeedbackEntity>>
+
+    @Query("SELECT * FROM feedback ORDER BY report_id ASC, issue_index ASC, id ASC")
+    suspend fun getAllFeedback(): List<FeedbackEntity>
 
     @Query(
         """
@@ -261,6 +282,9 @@ interface FormCoachDao {
     @Query("SELECT * FROM ground_truth_rep_labels WHERE set_id = :setId ORDER BY rep_number ASC")
     fun observeGroundTruthLabelsForSet(setId: Long): Flow<List<GroundTruthRepLabelEntity>>
 
+    @Query("SELECT * FROM ground_truth_rep_labels ORDER BY set_id ASC, rep_number ASC, id ASC")
+    suspend fun getAllGroundTruthRepLabels(): List<GroundTruthRepLabelEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSetEvalRating(rating: SetEvalRatingEntity): Long
 
@@ -269,6 +293,9 @@ interface FormCoachDao {
 
     @Query("SELECT * FROM set_eval_ratings WHERE set_id = :setId ORDER BY created_at DESC")
     fun observeEvalRatingsForSet(setId: Long): Flow<List<SetEvalRatingEntity>>
+
+    @Query("SELECT * FROM set_eval_ratings ORDER BY set_id ASC, created_at ASC, id ASC")
+    suspend fun getAllSetEvalRatings(): List<SetEvalRatingEntity>
 
     // ASK-6: follow-up questions on feedback cards (deleted with their set by the foreign key)
     @Insert
@@ -282,6 +309,9 @@ interface FormCoachDao {
 
     @Query("SELECT COUNT(*) FROM issue_questions")
     suspend fun countIssueQuestions(): Int
+
+    @Query("SELECT * FROM issue_questions ORDER BY set_id ASC, created_at ASC, id ASC")
+    suspend fun getAllIssueQuestions(): List<IssueQuestionEntity>
 
     @Query("DELETE FROM set_eval_ratings")
     suspend fun deleteAllEvalRatings()
