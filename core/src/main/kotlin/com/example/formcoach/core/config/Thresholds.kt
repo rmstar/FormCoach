@@ -876,7 +876,11 @@ data class VbtEffortThresholds(
     /** Estimated max (bar speed): camera bar-speed error used for the range. */
     val vbtE1rmLvVelocityErrorMpS: Double = 0.03,
     /** Review: auto-open the RPE picker for sets recorded within this window. */
-    val vbtRpePromptFreshWindowSec: Double = 1800.0
+    val vbtRpePromptFreshWindowSec: Double = 1800.0,
+    /** M_UX2 (ADR 22): canonical kg rounding step for unit-independent load grouping (lb↔kg changes labels only). */
+    val vbtLoadBucketStepKg: Double = 0.5,
+    /** M_UX2 (ADR 22): maximum points plotted before deterministic weekly/monthly aggregation (keeps all set IDs). */
+    val vbtMaxUnbucketedChartPoints: Double = 24.0
 )
 
 @Serializable
@@ -1193,6 +1197,8 @@ data class ThresholdConfig(
         "vbtE1rmLvMinTopSetPct" to vbtE1rmLvMinTopSetPct,
         "vbtE1rmLvMvtUncertaintyMpS" to vbtE1rmLvMvtUncertaintyMpS,
         "vbtE1rmLvVelocityErrorMpS" to vbtE1rmLvVelocityErrorMpS,
+        "vbtLoadBucketStepKg" to vbtLoadBucketStepKg,
+        "vbtMaxUnbucketedChartPoints" to vbtMaxUnbucketedChartPoints,
         "vbtRpePromptFreshWindowSec" to vbtRpePromptFreshWindowSec,
         "dl7EarlyBarTravelFraction" to dl7EarlyBarTravelFraction,
         "dl7MaxShoulderXDiffRatio" to dl7MaxShoulderXDiffRatio,
@@ -1388,6 +1394,8 @@ data class ThresholdConfig(
     val vbtE1rmLvMinTopSetPct: Double get() = vbtEffort.vbtE1rmLvMinTopSetPct
     val vbtE1rmLvMvtUncertaintyMpS: Double get() = vbtEffort.vbtE1rmLvMvtUncertaintyMpS
     val vbtE1rmLvVelocityErrorMpS: Double get() = vbtEffort.vbtE1rmLvVelocityErrorMpS
+    val vbtLoadBucketStepKg: Double get() = vbtEffort.vbtLoadBucketStepKg
+    val vbtMaxUnbucketedChartPoints: Double get() = vbtEffort.vbtMaxUnbucketedChartPoints
     val vbtRpePromptFreshWindowSec: Double get() = vbtEffort.vbtRpePromptFreshWindowSec
 
     val dl7EarlyBarTravelFraction: Double get() = reviewOverlay.dl7EarlyBarTravelFraction
@@ -1961,6 +1969,8 @@ data class ThresholdConfig(
                     vbtE1rmLvMinTopSetPct = map["vbtE1rmLvMinTopSetPct"] ?: d.vbtEffort.vbtE1rmLvMinTopSetPct,
                     vbtE1rmLvMvtUncertaintyMpS = map["vbtE1rmLvMvtUncertaintyMpS"] ?: d.vbtEffort.vbtE1rmLvMvtUncertaintyMpS,
                     vbtE1rmLvVelocityErrorMpS = map["vbtE1rmLvVelocityErrorMpS"] ?: d.vbtEffort.vbtE1rmLvVelocityErrorMpS,
+                    vbtLoadBucketStepKg = map["vbtLoadBucketStepKg"] ?: d.vbtEffort.vbtLoadBucketStepKg,
+                    vbtMaxUnbucketedChartPoints = map["vbtMaxUnbucketedChartPoints"] ?: d.vbtEffort.vbtMaxUnbucketedChartPoints,
                     vbtRpePromptFreshWindowSec = map["vbtRpePromptFreshWindowSec"] ?: d.vbtEffort.vbtRpePromptFreshWindowSec,
                 ),
                 gem13MaxDeliveryLatencySec = map["gem13MaxDeliveryLatencySec"] ?: d.gem13MaxDeliveryLatencySec,
@@ -1994,6 +2004,7 @@ data class ThresholdConfig(
                     key.endsWith("Kg") -> "kg"
                     key.endsWith("Rpe") -> "RPE"
                     key.endsWith("Sets") -> "sets"
+                    key.endsWith("Points") -> "pts"
                     key.endsWith("RepsToFailure") || key.endsWith("Reps") -> "reps"
                     key.endsWith("Cm") -> "cm"
                     key.endsWith("Deg") -> "deg"

@@ -416,9 +416,13 @@ fun FormCoachApp(
         val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
         visibleHistorySets.mapNotNull { se ->
             val lt = runCatching { LiftType.valueOf(se.lift) }.getOrNull() ?: return@mapNotNull null
-            val lv = runCatching { LiftVariant.valueOf(se.variant) }
-                .getOrDefault(SetProcessingRequest.defaultVariantFor(lt))
+            val parsedVariant = runCatching { LiftVariant.valueOf(se.variant) }.getOrNull()
+            val variantValid = parsedVariant != null
+            val lv = parsedVariant ?: SetProcessingRequest.defaultVariantFor(lt)
             val units = if (se.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
+            val analysisSource = runCatching {
+                com.example.formcoach.core.gemini.SetAnalysisSource.valueOf(se.analysisSource)
+            }.getOrDefault(com.example.formcoach.core.gemini.SetAnalysisSource.NOT_ANALYZED)
             val latestReport = latestReportBySetId[se.id]
             val aiIssues: List<CoachReportIssueDto>? = if (latestReport != null && latestReport.mode != "rules_only") {
                 runCatching {
@@ -459,7 +463,8 @@ fun FormCoachApp(
                     bottomDwellSec = dwell,
                     concentricSec = conc,
                     squatDepthRelativeToKneeCm = depthCm,
-                    faultIdsWithSeverities = effectiveFaults
+                    faultIdsWithSeverities = effectiveFaults,
+                    notEvaluatedFaultIds = LongitudinalTrendsCalculator.parseNotEvaluatedFaultIds(re.notEvaluatedJson)
                 )
             }
             TrendSetInput(
@@ -471,7 +476,13 @@ fun FormCoachApp(
                 load = se.load,
                 units = units,
                 reps = repInputs,
-                userRpe = se.userRpe
+                userRpe = se.userRpe,
+                analysisSource = analysisSource,
+                countOnlyReps = se.countOnlyReps,
+                aiSuggestedVariant = se.aiSuggestedVariant,
+                variantUserSelected = se.variantUserSelected,
+                variantValid = variantValid,
+                rawVariantLabel = se.variant
             )
         }
     }
@@ -723,7 +734,9 @@ fun FormCoachApp(
                         onSaveRpe = { rpe -> controller.updateCurrentSetRpe(rpe) },
                         onChangeVariant = { v -> controller.updateCurrentSetVariant(v) },
                 onDismissVariantSuggestion = { controller.dismissCurrentSetVariantSuggestion() },
-                        variantHistory = trendSetInputs.filter { it.variant.name == reviewState.setEntity?.variant },
+                        variantHistory = trendSetInputs.filter {
+                            !it.isPendingVariationConfirmation && it.variant.name == reviewState.setEntity?.variant
+                        },
                         displayUnits = appSettings.defaultUnits,
                         onSpeakSummary = { controller.speakCurrentReviewSummary() },
                         voiceCommandSource = controller.voiceCommandSource,
@@ -3059,8 +3072,11 @@ fun PostSetReviewScreen(
     val setVbtSummary = remember(reviewState.setEntity, reviewState.reps, thresholds) {
         val se = reviewState.setEntity ?: return@remember null
         val lt = runCatching { LiftType.valueOf(se.lift) }.getOrDefault(LiftType.DEADLIFT)
-        val lv = runCatching { LiftVariant.valueOf(se.variant) }
-            .getOrDefault(SetProcessingRequest.defaultVariantFor(lt))
+        val parsedVariant = runCatching { LiftVariant.valueOf(se.variant) }.getOrNull()
+        val lv = parsedVariant ?: SetProcessingRequest.defaultVariantFor(lt)
+        val analysisSource = runCatching {
+            com.example.formcoach.core.gemini.SetAnalysisSource.valueOf(se.analysisSource)
+        }.getOrDefault(com.example.formcoach.core.gemini.SetAnalysisSource.NOT_ANALYZED)
         val u = if (se.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
         val repInputs = reviewState.reps.map { re ->
             val (ecc, dwell, conc) = LongitudinalTrendsCalculator.parseDurationsJson(re.durationsJson)
@@ -3080,7 +3096,8 @@ fun PostSetReviewScreen(
                 bottomDwellSec = dwell,
                 concentricSec = conc,
                 squatDepthRelativeToKneeCm = depthCm,
-                faultIdsWithSeverities = fIds.map { it to 2 }
+                faultIdsWithSeverities = fIds.map { it to 2 },
+                notEvaluatedFaultIds = LongitudinalTrendsCalculator.parseNotEvaluatedFaultIds(re.notEvaluatedJson)
             )
         }
         LongitudinalTrendsCalculator.summarizeSet(
@@ -3093,7 +3110,13 @@ fun PostSetReviewScreen(
                 load = se.load,
                 units = u,
                 reps = repInputs,
-                userRpe = se.userRpe
+                userRpe = se.userRpe,
+                analysisSource = analysisSource,
+                countOnlyReps = se.countOnlyReps,
+                aiSuggestedVariant = se.aiSuggestedVariant,
+                variantUserSelected = se.variantUserSelected,
+                variantValid = parsedVariant != null,
+                rawVariantLabel = se.variant
             ),
             thresholds = thresholds
         )
@@ -5727,8 +5750,7 @@ fun HistoryScreen(
     var filterUnitsName by rememberSaveable(defaultUnits) { mutableStateOf(defaultUnits.name) }
     var pendingDeleteSet by remember { mutableStateOf<SetEntity?>(null) }
 
-    val selectedDateRange = runCatching { TrendDateRange.valueOf(selectedDateRangeName) }
-        .getOrDefault(TrendDateRange.ALL_TIME)
+    val selectedDateRange = TrendDateRange.parseOrDefault(selectedDateRangeName, TrendDateRange.ALL_TIME)
     val filterUnits = runCatching { LoadUnits.valueOf(filterUnitsName) }.getOrDefault(defaultUnits)
     val selectedLiftEnum = if (selectedLiftFilter == "ALL") null else runCatching { LiftType.valueOf(selectedLiftFilter) }.getOrNull()
     // Variation tabs (e.g. High Bar vs SSB Box Squat): bar speeds of different variations are not comparable,

@@ -297,6 +297,36 @@ class SettingsRepository(
         }
     }
 
+    /** M_UX2 (ADR 22): UI-only Trends view preferences (excluded from backup-restored training records). */
+    val lastViewedTrendVariantFlow: Flow<String?> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
+        prefs[KEY_LAST_VIEWED_TREND_VARIANT]?.takeIf { it.isNotBlank() }
+    }
+
+    val pinnedTrendBenchmarksFlow: Flow<Map<String, String>> = dataStore.data.flowOn(Dispatchers.IO).map { prefs ->
+        decodeStringMap(prefs[KEY_PINNED_TREND_BENCHMARKS_JSON])
+    }
+
+    suspend fun setLastViewedTrendVariant(variantName: String) {
+        dataStore.edit { prefs -> prefs[KEY_LAST_VIEWED_TREND_VARIANT] = variantName }
+    }
+
+    suspend fun setPinnedTrendBenchmark(variantName: String, benchmarkKey: String?) {
+        dataStore.edit { prefs ->
+            val current = decodeStringMap(prefs[KEY_PINNED_TREND_BENCHMARKS_JSON]).toMutableMap()
+            if (benchmarkKey.isNullOrBlank()) current.remove(variantName) else current[variantName] = benchmarkKey
+            prefs[KEY_PINNED_TREND_BENCHMARKS_JSON] = json.encodeToString(
+                MapSerializer(String.serializer(), String.serializer()),
+                current
+            )
+        }
+    }
+
+    private fun decodeStringMap(raw: String?): Map<String, String> =
+        if (raw.isNullOrBlank()) emptyMap()
+        else runCatching {
+            json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), raw)
+        }.getOrDefault(emptyMap())
+
     suspend fun getAppSettings(): ModelAndAppSettings = appSettingsFlow.first()
 
     suspend fun getThresholds(): ThresholdConfig = thresholdsFlow.first()
@@ -429,5 +459,7 @@ class SettingsRepository(
         private val KEY_USAGE_COST_USD = doublePreferencesKey("usage_cost_usd")
         private val KEY_USAGE_LEDGER_JSON = stringPreferencesKey("usage_ledger_json")
         private val KEY_CUE_UNMUTED_AT_JSON = stringPreferencesKey("cue_unmuted_at_json")
+        private val KEY_LAST_VIEWED_TREND_VARIANT = stringPreferencesKey("last_viewed_trend_variant")
+        private val KEY_PINNED_TREND_BENCHMARKS_JSON = stringPreferencesKey("pinned_trend_benchmarks_json")
     }
 }

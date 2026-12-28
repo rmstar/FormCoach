@@ -33,8 +33,9 @@ object VbtPlainLanguage {
             "vs best = how much slower than your fastest rep."
 
     fun slowdownVsFastestSentence(summary: SetVbtAndTechniqueSummary): String {
-        if (summary.countedRepCount < 2) return "Single rep — no slowdown to measure."
-        val pct = summary.velocityLossPct
+        if (!summary.isMeasuredSpeed) return "Speed was not measured for this set."
+        val pct = summary.velocityLossPctOrNull ?: if (summary.countedRepCount >= 2) summary.velocityLossPct else null
+            ?: return "Single rep — no slowdown to measure."
         val firstRepIndex = summary.repBreakdown.firstOrNull()?.repIndex ?: 1
         val lastRepIndex = summary.repBreakdown.lastOrNull()?.repIndex ?: summary.countedRepCount
         return when {
@@ -93,19 +94,19 @@ object VbtPlainLanguage {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         userRpe: Double? = summary.userRpe
     ): EffortAdvice? {
-        if (summary.countedRepCount < 2) return null
-        val loss = summary.velocityLossPct
+        if (!summary.isMeasuredSpeed || summary.isTempo || summary.countedRepCount < 2) return null
+        val loss = summary.velocityLossPctOrNull ?: return null
         val warnPct = thresholds.velocityLossWarnFractionFor(summary.liftType) * 100.0
         return when {
             loss >= thresholds.vbtVeryHighFatigueSlowdownPct -> EffortAdvice(
                 kind = EffortAdviceKind.VERY_HIGH_FATIGUE,
-                headline = String.format(Locale.US, "Very big slowdown (%.0f%%) — you were close to your limit", loss),
-                detail = "Rest 3–5 min before your next set, and keep the same weight or go lighter."
+                headline = String.format(Locale.US, "Large slowdown (%.0f%%)", loss),
+                detail = "Consider resting 3–5 min before your next set, and staying at the same weight or lighter."
             )
             loss >= warnPct -> EffortAdvice(
                 kind = EffortAdviceKind.HIGH_FATIGUE,
-                headline = String.format(Locale.US, "Big slowdown (%.0f%%) — a sign of high fatigue", loss),
-                detail = "Rest a bit longer (3–4 min) before your next set."
+                headline = String.format(Locale.US, "Noticeable slowdown (%.0f%%)", loss),
+                detail = "Consider resting a bit longer (3–4 min) before your next set."
             )
             loss < thresholds.vbtLowFatigueSlowdownPct &&
                 summary.mvtReserveMpS > thresholds.vbtMoreInTankMinReserveMpS &&

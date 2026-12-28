@@ -268,7 +268,7 @@ class EffortAndStrengthEstimatorTest {
         // 25% slowdown on squat (>= SQ-10 20%) -> high fatigue
         val high = VbtPlainLanguage.effortAdvice(highBar(listOf(0.60, 0.55, 0.45), null), LoadUnits.LB, t)!!
         assertEquals(EffortAdviceKind.HIGH_FATIGUE, high.kind)
-        assertEquals("Big slowdown (25%) — a sign of high fatigue", high.headline)
+        assertEquals("Noticeable slowdown (25%)", high.headline)
         // 40% -> very high
         assertEquals(
             EffortAdviceKind.VERY_HIGH_FATIGUE,

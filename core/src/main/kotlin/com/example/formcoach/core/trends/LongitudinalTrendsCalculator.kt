@@ -4,13 +4,18 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.rules.FaultDisplayNames
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -20,10 +25,17 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 @Serializable
 enum class TrendDateRange(val label: String, val maxAgeDays: Long?) {
-    DAYS_7("7D", 7L),
     DAYS_30("30D", 30L),
     DAYS_90("90D", 90L),
-    ALL_TIME("All", null)
+    DAYS_180("6M", 180L),
+    DAYS_365("1Y", 365L),
+    ALL_TIME("All", null);
+
+    companion object {
+        val DEFAULT_TRENDS: TrendDateRange = DAYS_90
+        fun parseOrDefault(raw: String?, fallback: TrendDateRange = DEFAULT_TRENDS): TrendDateRange =
+            raw?.let { runCatching { valueOf(it) }.getOrNull() } ?: fallback
+    }
 }
 
 @Serializable
@@ -55,7 +67,9 @@ data class TrendRepInput(
     val bottomDwellSec: Double = 0.0,
     val concentricSec: Double = 0.0,
     val squatDepthRelativeToKneeCm: Double? = null,
-    val faultIdsWithSeverities: List<Pair<String, Int>> = emptyList()
+    val faultIdsWithSeverities: List<Pair<String, Int>> = emptyList(),
+    /** M_UX2: fault IDs recorded as not evaluated on this rep (uppercase, e.g. `SQ-1`, `DL-7`). */
+    val notEvaluatedFaultIds: Set<String> = emptySet()
 )
 
 @Serializable
@@ -69,8 +83,24 @@ data class TrendSetInput(
     val units: LoadUnits = LoadUnits.KG,
     val reps: List<TrendRepInput>,
     /** Lifter's one-tap "How hard was that set?" rating (RIR-based RPE), if logged. */
-    val userRpe: Double? = null
-)
+    val userRpe: Double? = null,
+    /** M_UX2: provenance used internally for speed-series compatibility (never exposed as UI toggle). */
+    val analysisSource: SetAnalysisSource = SetAnalysisSource.MEASURED,
+    val countOnlyReps: Int = 0,
+    /** M_UX2 / ADR 22: non-null when a single differing AI variation awaits Keep/Switch confirmation. */
+    val aiSuggestedVariant: String? = null,
+    val variantUserSelected: Boolean = false,
+    /** M_UX2 / ADR 22: false when stored `variant` did not parse to a known `LiftVariant`. */
+    val variantValid: Boolean = true,
+    val rawVariantLabel: String? = null,
+    val isTempo: Boolean = false
+) {
+    val isPendingVariationConfirmation: Boolean
+        get() = !aiSuggestedVariant.isNullOrBlank() || !variantValid
+
+    val isMeasuredSpeedSource: Boolean
+        get() = analysisSource == SetAnalysisSource.MEASURED || analysisSource == SetAnalysisSource.PLATE_TRACKED
+}
 
 @Serializable
 data class RepVbtSummary(
@@ -134,7 +164,17 @@ data class SetVbtAndTechniqueSummary(
     val squatDepthStdDevCm: Double?,
     val faultCountsById: Map<String, Int>,
     val repBreakdown: List<RepVbtSummary>,
-    val userRpe: Double? = null
+    val userRpe: Double? = null,
+    /** M_UX2: null on single-rep or unmeasured sets (never phantom `0%`). */
+    val velocityLossPctOrNull: Double? = null,
+    val analysisSource: SetAnalysisSource = SetAnalysisSource.MEASURED,
+    val isMeasuredSpeed: Boolean = true,
+    val hasEvaluatedChecks: Boolean = true,
+    /** Fault IDs absent from evaluation on EVERY counted rep of this set. */
+    val uncheckedFaultIds: Set<String> = emptySet(),
+    val countOnlyReps: Int = 0,
+    val isPendingVariationConfirmation: Boolean = false,
+    val isTempo: Boolean = false
 )
 
 @Serializable
@@ -142,7 +182,8 @@ data class RecurringFaultFrequency(
     val faultId: String,
     val displayTitle: String,
     val affectedRepCount: Int,
-    val affectedSetCount: Int
+    val affectedSetCount: Int,
+    val checkedSetCount: Int = affectedSetCount
 )
 
 @Serializable
@@ -173,7 +214,12 @@ data class LongitudinalTrendReport(
     val e1rmTrend: List<E1rmDayPoint> = emptyList(),
     val sameLoadSpeedTrend: List<SameLoadSpeedSeries> = emptyList(),
     val rpeSpeedTable: List<RpeSpeedRow> = emptyList(),
-    val personalRpeModel: PersonalRpeModel? = null
+    val personalRpeModel: PersonalRpeModel? = null,
+    /** M_UX2 (ADR 22): e1RM trend split strictly by estimation method (never mixed on one line). */
+    val e1rmTrendByMethod: Map<E1rmMethod, List<E1rmDayPoint>> = emptyMap(),
+    /** M_UX2 (ADR 22): number of sets excluded from Trends awaiting variation confirmation. */
+    val pendingConfirmationSetCount: Int = 0,
+    val rpeCalibrationScopeLabel: String = "All-time ratings for this variation (independent of date range)"
 )
 
 object LongitudinalTrendsCalculator {
@@ -204,6 +250,25 @@ object LongitudinalTrendsCalculator {
             ?: obj["squat_depth_relative_to_knee_cm"]?.jsonPrimitive?.doubleOrNull
     }
 
+    /** M_UX2: parses `RepEntity.notEvaluatedJson` (`["SQ-1:depth_not_measured", ...]` or object array). */
+    fun parseNotEvaluatedFaultIds(notEvaluatedJson: String): Set<String> {
+        if (notEvaluatedJson.isBlank()) return emptySet()
+        val arr = runCatching { lenientJson.parseToJsonElement(notEvaluatedJson) as? JsonArray }.getOrNull()
+            ?: return emptySet()
+        val out = linkedSetOf<String>()
+        for (el in arr) {
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.substringBefore(':')?.trim()?.uppercase()
+                    ?.takeIf { it.isNotEmpty() }?.let { out += it }
+                is JsonObject -> (el["faultId"] ?: el["id"])?.jsonPrimitive?.contentOrNull
+                    ?.substringBefore(':')?.trim()?.uppercase()
+                    ?.takeIf { it.isNotEmpty() }?.let { out += it }
+                else -> Unit
+            }
+        }
+        return out
+    }
+
     fun classifyIntensityZone(bestVelocityMpS: Double): VbtIntensityZone = when {
         bestVelocityMpS >= 0.75 -> VbtIntensityZone.SPEED
         bestVelocityMpS >= 0.50 -> VbtIntensityZone.STRENGTH_SPEED
@@ -229,7 +294,11 @@ object LongitudinalTrendsCalculator {
         input: TrendSetInput,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
     ): SetVbtAndTechniqueSummary {
-        val counted = input.reps.filter { it.counted }.sortedBy { it.repIndex }
+        val counted = if (input.isMeasuredSpeedSource) {
+            input.reps.filter { it.counted }.sortedBy { it.repIndex }
+        } else {
+            emptyList()
+        }
         val mvt = thresholds.mvtForLift(input.liftType)
         if (counted.isEmpty()) {
             return SetVbtAndTechniqueSummary(
@@ -266,7 +335,15 @@ object LongitudinalTrendsCalculator {
                 squatDepthStdDevCm = null,
                 faultCountsById = emptyMap(),
                 repBreakdown = emptyList(),
-                userRpe = input.userRpe
+                userRpe = input.userRpe,
+                velocityLossPctOrNull = null,
+                analysisSource = input.analysisSource,
+                isMeasuredSpeed = false,
+                hasEvaluatedChecks = false,
+                uncheckedFaultIds = setOf("ALL"),
+                countOnlyReps = input.countOnlyReps,
+                isPendingVariationConfirmation = input.isPendingVariationConfirmation,
+                isTempo = input.isTempo
             )
         }
 
@@ -288,11 +365,12 @@ object LongitudinalTrendsCalculator {
         }
         val secondGrooved = counted.size >= 2 && counted[1].meanVelocityMpS > firstVel + 0.02
 
-        val velLossPct = if (bestVel > 0.01 && counted.size >= 2) {
+        val velLossPctOrNull: Double? = if (bestVel > 0.01 && counted.size >= 2) {
             (((bestVel - lastVel).coerceAtLeast(0.0)) / bestVel) * 100.0
         } else {
-            0.0
+            null
         }
+        val velLossPct = velLossPctOrNull ?: 0.0
         val firstToLastDrop = if (firstVel > 0.01 && counted.size >= 2) {
             ((firstVel - lastVel) / firstVel) * 100.0
         } else {
@@ -309,10 +387,11 @@ object LongitudinalTrendsCalculator {
             // Exclude set-level informational velocity-loss advisories (severity 0) from per-rep fault counts
             val realFaults = r.faultIdsWithSeverities.filter { it.second >= 1 }
             val maxSev = realFaults.maxOfOrNull { it.second } ?: 0
+            val allSkippedOnRep = "ALL" in r.notEvaluatedFaultIds
             when {
-                maxSev == 0 -> cleanCount += 1
+                maxSev == 0 && !allSkippedOnRep -> cleanCount += 1
                 maxSev >= 3 -> severeCount += 1
-                else -> minorCount += 1
+                maxSev >= 1 -> minorCount += 1
             }
             for ((fid, _) in realFaults.distinctBy { it.first }) {
                 faultCounts[fid] = (faultCounts[fid] ?: 0) + 1
@@ -370,6 +449,10 @@ object LongitudinalTrendsCalculator {
         } else {
             null
         }
+        val uncheckedFaults: Set<String> = counted
+            .map { it.notEvaluatedFaultIds }
+            .reduce { acc, set -> acc intersect set }
+        val hasEvaluated = "ALL" !in uncheckedFaults
 
         return SetVbtAndTechniqueSummary(
             setId = input.setId,
@@ -411,7 +494,15 @@ object LongitudinalTrendsCalculator {
             squatDepthStdDevCm = squatStdDev,
             faultCountsById = faultCounts,
             repBreakdown = repSummaries,
-            userRpe = input.userRpe
+            userRpe = input.userRpe,
+            velocityLossPctOrNull = velLossPctOrNull,
+            analysisSource = input.analysisSource,
+            isMeasuredSpeed = bestVel > 0.0,
+            hasEvaluatedChecks = hasEvaluated,
+            uncheckedFaultIds = uncheckedFaults,
+            countOnlyReps = input.countOnlyReps,
+            isPendingVariationConfirmation = input.isPendingVariationConfirmation,
+            isTempo = input.isTempo
         )
     }
 
@@ -428,15 +519,23 @@ object LongitudinalTrendsCalculator {
         sets: List<TrendSetInput>,
         nowMs: Long,
         liftFilter: LiftType? = null,
-        dateRange: TrendDateRange = TrendDateRange.ALL_TIME,
+        dateRange: TrendDateRange = TrendDateRange.DEFAULT_TRENDS,
         minLoadFilter: Double? = null,
         maxLoadFilter: Double? = null,
         filterUnits: LoadUnits = LoadUnits.KG,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
-        variantFilter: LiftVariant? = null
+        variantFilter: LiftVariant? = null,
+        timeZone: TimeZone = TimeZone.getDefault()
     ): LongitudinalTrendReport {
         val cutoffMs = dateRange.maxAgeDays?.let { nowMs - it * MILLIS_PER_DAY }
+        val pendingCount = sets.count { s ->
+            s.isPendingVariationConfirmation &&
+                (liftFilter == null || s.liftType == liftFilter) &&
+                (variantFilter == null || !s.variantValid || s.variant == variantFilter) &&
+                (cutoffMs == null || s.createdAtMs >= cutoffMs)
+        }
         val matchingInputs = sets.filter { s ->
+            if (s.isPendingVariationConfirmation || !s.isMeasuredSpeedSource) return@filter false
             val liftOk = (liftFilter == null || s.liftType == liftFilter) &&
                 (variantFilter == null || s.variant == variantFilter)
             val dateOk = cutoffMs == null || s.createdAtMs >= cutoffMs
@@ -535,25 +634,35 @@ object LongitudinalTrendsCalculator {
         val recurring = faultRepTotals.entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .map { (fid, repCnt) ->
+                val norm = fid.trim().uppercase()
+                val affected = faultSetTotals[fid] ?: 1
+                val checked = summariesChrono.count { s ->
+                    (s.faultCountsById[fid] ?: 0) > 0 || (s.hasEvaluatedChecks && norm !in s.uncheckedFaultIds)
+                }.coerceAtLeast(affected)
                 RecurringFaultFrequency(
                     faultId = fid,
                     displayTitle = FaultDisplayNames.directionalTitleFor(fid),
                     affectedRepCount = repCnt,
-                    affectedSetCount = faultSetTotals[fid] ?: 1
+                    affectedSetCount = affected,
+                    checkedSetCount = checked
                 )
             }
 
         // Variation-scoped strength & effort analytics (estimated max, same-weight speed, personal RPE model).
         val scopeVariant: LiftVariant? = variantFilter ?: summariesChrono.map { it.variant }.distinct().singleOrNull()
         val allTimeVariantSummaries = if (scopeVariant != null) {
-            sets.filter { it.variant == scopeVariant }
+            sets.filter { !it.isPendingVariationConfirmation && it.isMeasuredSpeedSource && it.variant == scopeVariant }
                 .map { summarizeSet(it, thresholds) }
-                .filter { it.countedRepCount > 0 }
+                .filter { it.countedRepCount > 0 && it.isMeasuredSpeed }
                 .sortedBy { it.createdAtMs }
         } else {
             emptyList()
         }
         val scopedChrono = if (scopeVariant != null) summariesChrono.filter { it.variant == scopeVariant } else emptyList()
+        val e1rmByMethod = StrengthEstimator.dailyTrendByMethod(scopedChrono, filterUnits, thresholds, timeZone)
+        val primaryE1rm = e1rmByMethod[E1rmMethod.REPS_AND_RPE]
+            ?: e1rmByMethod[E1rmMethod.LOAD_VELOCITY_PROFILE]
+            ?: emptyList()
 
         return LongitudinalTrendReport(
             liftFilter = liftFilter,
@@ -578,10 +687,17 @@ object LongitudinalTrendsCalculator {
             squatOverallMeanDepthCm = squatOverallMean,
             squatOverallDepthStdDevCm = squatOverallStdDev,
             topRecurringFaults = recurring,
-            e1rmTrend = StrengthEstimator.dailyTrend(scopedChrono, filterUnits, thresholds),
-            sameLoadSpeedTrend = StrengthEstimator.sameLoadSpeedTrend(scopedChrono, filterUnits),
+            e1rmTrend = primaryE1rm,
+            sameLoadSpeedTrend = StrengthEstimator.sameLoadSpeedTrend(
+                sets = scopedChrono,
+                displayUnits = filterUnits,
+                thresholds = thresholds,
+                timeZone = timeZone
+            ),
             rpeSpeedTable = PersonalRpeCalibrator.speedTable(allTimeVariantSummaries),
-            personalRpeModel = if (scopeVariant != null) PersonalRpeCalibrator.build(allTimeVariantSummaries, thresholds) else null
+            personalRpeModel = if (scopeVariant != null) PersonalRpeCalibrator.build(allTimeVariantSummaries, thresholds) else null,
+            e1rmTrendByMethod = e1rmByMethod,
+            pendingConfirmationSetCount = pendingCount
         )
     }
 }

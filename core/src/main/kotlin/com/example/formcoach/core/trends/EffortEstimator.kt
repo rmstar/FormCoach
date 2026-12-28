@@ -3,6 +3,7 @@ package com.example.formcoach.core.trends
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -77,20 +78,34 @@ data class E1rmDayPoint(
 @Serializable
 data class SameLoadSpeedPoint(
     val createdAtMs: Long,
-    val bestRepVelocityMpS: Double
+    val bestRepVelocityMpS: Double,
+    val setId: Long = 0L,
+    val meanSetVelocityMpS: Double = bestRepVelocityMpS,
+    val repCount: Int = 0
 )
 
 @Serializable
 data class SameLoadSpeedSeries(
     val load: Double,
     val units: LoadUnits,
-    val points: List<SameLoadSpeedPoint>
+    val points: List<SameLoadSpeedPoint>,
+    /** M_UX2 (ADR 22): canonical kg bucket key (independent of display unit). */
+    val canonicalBucketKey: Long = 0L,
+    /** Internal compatibility key — never expose as a user-facing sensor label or toggle. */
+    val analysisSource: SetAnalysisSource = SetAnalysisSource.MEASURED
 ) {
     val firstVelocityMpS: Double get() = points.firstOrNull()?.bestRepVelocityMpS ?: 0.0
     val latestVelocityMpS: Double get() = points.lastOrNull()?.bestRepVelocityMpS ?: 0.0
     val changePct: Double
         get() = if (firstVelocityMpS > 0.01) (latestVelocityMpS - firstVelocityMpS) / firstVelocityMpS * 100.0 else 0.0
 }
+
+/** M_UX2: contextual, neutral explanation when an estimated 1RM range cannot be shown yet. */
+data class E1rmUnlockGuidance(
+    val title: String,
+    val detail: String,
+    val actionLabel: String? = null
+)
 
 @Serializable
 data class RpeSpeedRow(
@@ -235,8 +250,15 @@ object StrengthEstimator {
         val lift = sets.firstOrNull()?.liftType ?: return null
         if (lift !in LOAD_VELOCITY_SUPPORTED_LIFTS) return null
         if (sets.map { it.variant }.distinct().size != 1) return null
-        val usable = sets.filter { (it.load ?: 0.0) > 0.0 && it.countedRepCount > 0 && it.bestRepVelocityMpS > 0.0 }
-        if (usable.size < thresholds.vbtE1rmLvMinSets.toInt().coerceAtLeast(2)) return null
+        val minSets = thresholds.vbtE1rmLvMinSets.toInt().coerceAtLeast(2)
+        val measured = sets.filter {
+            it.isMeasuredSpeed && !it.isTempo && (it.load ?: 0.0) > 0.0 && it.countedRepCount > 0 && it.bestRepVelocityMpS > 0.0
+        }
+        // Keep measurement sources separate so two different physical rulers never fit one slope.
+        val usable = listOf(SetAnalysisSource.PLATE_TRACKED, SetAnalysisSource.MEASURED)
+            .map { src -> measured.filter { it.analysisSource == src } }
+            .firstOrNull { it.size >= minSets }
+            ?: return null
         val heaviest = usable.maxBy { LongitudinalTrendsCalculator.normalizeLoadToUnit(it.load ?: 0.0, it.units, LoadUnits.KG) }
         val units = heaviest.units
         val pts = usable.map { s ->
@@ -283,23 +305,106 @@ object StrengthEstimator {
         return local - Math.floorMod(local, 86_400_000L) - offset
     }
 
-    /** One estimate per training day (the tightest available), chronological. Empty for unsupported lifts / mixed variations. */
-    fun dailyTrend(
+    /**
+     * M_UX2 (ADR 22): One estimate per training day, kept strictly separate by estimation method
+     * (`REPS_AND_RPE` vs. `LOAD_VELOCITY_PROFILE`). Never switches methods mid-line.
+     */
+    fun dailyTrendByMethod(
         sets: List<SetVbtAndTechniqueSummary>,
         displayUnits: LoadUnits,
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         timeZone: TimeZone = TimeZone.getDefault()
+    ): Map<E1rmMethod, List<E1rmDayPoint>> {
+        if (sets.isEmpty() || sets.map { it.variant }.distinct().size != 1) return emptyMap()
+        if (sets.first().liftType !in E1RM_SUPPORTED_LIFTS) return emptyMap()
+        val eligible = sets.filter { !it.isPendingVariationConfirmation && it.isMeasuredSpeed && it.countedRepCount > 0 }
+        if (eligible.isEmpty()) return emptyMap()
+        val byDay = eligible.groupBy { dayStartMs(it.createdAtMs, timeZone) }.toSortedMap()
+
+        val repsRpe = byDay.mapNotNull { (day, daySets) ->
+            daySets.mapNotNull { s ->
+                fromRepsAndRpe(s.liftType, s.load, s.units, s.countedRepCount, s.userRpe, thresholds)
+            }.minByOrNull { it.halfWidthPct }?.let { best -> E1rmDayPoint(day, convert(best, displayUnits)) }
+        }
+        val lv = byDay.mapNotNull { (day, daySets) ->
+            fromLoadVelocityProfile(daySets, thresholds)?.let { est -> E1rmDayPoint(day, convert(est, displayUnits)) }
+        }
+        return linkedMapOf<E1rmMethod, List<E1rmDayPoint>>().apply {
+            if (repsRpe.isNotEmpty()) put(E1rmMethod.REPS_AND_RPE, repsRpe)
+            if (lv.isNotEmpty()) put(E1rmMethod.LOAD_VELOCITY_PROFILE, lv)
+        }
+    }
+
+    /** Single-method daily trend (prefers `REPS_AND_RPE` when [method] is null; never mixes methods across days). */
+    fun dailyTrend(
+        sets: List<SetVbtAndTechniqueSummary>,
+        displayUnits: LoadUnits,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        timeZone: TimeZone = TimeZone.getDefault(),
+        method: E1rmMethod? = null
     ): List<E1rmDayPoint> {
-        if (sets.isEmpty() || sets.map { it.variant }.distinct().size != 1) return emptyList()
-        if (sets.first().liftType !in E1RM_SUPPORTED_LIFTS) return emptyList()
-        return sets.groupBy { dayStartMs(it.createdAtMs, timeZone) }
-            .toSortedMap()
-            .mapNotNull { (day, daySets) ->
-                val candidates = daySets.mapNotNull { s ->
-                    fromRepsAndRpe(s.liftType, s.load, s.units, s.countedRepCount, s.userRpe, thresholds)
-                } + listOfNotNull(fromLoadVelocityProfile(daySets, thresholds))
-                candidates.minByOrNull { it.halfWidthPct }?.let { best -> E1rmDayPoint(day, convert(best, displayUnits)) }
-            }
+        val grouped = dailyTrendByMethod(sets, displayUnits, thresholds, timeZone)
+        if (method != null) return grouped[method].orEmpty()
+        return grouped[E1rmMethod.REPS_AND_RPE]
+            ?: grouped[E1rmMethod.LOAD_VELOCITY_PROFILE]
+            ?: emptyList()
+    }
+
+    /** Contextual, neutral guidance explaining what is needed to show an estimated 1RM range. */
+    fun unlockGuidance(
+        liftType: LiftType,
+        latestSet: SetVbtAndTechniqueSummary?,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): E1rmUnlockGuidance? {
+        if (liftType !in E1RM_SUPPORTED_LIFTS) {
+            return E1rmUnlockGuidance(
+                title = "Not estimated for deadlifts",
+                detail = "Estimated 1RM ranges are less reliable for deadlifts, so FormCoach omits them."
+            )
+        }
+        if (latestSet == null) {
+            return E1rmUnlockGuidance(
+                title = "No estimate yet",
+                detail = "Record a set with weight logged and reps left rated (when it fits your plan) to see a rough range."
+            )
+        }
+        if (!latestSet.isMeasuredSpeed || latestSet.countedRepCount <= 0) {
+            return E1rmUnlockGuidance(
+                title = "Unavailable for count-only sets",
+                detail = "Estimated 1RM is shown only when reps are measured with weight and effort recorded."
+            )
+        }
+        if (latestSet.load == null || latestSet.load <= 0.0) {
+            return E1rmUnlockGuidance(
+                title = "Add weight to check",
+                detail = "Log the weight used on this set (and reps left) to see whether a rough 1RM range can be shown.",
+                actionLabel = "Add weight"
+            )
+        }
+        val rpe = latestSet.userRpe
+        if (rpe == null) {
+            return E1rmUnlockGuidance(
+                title = "Add reps left to check",
+                detail = "Rate how many good reps you had left (0–3) to unlock a rough estimated 1RM range.",
+                actionLabel = "Add reps left"
+            )
+        }
+        if (fromRepsAndRpe(liftType, latestSet.load, latestSet.units, latestSet.countedRepCount, rpe, thresholds) != null) {
+            return null
+        }
+        val minRpe = thresholds.vbtE1rmMinLoggedRpe
+        val maxRtf = thresholds.vbtE1rmMaxRepsToFailure.toInt()
+        return if (rpe < minRpe || latestSet.countedRepCount + RpeScale.repsInReserve(rpe) > maxRtf) {
+            E1rmUnlockGuidance(
+                title = "Not shown for this set",
+                detail = "Ranges are shown only for sets rated around 0–3 reps left (RPE ${RpeScale.chipLabel(minRpe)}+) with $maxRtf or fewer total reps to failure."
+            )
+        } else {
+            E1rmUnlockGuidance(
+                title = "Range too wide to show",
+                detail = "The uncertainty range for this set exceeds ±${thresholds.vbtE1rmMaxRangeHalfWidthPct.toInt()}%, so no estimate is displayed."
+            )
+        }
     }
 
     fun convert(estimate: E1rmEstimate, target: LoadUnits): E1rmEstimate {
@@ -313,26 +418,74 @@ object StrengthEstimator {
         )
     }
 
-    /** Fastest-rep speed at the same (rounded) weight across different days: the most robust progress signal. */
+    /**
+     * M_UX2 (ADR 22, refines PLT-4):
+     * Same-load speed trend using unit-independent canonical kg buckets (`vbtLoadBucketStepKg`),
+     * keeping `PLATE_TRACKED` and `MEASURED` separate internally (never mixing two rulers on one line),
+     * and removing the artificial `maxSeries = 3` cap. Switching `lb ↔ kg` changes labels only.
+     */
     fun sameLoadSpeedTrend(
         sets: List<SetVbtAndTechniqueSummary>,
         displayUnits: LoadUnits,
-        maxSeries: Int = 3,
-        timeZone: TimeZone = TimeZone.getDefault()
+        maxSeries: Int = Int.MAX_VALUE,
+        timeZone: TimeZone = TimeZone.getDefault(),
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        minDays: Int = 2
     ): List<SameLoadSpeedSeries> {
         if (sets.map { it.variant }.distinct().size > 1) return emptyList()
-        return sets.filter { (it.load ?: 0.0) > 0.0 && it.countedRepCount > 0 }
-            .groupBy { roundLoad(LongitudinalTrendsCalculator.normalizeLoadToUnit(it.load ?: 0.0, it.units, displayUnits), displayUnits) }
-            .mapNotNull { (load, group) ->
-                val perDay = group.groupBy { dayStartMs(it.createdAtMs, timeZone) }
-                    .toSortedMap()
-                    .map { (_, daySets) ->
-                        val best = daySets.maxBy { it.bestRepVelocityMpS }
-                        SameLoadSpeedPoint(best.createdAtMs, best.bestRepVelocityMpS)
+        val stepKg = thresholds.vbtLoadBucketStepKg
+        return sets.filter {
+            !it.isPendingVariationConfirmation &&
+                it.isMeasuredSpeed &&
+                !it.isTempo &&
+                (it.load ?: 0.0) > 0.0 &&
+                it.countedRepCount > 0 &&
+                it.bestRepVelocityMpS > 0.0
+        }
+            .groupBy { LoadBucket.key(it.load!!, it.units, stepKg) }
+            .mapNotNull { (bucketKey, bucketGroup) ->
+                // Separate internally by analysisSource; pick the compatible group with most days (tie-break: recency).
+                val bestSourceGroup = bucketGroup
+                    .groupBy { it.analysisSource }
+                    .values
+                    .mapNotNull { srcGroup ->
+                        val perDay = srcGroup.groupBy { dayStartMs(it.createdAtMs, timeZone) }
+                            .toSortedMap()
+                            .map { (_, daySets) ->
+                                val best = daySets.maxBy { it.bestRepVelocityMpS }
+                                SameLoadSpeedPoint(
+                                    createdAtMs = best.createdAtMs,
+                                    bestRepVelocityMpS = best.bestRepVelocityMpS,
+                                    setId = best.setId,
+                                    meanSetVelocityMpS = best.meanSetVelocityMpS,
+                                    repCount = best.countedRepCount
+                                )
+                            }
+                        if (perDay.size >= minDays) {
+                            val chronoMembers = srcGroup.sortedBy { it.createdAtMs }.map { it.load!! to it.units }
+                            val dispLoad = LoadBucket.displayLoad(chronoMembers, displayUnits, bucketKey, stepKg)
+                            SameLoadSpeedSeries(
+                                load = dispLoad,
+                                units = displayUnits,
+                                points = perDay,
+                                canonicalBucketKey = bucketKey,
+                                analysisSource = srcGroup.first().analysisSource
+                            )
+                        } else {
+                            null
+                        }
                     }
-                if (perDay.size >= 2) SameLoadSpeedSeries(load, displayUnits, perDay) else null
+                    .maxWithOrNull(
+                        compareBy<SameLoadSpeedSeries> { it.points.size }
+                            .thenBy { it.points.last().createdAtMs }
+                    )
+                bestSourceGroup
             }
-            .sortedWith(compareByDescending<SameLoadSpeedSeries> { it.points.size }.thenByDescending { it.load })
+            .sortedWith(
+                compareByDescending<SameLoadSpeedSeries> { it.points.size }
+                    .thenByDescending { it.points.last().createdAtMs }
+                    .thenByDescending { it.canonicalBucketKey }
+            )
             .take(maxSeries)
     }
 
@@ -350,7 +503,8 @@ object PersonalRpeCalibrator {
     fun usableSets(sets: List<SetVbtAndTechniqueSummary>, thresholds: ThresholdConfig): List<SetVbtAndTechniqueSummary> =
         sets.filter { s ->
             val rpe = s.userRpe
-            rpe != null && rpe >= thresholds.vbtRpeModelMinLoggedRpe && s.countedRepCount > 0 && s.lastRepVelocityMpS > 0.0
+            !s.isPendingVariationConfirmation && s.isMeasuredSpeed && !s.isTempo &&
+                rpe != null && rpe >= thresholds.vbtRpeModelMinLoggedRpe && s.countedRepCount > 0 && s.lastRepVelocityMpS > 0.0
         }
 
     fun build(sets: List<SetVbtAndTechniqueSummary>, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS): PersonalRpeModel {

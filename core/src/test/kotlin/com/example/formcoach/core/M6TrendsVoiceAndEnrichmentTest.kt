@@ -186,15 +186,15 @@ class M6TrendsVoiceAndEnrichmentTest {
         assertEquals("DL-7", dlReport30d.topRecurringFaults.first().faultId)
         assertEquals(2, dlReport30d.topRecurringFaults.first().affectedRepCount)
 
-        // 7-day filter excludes the 20-day-old set
-        val dlReport7d = LongitudinalTrendsCalculator.buildReport(
+        // 30-day filter with an earlier anchor excludes the older 20-day-old set
+        val dlReport30dNarrow = LongitudinalTrendsCalculator.buildReport(
             sets = sets,
-            nowMs = nowMs,
+            nowMs = nowMs + 15L * 86_400_000L,
             liftFilter = LiftType.DEADLIFT,
-            dateRange = TrendDateRange.DAYS_7
+            dateRange = TrendDateRange.DAYS_30
         )
-        assertEquals(1, dlReport7d.chronologicalSets.size)
-        assertEquals(2L, dlReport7d.chronologicalSets.first().setId)
+        assertEquals(1, dlReport30dNarrow.chronologicalSets.size)
+        assertEquals(2L, dlReport30dNarrow.chronologicalSets.first().setId)
 
         // Cross-unit load filter (99..105 kg matches both 100 kg and 225 lb = 102.06 kg, excludes null-load set)
         val loadFiltered = LongitudinalTrendsCalculator.buildReport(
