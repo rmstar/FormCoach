@@ -170,11 +170,14 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("nav_replayer").assertDoesNotExist()
         composeRule.onNodeWithTag("btn_toggle_home_dev_tools").assertDoesNotExist()
 
-        // 2. Lifter Profile has no weight-unit clutter
-        composeRule.onNodeWithTag("btn_home_profile").performClick()
+        // 2. Lifter Profile lives in Settings (compact 4-lift Record home) and has no weight-unit clutter
+        composeRule.onNodeWithTag("btn_home_profile").assertDoesNotExist()
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("btn_settings_profile").performScrollTo().performClick()
         composeRule.onNodeWithTag("screen_lifter_profile").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_profile_units_kg").assertDoesNotExist()
         composeRule.onNodeWithTag("btn_save_profile").performClick()
+        composeRule.onNodeWithTag("nav_home").performClick()
 
         // 3. Direct-to-Camera Launch: quiet framing, no weight/target-rep inputs in Options sheet
         fakeCuePlayer.playedCues.clear()
@@ -574,10 +577,11 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("video_overlay_explainers").performScrollTo().assertIsDisplayed()
         assertEquals(1, composeRule.onAllNodesWithText(SQUAT_DEPTH_LINE_LEGEND).fetchSemanticsNodes().size)
 
-        // 6. Navigate Back -> Lifter Profile -> verify saved Personal Baseline card & Clear button
+        // 6. Navigate Back -> Settings -> Lifter Profile -> verify saved Personal Baseline card & Clear button
         composeRule.onNodeWithTag("btn_review_back").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn_home_profile").performClick()
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("btn_settings_profile").performScrollTo().performClick()
         composeRule.onNodeWithTag("screen_lifter_profile").assertIsDisplayed()
         val savedBlId = controller.allBaselinesState.value.first().id
         composeRule.onNodeWithTag("profile_baseline_card_$savedBlId").performScrollTo().assertIsDisplayed()

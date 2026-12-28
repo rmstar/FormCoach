@@ -3,6 +3,7 @@ package com.example.formcoach.ui
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,7 +32,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -42,6 +43,7 @@ import com.example.formcoach.core.backup.BackupExportEstimate
 import com.example.formcoach.core.backup.RestoreSkipKind
 import com.example.formcoach.core.backup.RestoreSkippedItem
 import com.example.formcoach.core.backup.WorkoutRestorePreview
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -93,8 +95,7 @@ private fun formatPreviewDateRange(oldestMs: Long?, newestMs: Long?, zoneId: Zon
 /**
  * PRD Section 12 (`DATA-1`–`DATA-3`, ADR 20):
  * Settings → Workout data card and confirmation dialogs for CSV export, portable backup creation,
- * and validated, non-destructive merge restore. Styled to match the existing SettingsScreen palette
- * until `M_UX1` switches non-camera screens to Editorial Minimal.
+ * and validated, non-destructive merge restore. Styled with semantic FormCoach theme tokens (`M_UX1`).
  */
 @Composable
 fun WorkoutDataSection(
@@ -126,23 +127,24 @@ fun WorkoutDataSection(
         if (uri != null) onInspectRestoreUri(uri)
     }
 
+    val colors = LocalFormCoachColors.current
     val todayStamp = LocalDate.now().format(BACKUP_FILE_DATE_FMT)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+        colors = CardDefaults.cardColors(containerColor = colors.card),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().testTag("card_workout_data")
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "Workout data",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
                 modifier = Modifier.semantics { heading() }
             )
             Text(
                 text = "Your workout history, metrics and coaching reports stay on this device even when old videos are removed. Export a CSV for spreadsheets or save a backup archive to restore on another device.",
-                color = Color(0xFF94A3B8),
+                color = colors.mutedInk,
                 fontSize = 12.sp
             )
 
@@ -194,16 +196,16 @@ fun WorkoutDataSection(
 
             Text(
                 text = "CSV is for spreadsheet analysis only. Restore uses the archive created by Create backup.",
-                color = Color(0xFF94A3B8),
+                color = colors.mutedInk,
                 fontSize = 11.sp
             )
 
             if (state.isBusy) {
-                HorizontalDivider(color = Color(0xFF334155))
+                HorizontalDivider(color = colors.hairline)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("box_workout_data_busy")) {
                     Text(
                         text = state.busyMessage.ifBlank { "Working…" },
-                        color = Color(0xFFCBD5E1),
+                        color = colors.ink,
                         fontSize = 13.sp
                     )
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -220,12 +222,13 @@ fun WorkoutDataSection(
             }
 
             state.statusMessage?.let { msg ->
-                HorizontalDivider(color = Color(0xFF334155))
+                HorizontalDivider(color = colors.hairline)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = msg,
-                        color = if (state.statusIsError) Color(0xFFFF8A80) else Color(0xFF69F0AE),
+                        color = if (state.statusIsError) colors.danger else colors.success,
                         fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.testTag("txt_workout_data_status")
                     )
                     if (state.lastSkippedItems.isNotEmpty()) {
@@ -272,7 +275,7 @@ fun WorkoutDataSection(
                     Text(
                         "Privacy notice: Exported CSV files contain private workout data. Your API key and settings are not included.",
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1)
+                        color = colors.mutedInk
                     )
                 }
             },
@@ -327,7 +330,7 @@ fun WorkoutDataSection(
                                 "• ${c.snippets} snippet records, ${c.issueQuestions} follow-ups, ${c.feedback} feedback items",
                             fontSize = 13.sp
                         )
-                        HorizontalDivider(color = Color(0xFF334155))
+                        HorizontalDivider(color = colors.hairline)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -341,7 +344,7 @@ fun WorkoutDataSection(
                                         append(" (${est.missingMediaCount} no longer on device)")
                                     }
                                 }
-                                Text(mediaDetail, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                                Text(mediaDetail, fontSize = 12.sp, color = colors.mutedInk)
                             }
                             Switch(
                                 checked = includeMedia,
@@ -363,7 +366,7 @@ fun WorkoutDataSection(
                     Text(
                         text = "Privacy notice: Backup files contain private workout data (and videos if enabled). Keep them in a trusted place. Your API key, settings, diagnostics and device paths are never included.",
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1)
+                        color = colors.mutedInk
                     )
                 }
             },
@@ -415,7 +418,7 @@ fun WorkoutDataSection(
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("txt_restore_date_range")
                     )
-                    HorizontalDivider(color = Color(0xFF334155))
+                    HorizontalDivider(color = colors.hairline)
                     Text(
                         "• New sets to add: ${preview.newSetCount}\n" +
                             "• Already on device (skipped): ${preview.duplicateSetCount}\n" +
@@ -437,10 +440,10 @@ fun WorkoutDataSection(
                     Text(mediaLine, fontSize = 13.sp, modifier = Modifier.testTag("txt_restore_media"))
 
                     for (warning in preview.warnings) {
-                        Text(warning, fontSize = 12.sp, color = Color(0xFFFFCA28))
+                        Text(warning, fontSize = 12.sp, color = colors.warning)
                     }
                     if (preview.skippedItems.isNotEmpty()) {
-                        HorizontalDivider(color = Color(0xFF334155))
+                        HorizontalDivider(color = colors.hairline)
                         Text("Skipped items (${preview.skippedItems.size}):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         SkippedItemsList(preview.skippedItems)
                     }
@@ -448,7 +451,7 @@ fun WorkoutDataSection(
                     Text(
                         "Existing workout data will never be erased or overwritten. Current settings and your API key are not changed, and no paid AI analysis will start.",
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1)
+                        color = colors.mutedInk
                     )
                 }
             },
@@ -475,20 +478,21 @@ fun WorkoutDataSection(
 
 @Composable
 private fun SkippedItemsList(items: List<RestoreSkippedItem>, maxShown: Int = 15) {
+    val colors = LocalFormCoachColors.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (item in items.take(maxShown)) {
             val tag = if (item.kind == RestoreSkipKind.CONFLICT) "Conflict" else "Duplicate"
             Text(
                 text = "[$tag] ${item.label} — ${item.reason}",
                 fontSize = 12.sp,
-                color = if (item.kind == RestoreSkipKind.CONFLICT) Color(0xFFFFCA28) else Color(0xFF94A3B8)
+                color = if (item.kind == RestoreSkipKind.CONFLICT) colors.warning else colors.mutedInk
             )
         }
         if (items.size > maxShown) {
             Text(
                 text = "…and ${items.size - maxShown} more skipped.",
                 fontSize = 12.sp,
-                color = Color(0xFF94A3B8)
+                color = colors.mutedInk
             )
         }
     }

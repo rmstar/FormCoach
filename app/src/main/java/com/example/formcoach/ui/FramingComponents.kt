@@ -1,5 +1,6 @@
 package com.example.formcoach.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -39,6 +41,7 @@ import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.data.db.SetEntity
 import com.example.formcoach.core.pose.FramingOverallState
 import com.example.formcoach.core.pose.FramingStatus
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -56,9 +59,14 @@ fun FramingGuideCard(
     modifier: Modifier = Modifier
 ) {
     val guide = FramingEvaluator.cameraSetupGuideFor(liftType)
+    val colors = LocalFormCoachColors.current
+    val diagramBg = colors.cardSubtle
+    val diagramLine = colors.mutedInk
+    val diagramInk = colors.ink
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C)),
+        colors = CardDefaults.cardColors(containerColor = colors.card),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().testTag("framing_guide_card")
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -69,18 +77,18 @@ fun FramingGuideCard(
             ) {
                 Text(
                     text = "${liftType.displayName} Camera Setup",
-                    color = Color(0xFF00E5FF),
+                    color = colors.ink,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
                 Surface(
-                    color = Color(0xFF064E3B),
+                    color = colors.accentSoft,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = guide.optimalAngleBadge,
-                        color = Color(0xFF6EE7B7),
+                        text = if (liftType == LiftType.BENCH_PRESS) "45° foot-side" else guide.optimalAngleBadge,
+                        color = colors.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -94,14 +102,14 @@ fun FramingGuideCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    color = Color(0xFF0F172A),
+                    color = diagramBg,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1.15f)
                 ) {
                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Side height & distance",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -113,7 +121,7 @@ fun FramingGuideCard(
                         ) {
                             val floorY = size.height * 0.86f
                             drawLine(
-                                color = Color(0xFF546E7A),
+                                color = diagramLine,
                                 start = Offset(10f, floorY),
                                 end = Offset(size.width - 10f, floorY),
                                 strokeWidth = 3f
@@ -124,29 +132,29 @@ fun FramingGuideCard(
                                 LiftType.OVERHEAD_PRESS -> size.height * 0.42f
                                 else -> size.height * 0.52f
                             }
-                            drawLine(Color(0xFF90A4AE), Offset(camX, camY + 6f), Offset(camX - 9f, floorY), 2.5f)
-                            drawLine(Color(0xFF90A4AE), Offset(camX, camY + 6f), Offset(camX + 9f, floorY), 2.5f)
-                            drawCircle(Color(0xFF00E5FF), radius = 7f, center = Offset(camX, camY))
+                            drawLine(diagramLine, Offset(camX, camY + 6f), Offset(camX - 9f, floorY), 2.5f)
+                            drawLine(diagramLine, Offset(camX, camY + 6f), Offset(camX + 9f, floorY), 2.5f)
+                            drawCircle(colors.accent, radius = 7f, center = Offset(camX, camY))
 
                             val lifterX = size.width * 0.78f
                             val headY = if (liftType == LiftType.OVERHEAD_PRESS) size.height * 0.34f else size.height * 0.20f
                             val fovTopY = if (liftType == LiftType.OVERHEAD_PRESS) size.height * 0.06f else headY - 6f
                             drawLine(
-                                color = Color(0x5500E676),
+                                color = colors.accent.copy(alpha = 0.38f),
                                 start = Offset(camX + 7f, camY),
                                 end = Offset(lifterX, fovTopY),
                                 strokeWidth = 2f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f))
                             )
                             drawLine(
-                                color = Color(0x5500E676),
+                                color = colors.accent.copy(alpha = 0.38f),
                                 start = Offset(camX + 7f, camY),
                                 end = Offset(lifterX, floorY),
                                 strokeWidth = 2f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f))
                             )
                             drawLine(
-                                color = Color(0xFFFFB300),
+                                color = colors.warning,
                                 start = Offset(camX + 16f, floorY - 10f),
                                 end = Offset(lifterX - 16f, floorY - 10f),
                                 strokeWidth = 3f,
@@ -154,40 +162,40 @@ fun FramingGuideCard(
                             )
                             if (liftType == LiftType.BENCH_PRESS) {
                                 val padY = floorY * 0.68f
-                                drawLine(Color(0xFF90A4AE), Offset(lifterX - 24f, padY), Offset(lifterX + 16f, padY), 4f)
-                                drawLine(Color(0xFF90A4AE), Offset(lifterX - 18f, padY), Offset(lifterX - 18f, floorY), 2.5f)
-                                drawLine(Color(0xFF90A4AE), Offset(lifterX + 8f, padY), Offset(lifterX + 8f, floorY), 2.5f)
-                                drawCircle(Color.White, radius = 5f, center = Offset(lifterX - 22f, padY - 6f))
-                                drawLine(Color.White, Offset(lifterX - 16f, padY - 5f), Offset(lifterX + 10f, padY - 5f), 3.2f)
+                                drawLine(diagramLine, Offset(lifterX - 24f, padY), Offset(lifterX + 16f, padY), 4f)
+                                drawLine(diagramLine, Offset(lifterX - 18f, padY), Offset(lifterX - 18f, floorY), 2.5f)
+                                drawLine(diagramLine, Offset(lifterX + 8f, padY), Offset(lifterX + 8f, floorY), 2.5f)
+                                drawCircle(diagramInk, radius = 5f, center = Offset(lifterX - 22f, padY - 6f))
+                                drawLine(diagramInk, Offset(lifterX - 16f, padY - 5f), Offset(lifterX + 10f, padY - 5f), 3.2f)
                                 val lockoutY = size.height * 0.20f
-                                drawLine(Color.White, Offset(lifterX - 12f, padY - 5f), Offset(lifterX - 12f, lockoutY), 3f)
-                                drawCircle(Color(0xFF00E676), radius = 8f, center = Offset(lifterX - 12f, lockoutY))
+                                drawLine(diagramInk, Offset(lifterX - 12f, padY - 5f), Offset(lifterX - 12f, lockoutY), 3f)
+                                drawCircle(colors.accent, radius = 8f, center = Offset(lifterX - 12f, lockoutY))
                             } else {
-                                drawCircle(Color.White, radius = 5.5f, center = Offset(lifterX, headY))
-                                drawLine(Color.White, Offset(lifterX, headY + 6f), Offset(lifterX - 3f, floorY * 0.62f), 3.2f)
-                                drawLine(Color.White, Offset(lifterX - 3f, floorY * 0.62f), Offset(lifterX, floorY), 3.2f)
+                                drawCircle(diagramInk, radius = 5.5f, center = Offset(lifterX, headY))
+                                drawLine(diagramInk, Offset(lifterX, headY + 6f), Offset(lifterX - 3f, floorY * 0.62f), 3.2f)
+                                drawLine(diagramInk, Offset(lifterX - 3f, floorY * 0.62f), Offset(lifterX, floorY), 3.2f)
                                 if (liftType == LiftType.OVERHEAD_PRESS) {
                                     val overheadBarY = size.height * 0.14f
-                                    drawLine(Color.White, Offset(lifterX, headY + 7f), Offset(lifterX + 2f, overheadBarY), 3f)
-                                    drawCircle(Color(0xFF00E676), radius = 7.5f, center = Offset(lifterX + 2f, overheadBarY))
+                                    drawLine(diagramInk, Offset(lifterX, headY + 7f), Offset(lifterX + 2f, overheadBarY), 3f)
+                                    drawCircle(colors.accent, radius = 7.5f, center = Offset(lifterX + 2f, overheadBarY))
                                 } else {
-                                    drawCircle(Color(0xFF00E676), radius = 9.5f, center = Offset(lifterX + 8f, floorY * 0.58f))
+                                    drawCircle(colors.accent, radius = 9.5f, center = Offset(lifterX + 8f, floorY * 0.58f))
                                 }
                             }
                         }
                     }
                 }
 
-                // Bird's-eye top-down camera angle diagram
+                // Bird's-eye top-down camera angle diagram (explicit bench-pad layout for Bench Press, M_UX1)
                 Surface(
-                    color = Color(0xFF0F172A),
+                    color = diagramBg,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Top-down angle",
-                            color = Color(0xFF94A3B8),
+                            text = if (liftType == LiftType.BENCH_PRESS) "Top-down · Head → Feet" else "Top-down angle",
+                            color = colors.mutedInk,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -197,56 +205,98 @@ fun FramingGuideCard(
                                 .height(72.dp)
                                 .testTag("framing_angle_topdown_canvas")
                         ) {
-                            // Lifter at top-center facing DOWN (90° screen = 0° front of lifter; 180° screen = 90° left side)
-                            val cx = size.width * 0.62f
-                            val cy = size.height * 0.28f
-                            val radius = minOf(size.width * 0.50f, size.height * 0.62f)
+                            if (liftType == LiftType.BENCH_PRESS) {
+                                // Horizontal bench pad: head at left, feet at right; camera 45° off the foot end.
+                                val padW = size.width * 0.44f
+                                val padH = size.height * 0.24f
+                                val padLeft = size.width * 0.14f
+                                val padTop = size.height * 0.20f
+                                val padCy = padTop + padH * 0.5f
+                                val headX = padLeft + padW * 0.18f
+                                val chestX = padLeft + padW * 0.36f
+                                val feetX = padLeft + padW
+                                drawRoundRect(
+                                    color = diagramLine.copy(alpha = 0.5f),
+                                    topLeft = Offset(padLeft, padTop),
+                                    size = Size(padW, padH),
+                                    cornerRadius = CornerRadius(4f, 4f)
+                                )
+                                drawCircle(diagramInk, radius = 5f, center = Offset(headX, padCy))
+                                drawLine(diagramInk, Offset(headX + 5f, padCy), Offset(feetX - 3f, padCy), 3f, StrokeCap.Round)
+                                // Barbell across chest (vertical in top-down view) + plates
+                                drawLine(diagramLine, Offset(chestX, padCy - 18f), Offset(chestX, padCy + 18f), 2.8f)
+                                drawLine(colors.info, Offset(chestX - 5f, padCy - 14f), Offset(chestX + 5f, padCy - 14f), 3.5f)
+                                drawLine(colors.info, Offset(chestX - 5f, padCy + 14f), Offset(chestX + 5f, padCy + 14f), 3.5f)
+                                // 35°–55° arc off the foot end toward one side
+                                val radius = minOf(size.width * 0.42f, size.height * 0.62f)
+                                drawArc(
+                                    color = colors.accent.copy(alpha = 0.22f),
+                                    startAngle = 35f,
+                                    sweepAngle = 20f,
+                                    useCenter = true,
+                                    topLeft = Offset(feetX - radius, padCy - radius),
+                                    size = Size(radius * 2f, radius * 2f)
+                                )
+                                drawArc(
+                                    color = colors.accent,
+                                    startAngle = 35f,
+                                    sweepAngle = 20f,
+                                    useCenter = false,
+                                    topLeft = Offset(feetX - radius, padCy - radius),
+                                    size = Size(radius * 2f, radius * 2f),
+                                    style = Stroke(width = 3.8f, cap = StrokeCap.Round)
+                                )
+                                val rad45 = 45.0 * PI / 180.0
+                                val camX = feetX + (radius * cos(rad45)).toFloat()
+                                val camY = padCy + (radius * sin(rad45)).toFloat()
+                                drawLine(
+                                    color = colors.accent.copy(alpha = 0.5f),
+                                    start = Offset(camX, camY),
+                                    end = Offset(chestX, padCy),
+                                    strokeWidth = 1.8f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))
+                                )
+                                drawCircle(colors.accent, radius = 6.5f, center = Offset(camX, camY))
+                            } else {
+                                // Lifter at top-center facing DOWN (90° screen = 0° front of lifter; 180° screen = 90° left side)
+                                val cx = size.width * 0.62f
+                                val cy = size.height * 0.28f
+                                val radius = minOf(size.width * 0.50f, size.height * 0.62f)
 
-                            // Barbell shaft + plates from overhead
-                            drawLine(
-                                color = Color(0xFF94A3B8),
-                                start = Offset(cx - 22f, cy),
-                                end = Offset(cx + 22f, cy),
-                                strokeWidth = 3f
-                            )
-                            drawLine(Color(0xFF38BDF8), Offset(cx - 18f, cy - 7f), Offset(cx - 18f, cy + 7f), 4f)
-                            drawLine(Color(0xFF38BDF8), Offset(cx + 18f, cy - 7f), Offset(cx + 18f, cy + 7f), 4f)
-                            drawCircle(Color.White, radius = 5.5f, center = Offset(cx, cy))
-                            // Facing arrow (front = downward)
-                            drawLine(
-                                color = Color(0x88FFFFFF),
-                                start = Offset(cx, cy + 7f),
-                                end = Offset(cx, cy + 20f),
-                                strokeWidth = 2f
-                            )
+                                // Barbell shaft + plates from overhead
+                                drawLine(diagramLine, Offset(cx - 22f, cy), Offset(cx + 22f, cy), 3f)
+                                drawLine(colors.info, Offset(cx - 18f, cy - 7f), Offset(cx - 18f, cy + 7f), 4f)
+                                drawLine(colors.info, Offset(cx + 18f, cy - 7f), Offset(cx + 18f, cy + 7f), 4f)
+                                drawCircle(diagramInk, radius = 5.5f, center = Offset(cx, cy))
+                                // Facing arrow (front = downward)
+                                drawLine(diagramInk.copy(alpha = 0.55f), Offset(cx, cy + 7f), Offset(cx, cy + 20f), 2f)
 
-                            // Map lifter angle (0°=front=down=90° canvas, 90°=side=left=180° canvas)
-                            val startCanvasDeg = 90f + guide.recommendedAngleDegRange.first
-                            val sweepCanvasDeg = (guide.recommendedAngleDegRange.second - guide.recommendedAngleDegRange.first)
-                                .coerceAtLeast(12f)
-                            drawArc(
-                                color = Color(0x4400E676),
-                                startAngle = startCanvasDeg,
-                                sweepAngle = sweepCanvasDeg,
-                                useCenter = true,
-                                topLeft = Offset(cx - radius, cy - radius),
-                                size = Size(radius * 2f, radius * 2f)
-                            )
-                            drawArc(
-                                color = Color(0xFF00E676),
-                                startAngle = startCanvasDeg,
-                                sweepAngle = sweepCanvasDeg,
-                                useCenter = false,
-                                topLeft = Offset(cx - radius, cy - radius),
-                                size = Size(radius * 2f, radius * 2f),
-                                style = Stroke(width = 4f, cap = StrokeCap.Round)
-                            )
+                                val startCanvasDeg = 90f + guide.recommendedAngleDegRange.first
+                                val sweepCanvasDeg = (guide.recommendedAngleDegRange.second - guide.recommendedAngleDegRange.first)
+                                    .coerceAtLeast(12f)
+                                drawArc(
+                                    color = colors.accent.copy(alpha = 0.22f),
+                                    startAngle = startCanvasDeg,
+                                    sweepAngle = sweepCanvasDeg,
+                                    useCenter = true,
+                                    topLeft = Offset(cx - radius, cy - radius),
+                                    size = Size(radius * 2f, radius * 2f)
+                                )
+                                drawArc(
+                                    color = colors.accent,
+                                    startAngle = startCanvasDeg,
+                                    sweepAngle = sweepCanvasDeg,
+                                    useCenter = false,
+                                    topLeft = Offset(cx - radius, cy - radius),
+                                    size = Size(radius * 2f, radius * 2f),
+                                    style = Stroke(width = 4f, cap = StrokeCap.Round)
+                                )
 
-                            // Ideal camera dot at midpoint of recommended arc
-                            val midRad = ((startCanvasDeg + sweepCanvasDeg * 0.5f) * PI / 180.0)
-                            val camDotX = cx + (radius * cos(midRad)).toFloat()
-                            val camDotY = cy + (radius * sin(midRad)).toFloat()
-                            drawCircle(Color(0xFF00E5FF), radius = 6.5f, center = Offset(camDotX, camDotY))
+                                val midRad = ((startCanvasDeg + sweepCanvasDeg * 0.5f) * PI / 180.0)
+                                val camDotX = cx + (radius * cos(midRad)).toFloat()
+                                val camDotY = cy + (radius * sin(midRad)).toFloat()
+                                drawCircle(colors.accent, radius = 6.5f, center = Offset(camDotX, camDotY))
+                            }
                         }
                     }
                 }
@@ -254,30 +304,34 @@ fun FramingGuideCard(
 
             Text(
                 text = "Height & distance: ${guide.heightRecommendation} • ${guide.distanceRecommendation}",
-                color = Color(0xFFE2E8F0),
+                color = colors.ink,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = "Why this angle works best: ${guide.poseAccuracyReason}",
-                color = Color(0xFFCBD5E1),
+                color = colors.mutedInk,
                 fontSize = 12.sp
             )
             Text(
                 text = "Avoid: ${guide.avoidTip}",
-                color = Color(0xFFFFCA28),
+                color = colors.warning,
                 fontSize = 12.sp
             )
             guide.alternateViewNote?.let { altNote ->
                 Text(
                     text = altNote,
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 11.sp
                 )
             }
             Text(
-                text = "Bar speed & path track the barbell plate directly — keep the nearest weight plate visible in frame.",
-                color = Color(0xFF7DD3FC),
+                text = if (liftType == LiftType.BENCH_PRESS) {
+                    "Place the phone diagonally off the foot end (about 45° to either side) so the bar path, torso and nearest weight plate stay visible."
+                } else {
+                    "Keep the nearest weight plate visible in frame throughout every rep."
+                },
+                color = colors.info,
                 fontSize = 11.sp
             )
         }

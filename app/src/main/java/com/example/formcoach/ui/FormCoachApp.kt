@@ -47,6 +47,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -55,6 +60,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -66,7 +72,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -91,6 +96,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -99,6 +105,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +125,9 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.MediaResolution
+import com.example.formcoach.ui.theme.CaptureBg
+import com.example.formcoach.ui.theme.FormCoachTheme
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.PlateDetectionMode
 import com.example.formcoach.core.config.SquatDepthMode
@@ -302,19 +312,15 @@ enum class AppScreen {
     GROUND_TRUTH_LABEL
 }
 
-private val HighContrastDarkColors = darkColorScheme(
-    primary = Color(0xFF00E676),
-    onPrimary = Color(0xFF08120C),
-    secondary = Color(0xFF00E5FF),
-    secondaryContainer = Color(0xFF064E3B),
-    onSecondaryContainer = Color(0xFF69F0AE),
-    background = Color(0xFF0D1117),
-    surface = Color(0xFF161B22),
-    surfaceVariant = Color(0xFF1E2631),
-    onSurfaceVariant = Color(0xFFCBD5E1),
-    onBackground = Color.White,
-    onSurface = Color.White
-)
+/**
+ * ADR 21 (`M_UX1`): `FRAMING_AND_ACTIVE_SET` always stays high-contrast dark for 3–4 m readability.
+ * `HISTORY` and `POST_SET_REVIEW` stay on the dark palette temporarily until `M_UX3` and `M_UX4` replace
+ * their screens, preventing unreadable white text on the light Editorial Minimal canvas.
+ */
+internal fun AppScreen.usesDarkTheme(): Boolean =
+    this == AppScreen.FRAMING_AND_ACTIVE_SET ||
+        this == AppScreen.HISTORY ||
+        this == AppScreen.POST_SET_REVIEW
 
 @Composable
 fun FormCoachApp(
@@ -541,12 +547,12 @@ fun FormCoachApp(
     BackHandler(enabled = currentScreen != AppScreen.HOME && currentScreen != AppScreen.FIRST_LAUNCH) {
         val target = when (currentScreen) {
             AppScreen.POST_SET_REVIEW -> reviewBackTarget
-            AppScreen.LIFTER_PROFILE,
             AppScreen.SET_SETUP,
             AppScreen.FRAMING_AND_ACTIVE_SET,
             AppScreen.HISTORY,
             AppScreen.REPLAYER,
             AppScreen.SETTINGS -> AppScreen.HOME
+            AppScreen.LIFTER_PROFILE,
             AppScreen.SELF_TEST,
             AppScreen.THRESHOLD_EDITOR,
             AppScreen.USAGE -> AppScreen.SETTINGS
@@ -559,8 +565,9 @@ fun FormCoachApp(
 
     val scope = rememberCoroutineScope()
 
-    MaterialTheme(colorScheme = HighContrastDarkColors) {
+    FormCoachTheme(darkTheme = currentScreen.usesDarkTheme()) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
             bottomBar = {
                 if (currentScreen != AppScreen.FIRST_LAUNCH && currentScreen != AppScreen.FRAMING_AND_ACTIVE_SET) {
@@ -586,30 +593,12 @@ fun FormCoachApp(
                         }
                     )
 
-                    AppScreen.HOME -> HomeScreen(
-                        recentSetsCount = visibleHistorySets.size,
-                        lifterProfile = lifterProfile,
+                    AppScreen.HOME -> RecordHomeScreen(
                         storageStatus = storageStatus,
-                        developerModeEnabled = appSettings.developerModeEnabled,
                         onStartLift = { lift ->
                             controller.selectLiftForNewSet(lift)
                             navigateTo(AppScreen.FRAMING_AND_ACTIVE_SET)
-                        },
-                        onQuickImportFixtureAndAnalyze = { lift ->
-                            controller.selectLiftForNewSet(lift)
-                            scope.launch {
-                                val spec = FormCoachController.defaultFixtureSpecForLift(lift)
-                                controller.executeSetAnalysisFromSpec(spec)
-                                initialReviewTab = 0
-                                reviewBackTargetName = AppScreen.HOME.name
-                                navigateTo(AppScreen.POST_SET_REVIEW)
-                            }
-                        },
-                        onNavigateProfile = { navigateTo(AppScreen.LIFTER_PROFILE) },
-                        onNavigateHistory = { navigateTo(AppScreen.HISTORY) },
-                        onNavigateReplayer = { navigateTo(AppScreen.REPLAYER) },
-                        onNavigateSelfTest = { navigateTo(AppScreen.SELF_TEST) },
-                        onNavigateSettings = { navigateTo(AppScreen.SETTINGS) }
+                        }
                     )
 
                     AppScreen.LIFTER_PROFILE -> LifterProfileScreen(
@@ -619,9 +608,9 @@ fun FormCoachApp(
                         onDeleteBaseline = { baselineId -> controller.deleteBaseline(baselineId) },
                         onSave = { heightCm, units, expLevel, notes ->
                             controller.saveLifterProfile(heightCm, units, expLevel, notes)
-                            navigateTo(AppScreen.HOME)
+                            navigateTo(AppScreen.SETTINGS)
                         },
-                        onBack = { navigateTo(AppScreen.HOME) }
+                        onBack = { navigateTo(AppScreen.SETTINGS) }
                     )
 
                     AppScreen.SET_SETUP -> SetSetupScreen(
@@ -825,6 +814,8 @@ fun FormCoachApp(
                             controller.updateAppSettings(transform)
                         },
                         onOpenThresholdEditor = { navigateTo(AppScreen.THRESHOLD_EDITOR) },
+                        onOpenProfile = { navigateTo(AppScreen.LIFTER_PROFILE) },
+                        profileSummary = lifterProfile?.let { "${it.heightCm.toInt()} cm • ${it.experienceLevel.lowercase().replaceFirstChar { c -> c.uppercase() }}" },
                         onOpenUsageScreen = { navigateTo(AppScreen.USAGE) },
                         onOpenRequestInspector = { navigateTo(AppScreen.REQUEST_INSPECTOR) },
                         onImportStarterFixture = { preset ->
@@ -928,57 +919,116 @@ private fun BottomNavBar(
     developerModeEnabled: Boolean = false,
     onNavigate: (AppScreen) -> Unit
 ) {
-    Surface(color = Color(0xFF161B22)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(vertical = 8.dp, horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            TextButton(
-                onClick = { onNavigate(AppScreen.HOME) },
-                modifier = Modifier.testTag("nav_home")
+    val colors = LocalFormCoachColors.current
+    val isRecordSelected = currentScreen == AppScreen.HOME || currentScreen == AppScreen.SET_SETUP
+    val isHistorySelected = currentScreen == AppScreen.HISTORY ||
+        currentScreen == AppScreen.POST_SET_REVIEW ||
+        currentScreen == AppScreen.GROUND_TRUTH_LABEL
+    val isSettingsSelected = currentScreen == AppScreen.SETTINGS ||
+        currentScreen == AppScreen.LIFTER_PROFILE ||
+        currentScreen == AppScreen.USAGE ||
+        currentScreen == AppScreen.THRESHOLD_EDITOR ||
+        currentScreen == AppScreen.SELF_TEST ||
+        currentScreen == AppScreen.REQUEST_INSPECTOR
+
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "Record",
-                    color = if (currentScreen == AppScreen.HOME) Color(0xFF00E676) else Color.White,
-                    fontWeight = FontWeight.Bold
+                BottomNavItem(
+                    label = "Record",
+                    icon = Icons.Rounded.Videocam,
+                    isSelected = isRecordSelected,
+                    tag = "nav_home",
+                    onClick = { onNavigate(AppScreen.HOME) },
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            TextButton(
-                onClick = { onNavigate(AppScreen.HISTORY) },
-                modifier = Modifier.testTag("nav_history")
-            ) {
-                Text(
-                    "History",
-                    color = if (currentScreen == AppScreen.HISTORY) Color(0xFF00E676) else Color.White,
-                    fontWeight = FontWeight.Bold
+                BottomNavItem(
+                    label = "History",
+                    icon = Icons.Rounded.History,
+                    isSelected = isHistorySelected,
+                    tag = "nav_history",
+                    onClick = { onNavigate(AppScreen.HISTORY) },
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            if (developerModeEnabled) {
-                TextButton(
-                    onClick = { onNavigate(AppScreen.REPLAYER) },
-                    modifier = Modifier.testTag("nav_replayer")
-                ) {
-                    Text(
-                        "Replayer",
-                        color = if (currentScreen == AppScreen.REPLAYER) Color(0xFF00E676) else Color.White,
-                        fontWeight = FontWeight.Bold
+                if (developerModeEnabled) {
+                    BottomNavItem(
+                        label = "Replayer",
+                        icon = Icons.Rounded.PlayCircle,
+                        isSelected = currentScreen == AppScreen.REPLAYER,
+                        tag = "nav_replayer",
+                        onClick = { onNavigate(AppScreen.REPLAYER) },
+                        modifier = Modifier.weight(1f)
                     )
                 }
-            }
-            TextButton(
-                onClick = { onNavigate(AppScreen.SETTINGS) },
-                modifier = Modifier.testTag("nav_settings")
-            ) {
-                Text(
-                    "Settings",
-                    color = if (currentScreen == AppScreen.SETTINGS) Color(0xFF00E676) else Color.White,
-                    fontWeight = FontWeight.Bold
+                BottomNavItem(
+                    label = "Settings",
+                    icon = Icons.Rounded.Settings,
+                    isSelected = isSettingsSelected,
+                    tag = "nav_settings",
+                    onClick = { onNavigate(AppScreen.SETTINGS) },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun BottomNavItem(
+    label: String,
+    icon: ImageVector,
+    isSelected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalFormCoachColors.current
+    val fg = if (isSelected) colors.accent else colors.mutedInk
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(vertical = 4.dp)
+            .testTag(tag)
+            .semantics {
+                selected = isSelected
+                contentDescription = label
+            }
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .width(56.dp)
+                .height(30.dp)
+                .background(
+                    color = if (isSelected) colors.accentSoft else Color.Transparent,
+                    shape = RoundedCornerShape(15.dp)
+                )
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
@@ -989,6 +1039,7 @@ private fun BottomNavBar(
 fun FirstLaunchScreen(
     onComplete: (Double, String) -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val focusManager = LocalFocusManager.current
     var heightText by rememberSaveable { mutableStateOf("175") }
     var apiKeyText by rememberSaveable { mutableStateOf("") }
@@ -1004,29 +1055,29 @@ fun FirstLaunchScreen(
     ) {
         Text(
             text = "FormCoach",
-            fontSize = 30.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White
+            style = MaterialTheme.typography.displaySmall,
+            color = colors.ink
         )
         Text(
             text = "Real-time barbell video tracking & AI technique coaching",
             fontSize = 15.sp,
-            color = Color(0xFFB0BEC5)
+            color = colors.mutedInk
         )
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1F2937))
+            colors = CardDefaults.cardColors(containerColor = colors.warningContainer),
+            border = BorderStroke(1.dp, colors.hairline)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "Safety Note",
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFFFB300),
+                    color = colors.warning,
                     fontSize = 17.sp
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "FormCoach is a training aid, not a substitute for a qualified coach or medical advice. Stop immediately if you feel pain or dizziness.",
-                    color = Color.White,
+                    color = colors.ink,
                     fontSize = 14.sp
                 )
             }
@@ -1079,6 +1130,7 @@ fun LifterProfileScreen(
     onSave: (Double, LoadUnits, String, String) -> Unit,
     onBack: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val focusManager = LocalFocusManager.current
     var heightText by rememberSaveable(profile?.heightCm) {
         mutableStateOf((profile?.heightCm ?: 175.0).toInt().toString())
@@ -1110,9 +1162,8 @@ fun LifterProfileScreen(
         ) {
             Text(
                 text = "Lifter Profile",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
+                style = MaterialTheme.typography.headlineLarge,
+                color = colors.ink
             )
             OutlinedTextField(
                 value = heightText,
@@ -1124,7 +1175,7 @@ fun LifterProfileScreen(
                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().testTag("input_profile_height")
             )
-            Text("Training Experience", color = Color(0xFFB0BEC5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Training Experience", color = colors.mutedInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (lvl in listOf("BEGINNER", "INTERMEDIATE", "ADVANCED")) {
                     FilterChip(
@@ -1143,17 +1194,17 @@ fun LifterProfileScreen(
                 modifier = Modifier.fillMaxWidth().testTag("input_profile_notes")
             )
 
-            HorizontalDivider(color = Color(0xFF334155))
+            HorizontalDivider(color = colors.hairline)
             Text(
                 text = "Personal Baselines",
-                color = Color.White,
+                color = colors.ink,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
             if (baselines.isEmpty()) {
                 Text(
                     text = "No personal baselines saved yet. Open any clean set in Workout History and tap \"Save Set as Personal Baseline\" to calibrate your natural proportions.",
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("profile_no_baselines")
                 )
@@ -1163,7 +1214,8 @@ fun LifterProfileScreen(
                     val variantName = runCatching { LiftVariant.valueOf(bl.variant).displayName }.getOrDefault(bl.variant)
                     val angles = BaselineCalculator.decodeStartAnglesJson(bl.startAnglesJson)
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        border = BorderStroke(1.dp, colors.hairline),
                         modifier = Modifier.fillMaxWidth().testTag("profile_baseline_card_${bl.id}")
                     ) {
                         Row(
@@ -1174,7 +1226,7 @@ fun LifterProfileScreen(
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
                                     text = "$liftName • $variantName",
-                                    color = Color(0xFF00E676),
+                                    color = colors.accent,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
@@ -1185,19 +1237,19 @@ fun LifterProfileScreen(
                                         angles?.backAngleDeg ?: 0.0,
                                         bl.romCm
                                     ),
-                                    color = Color(0xFFB0BEC5),
+                                    color = colors.ink,
                                     fontSize = 12.sp
                                 )
                                 val dateStr = formatWorkoutTimestamp(bl.createdAt)
                                 if (dateStr.isNotBlank()) {
-                                    Text(text = dateStr, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    Text(text = dateStr, color = colors.mutedInk, fontSize = 11.sp)
                                 }
                             }
                             OutlinedButton(
                                 onClick = { onDeleteBaseline(bl.id) },
                                 modifier = Modifier.testTag("btn_clear_baseline_${bl.id}")
                             ) {
-                                Text("Clear", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                                Text("Clear", color = colors.danger, fontSize = 12.sp)
                             }
                         }
                     }
@@ -1227,211 +1279,6 @@ fun LifterProfileScreen(
         }
     }
 }
-
-/**
- * Section 11.2: Clean consumer Home Screen — tap any lift to jump straight into the Camera!
- */
-@Composable
-fun HomeScreen(
-    recentSetsCount: Int,
-    lifterProfile: LifterProfileEntity?,
-    storageStatus: StorageStatusSummary = StorageStatusSummary(),
-    developerModeEnabled: Boolean = false,
-    onStartLift: (LiftType) -> Unit,
-    onQuickImportFixtureAndAnalyze: (LiftType) -> Unit,
-    onNavigateProfile: () -> Unit,
-    onNavigateHistory: () -> Unit,
-    onNavigateReplayer: () -> Unit,
-    onNavigateSelfTest: () -> Unit,
-    onNavigateSettings: () -> Unit
-) {
-    var showDevTools by rememberSaveable { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-            .testTag("screen_home"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Record a Set",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
-                )
-                Text(
-                    text = "$recentSetsCount sets logged • ${(lifterProfile?.heightCm ?: 175.0).toInt()} cm",
-                    fontSize = 14.sp,
-                    color = Color(0xFFB0BEC5),
-                    modifier = Modifier.testTag("home_logged_sets_count")
-                )
-            }
-            OutlinedButton(
-                onClick = onNavigateProfile,
-                modifier = Modifier.testTag("btn_home_profile")
-            ) {
-                Text("Profile")
-            }
-        }
-
-        if (storageStatus.isLowStorageWarning) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF4A1D1D)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().testTag("banner_low_storage")
-            ) {
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "Low phone storage (%.2f GB free). Free up space or delete old set videos in History so recordings don't stop early.",
-                        storageStatus.freeStorageGb
-                    ),
-                    color = Color(0xFFFFCA28),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        for (lift in LiftType.entries) {
-            val setupHint = when (lift) {
-                LiftType.DEADLIFT -> "Side view • Place phone at hip-to-knee height (2.5–4 m away)"
-                LiftType.BACK_SQUAT -> "Side or front view • Barbell, SSB & Box Squat auto-detected (2.5–4 m away)"
-                LiftType.BENCH_PRESS -> "35°–55° foot-side angle • Flat, Paused, Close-Grip & Incline auto-detected"
-                LiftType.OVERHEAD_PRESS -> "Side or front view • Strict & Push Press auto-detected • Leave overhead room"
-            }
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A222D)),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onStartLift(lift) }
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = lift.displayName,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = setupHint,
-                            fontSize = 13.sp,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
-                    Button(
-                        onClick = { onStartLift(lift) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(48.dp).testTag("btn_start_${lift.name.lowercase()}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            VideoCameraGlyph(color = Color(0xFF08120C), modifier = Modifier.size(18.dp))
-                            Text("Record", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Developer & Demo Tools are shown only when Developer Mode is enabled in Settings
-        if (developerModeEnabled) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF131920)),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showDevTools = !showDevTools }
-                            .testTag("btn_toggle_home_dev_tools"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Developer & Demo Tools",
-                            color = Color(0xFF94A3B8),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = if (showDevTools) "Hide ▴" else "Show ▾",
-                            color = Color(0xFF00E5FF),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    if (showDevTools) {
-                        Text(
-                            text = "Try sample set analysis without recording:",
-                            color = Color(0xFFB0BEC5),
-                            fontSize = 12.sp
-                        )
-                        for (lift in LiftType.entries) {
-                            OutlinedButton(
-                                onClick = { onQuickImportFixtureAndAnalyze(lift) },
-                                modifier = Modifier.fillMaxWidth().testTag("btn_import_fixture_${lift.name.lowercase()}")
-                            ) {
-                                Text("Sample ${lift.displayName} Analysis")
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onNavigateHistory,
-                                modifier = Modifier.weight(1f).testTag("btn_home_history")
-                            ) {
-                                Text("History", fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = onNavigateReplayer,
-                                modifier = Modifier.weight(1f).testTag("btn_home_replayer")
-                            ) {
-                                Text("Replayer", fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = onNavigateSelfTest,
-                                modifier = Modifier.weight(1f).testTag("btn_home_selftest")
-                            ) {
-                                Text("Self-Test", fontSize = 12.sp)
-                            }
-                            OutlinedButton(
-                                onClick = onNavigateSettings,
-                                modifier = Modifier.weight(1f).testTag("btn_home_settings")
-                            ) {
-                                Text("Settings", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
  * Crisp vector video-camera icon drawn directly on Canvas (no asset bloat).
  */
@@ -1475,6 +1322,7 @@ fun SetSetupScreen(
     onProceedToFraming: () -> Unit,
     onBack: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val focusManager = LocalFocusManager.current
     val variantsForLift = remember(setupState.liftType) {
         LiftVariant.entries.filter { it.liftType == setupState.liftType }
@@ -1495,9 +1343,8 @@ fun SetSetupScreen(
         ) {
             Text(
                 text = "${setupState.liftType.displayName} Options",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.ink
             )
 
             if (variantsForLift.size > 1) {
@@ -1552,7 +1399,7 @@ fun SetSetupScreen(
                 modifier = Modifier.fillMaxWidth().testTag("input_target_reps")
             )
 
-            Text("Voice Coaching", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("Voice Coaching", color = colors.ink, fontWeight = FontWeight.Bold)
             for (mode in CueTimingMode.entries) {
                 FilterChip(
                     selected = setupState.cueTimingMode == mode,
@@ -6293,6 +6140,7 @@ fun ReplayerScreen(
     onRunSavedFile: (File, ReplaySpeedMode) -> Unit,
     onOpenThresholdEditor: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val presets = remember { LandmarkReplayer.builtInPresets() }
     var speedMode by rememberSaveable { mutableStateOf(ReplaySpeedMode.AS_FAST_AS_POSSIBLE) }
     var scrubIdx by remember(replayResult?.replayedFrames?.size) {
@@ -6314,9 +6162,9 @@ fun ReplayerScreen(
         ) {
             Text(
                 text = "Landmark Replayer (DEV-2)",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.ink,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             OutlinedButton(
                 onClick = onOpenThresholdEditor,
@@ -6343,7 +6191,7 @@ fun ReplayerScreen(
 
         Text(
             text = "Synthetic Presets (DEV-9):",
-            color = Color(0xFFB0BEC5),
+            color = colors.mutedInk,
             fontSize = 14.sp
         )
 
@@ -6360,7 +6208,7 @@ fun ReplayerScreen(
         if (savedLandmarkFiles.isNotEmpty()) {
             Text(
                 text = "Saved Landmark Recordings (DEV-1):",
-                color = Color(0xFF00E5FF),
+                color = colors.accent,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -6376,40 +6224,47 @@ fun ReplayerScreen(
 
         if (replayResult != null) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+                colors = CardDefaults.cardColors(containerColor = colors.card),
+                border = BorderStroke(1.dp, colors.hairline),
                 modifier = Modifier.fillMaxWidth().testTag("replayer_result_card")
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Replay Result: ${replayResult.liftType.displayName} (${replayResult.sourceName})",
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF00E676),
+                        color = colors.success,
                         fontSize = 18.sp
                     )
                     Text(
                         text = "Frames Replayed: ${replayResult.totalFramesReplayed} | Counted Reps: ${replayResult.localizedSet.stateMachineSnapshot.repCount}",
-                        color = Color.White
+                        color = colors.ink
                     )
                     val faultsList = replayResult.ruleEvaluation.repEvaluations.flatMap { r ->
                         r.faults.map { "Rep ${r.repNumber}: ${it.faultId} (val=${String.format(Locale.US, "%.2f", it.measuredValue)}, thr=${it.thresholdUsed})" }
                     }
                     Text(
                         text = "Detected Faults: ${if (faultsList.isEmpty()) "None (Clean Set)" else faultsList.joinToString("; ")}",
-                        color = Color(0xFFFFB300),
+                        color = colors.warning,
                         modifier = Modifier.testTag("replayer_detected_faults")
                     )
                     Text(
                         text = "Cues Emitted: ${replayResult.cueLogs.joinToString(" | ") { "${it.faultIdOrEvent}: ${it.text}" }}",
-                        color = Color(0xFF00E5FF)
+                        color = colors.info
                     )
                     Text(
                         text = "Active DL-7 Threshold: ${thresholds.dl7MaxHipShoulderRiseRatio}",
-                        color = Color(0xFFB0BEC5),
+                        color = colors.mutedInk,
                         fontSize = 12.sp
                     )
 
                     if (replayResult.replayedFrames.isNotEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(220.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CaptureBg)
+                        ) {
                             SkeletonOverlay(
                                 frame = replayResult.replayedFrames.getOrNull(scrubIdx),
                                 recentFramesForTrail = replayResult.replayedFrames.take((scrubIdx + 1).coerceAtLeast(1)),
@@ -6439,6 +6294,7 @@ fun SelfTestScreen(
     report: DeviceSelfTestReport?,
     onRunSelfTest: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -6449,9 +6305,8 @@ fun SelfTestScreen(
     ) {
         Text(
             text = "Device & Pipeline Self-Test (DEV-10)",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White
+            style = MaterialTheme.typography.headlineSmall,
+            color = colors.ink
         )
 
         Button(
@@ -6464,22 +6319,23 @@ fun SelfTestScreen(
         if (report != null) {
             Text(
                 text = "Device: ${report.deviceModel} (SDK ${report.androidSdkInt}) • Thermal: ${report.thermalStatus} • All Passed: ${report.allPassed}",
-                color = if (report.allPassed) Color(0xFF00E676) else Color(0xFFFFB300),
+                color = if (report.allPassed) colors.success else colors.warning,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.testTag("self_test_summary")
             )
             for (item in report.items) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+                    colors = CardDefaults.cardColors(containerColor = colors.card),
+                    border = BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
                             text = "${if (item.passed) "PASS" else "FAIL"} — ${item.title}",
-                            color = if (item.passed) Color(0xFF00E676) else Color(0xFFFF5252),
+                            color = if (item.passed) colors.success else colors.danger,
                             fontWeight = FontWeight.Bold
                         )
-                        Text(item.measuredDetail, color = Color(0xFFB0BEC5), fontSize = 13.sp)
+                        Text(item.measuredDetail, color = colors.mutedInk, fontSize = 13.sp)
                     }
                 }
             }
@@ -6503,6 +6359,8 @@ fun SettingsScreen(
     onSaveApiKey: (String) -> Unit,
     onUpdateSettings: ((ModelAndAppSettings) -> ModelAndAppSettings) -> Unit,
     onOpenThresholdEditor: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    profileSummary: String? = null,
     onOpenUsageScreen: () -> Unit = {},
     onOpenRequestInspector: () -> Unit = {},
     onImportStarterFixture: (StarterFixtures.StarterFixturePreset) -> Unit = {},
@@ -6523,6 +6381,7 @@ fun SettingsScreen(
     onCancelOrDismissWorkoutData: () -> Unit = {},
     onDismissWorkoutDataStatus: () -> Unit = {}
 ) {
+    val colors = LocalFormCoachColors.current
     val settingsFocus = LocalFocusManager.current
     var apiKeyInput by rememberSaveable { mutableStateOf("") }
     var debriefModelInput by remember(appSettings.debriefModelId) { mutableStateOf(appSettings.debriefModelId) }
@@ -6542,23 +6401,63 @@ fun SettingsScreen(
     ) {
         Text(
             text = "Settings",
-            fontSize = 26.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White
+            style = MaterialTheme.typography.displaySmall,
+            color = colors.ink,
+            modifier = Modifier.semantics { heading() }
         )
 
+        // 0. Lifter Profile (moved from compact 4-lift Record home, M_UX1 / ADR 21)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(role = Role.Button, onClick = onOpenProfile)
+                    .padding(14.dp)
+                    .testTag("btn_settings_profile"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Lifter Profile",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink
+                    )
+                    Text(
+                        text = profileSummary ?: "Height, training experience and personal baselines",
+                        color = colors.mutedInk,
+                        fontSize = 12.sp
+                    )
+                }
+                Text(
+                    text = "Open",
+                    color = colors.accent,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+        }
+
         // 1. AI Video Coaching (Optional Gemini API Key + Network Preference)
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631))) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "AI Video Coaching • ${if (hasApiKey) "Connected" else "On-device mode"}",
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF00E676),
+                    color = if (hasApiKey) colors.success else colors.accent,
                     modifier = Modifier.testTag("settings_api_key_status")
                 )
                 Text(
                     text = "Add a Gemini API key to get AI video coaching summaries after each set, or leave blank to use offline pose coaching.",
-                    color = Color(0xFFB0BEC5),
+                    color = colors.mutedInk,
                     fontSize = 12.sp
                 )
                 OutlinedTextField(
@@ -6582,16 +6481,16 @@ fun SettingsScreen(
                 }
 
                 if (hasApiKey || appSettings.developerModeEnabled) {
-                    HorizontalDivider(color = Color(0xFF334155))
+                    HorizontalDivider(color = colors.hairline)
                     Text(
                         text = "When to Upload Videos for AI Review",
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "Live voice coaching and rep counting always run on your phone without internet. Choose which network may upload finished set clips to Gemini:",
-                        color = Color(0xFF94A3B8),
+                        color = colors.mutedInk,
                         fontSize = 12.sp
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -6609,15 +6508,18 @@ fun SettingsScreen(
         }
 
         // 2. Live Voice & Camera Preferences (simple consumer toggles, zero PRD codes)
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631))) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Voice & Camera", fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Voice & Camera", fontWeight = FontWeight.Bold, color = colors.ink)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Count Reps Aloud", color = Color.White, modifier = Modifier.weight(1f))
+                    Text("Count Reps Aloud", color = colors.ink, modifier = Modifier.weight(1f))
                     Switch(
                         checked = appSettings.countRepsAloud,
                         onCheckedChange = { enabled -> onUpdateSettings { it.copy(countRepsAloud = enabled) } },
@@ -6630,10 +6532,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("First-Rep Camera Check", color = Color.White, fontSize = 14.sp)
+                        Text("First-Rep Camera Check", color = colors.ink, fontSize = 14.sp)
                         Text(
                             text = "After the first rep of a set, say so if the camera lost sight of you during it.",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -6649,10 +6551,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Read AI Answers Aloud", color = Color.White, fontSize = 14.sp)
+                        Text("Read AI Answers Aloud", color = colors.ink, fontSize = 14.sp)
                         Text(
                             text = "When you ask a question by voice. Typed questions are always answered silently.",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -6667,7 +6569,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Encouragement Cues (\"Good.\" / \"Better.\")", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text("Encouragement Cues (\"Good.\" / \"Better.\")", color = colors.ink, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Switch(
                         checked = appSettings.positiveReinforcementEnabled,
                         onCheckedChange = { enabled -> onUpdateSettings { it.copy(positiveReinforcementEnabled = enabled) } },
@@ -6680,10 +6582,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Battery Saver: Dim Screen While Recording", color = Color.White, fontSize = 14.sp)
+                        Text("Battery Saver: Dim Screen While Recording", color = colors.ink, fontSize = 14.sp)
                         Text(
                             text = "Lowers screen brightness during active sets to save battery and keep your phone cool",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -6719,10 +6621,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Hands-Free Voice Commands", color = Color.White, fontSize = 14.sp)
+                        Text("Hands-Free Voice Commands", color = colors.ink, fontSize = 14.sp)
                         Text(
                             text = "Say \"Coach, check camera\" to hear if the camera can see you, \"Coach, start\" to begin recording and \"Coach, end set\" when you finish",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -6743,10 +6645,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Between-Rep AI Cue Enrichment", color = Color.White, fontSize = 14.sp)
+                        Text("Between-Rep AI Cue Enrichment", color = colors.ink, fontSize = 14.sp)
                         Text(
                             text = "Optional Flash check on long-rest sets; speaks within 4 s if no live cue fired, auto-off on touch-and-go sets",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -6757,8 +6659,8 @@ fun SettingsScreen(
                     )
                 }
 
-                HorizontalDivider(color = Color(0xFF334155))
-                Text("Auto-Delete Full Set Videos (Keep Metrics & Snippets)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                HorizontalDivider(color = colors.hairline)
+                Text("Auto-Delete Full Set Videos (Keep Metrics & Snippets)", color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (days in listOf(7, 14, 30, 0)) {
                         val label = if (days == 0) "Keep Forever" else "${days}d"
@@ -6771,8 +6673,8 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(color = Color(0xFF334155))
-                Text("Squat Depth Standard", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                HorizontalDivider(color = colors.hairline)
+                Text("Squat Depth Standard", color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (depthMode in SquatDepthMode.entries) {
                         val label = if (depthMode == SquatDepthMode.COMPETITION) {
@@ -6793,7 +6695,8 @@ fun SettingsScreen(
 
         // 2b. Muted Voice Cues (CUE-12 / M_FB1: adaptive muting from thumbs-down feedback)
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline),
             modifier = Modifier.testTag("card_muted_voice_cues")
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -6802,7 +6705,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Muted Voice Cues", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Muted Voice Cues", fontWeight = FontWeight.Bold, color = colors.ink)
                     if (mutedCues.isNotEmpty()) {
                         TextButton(
                             onClick = { onUnmuteAllCues(mutedCues) },
@@ -6814,13 +6717,13 @@ fun SettingsScreen(
                 }
                 Text(
                     text = "If you tap thumbs down on the same form issue twice within 30 days, the app stops saying that cue aloud for that lift. Your rep cards still show it.",
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp
                 )
                 if (mutedCues.isEmpty()) {
                     Text(
                         text = "No voice cues are currently muted.",
-                        color = Color(0xFFB0BEC5),
+                        color = colors.mutedInk,
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("txt_no_muted_cues")
                     )
@@ -6834,10 +6737,10 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(cueTitle, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(cueTitle, color = colors.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "$liftName • marked ${entry.recentDownCount}× inaccurate",
-                                    color = Color(0xFF94A3B8),
+                                    color = colors.mutedInk,
                                     fontSize = 11.sp
                                 )
                             }
@@ -6878,11 +6781,14 @@ fun SettingsScreen(
             onClick = onDeleteAllData,
             modifier = Modifier.fillMaxWidth().testTag("btn_delete_all_data")
         ) {
-            Text("Delete All Workout History", color = Color(0xFFFF5252))
+            Text("Delete All Workout History", color = colors.danger)
         }
 
         // 4. Advanced / Developer Mode (collapsed by default so normal users never see developer clutter)
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF161D26))) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -6890,10 +6796,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Developer Mode", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("Developer Mode", fontWeight = FontWeight.Bold, color = colors.ink)
                         Text(
                             text = "Show advanced model tuning, pose debug overlays, and test diagnostics",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -6909,13 +6815,13 @@ fun SettingsScreen(
                 }
 
                 if (appSettings.developerModeEnabled) {
-                    HorizontalDivider(color = Color(0xFF334155))
+                    HorizontalDivider(color = colors.hairline)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Live Pose Debug Overlay", color = Color.White)
+                        Text("Live Pose Debug Overlay", color = colors.ink)
                         Switch(
                             checked = appSettings.debugOverlayEnabled,
                             onCheckedChange = { enabled -> onUpdateSettings { it.copy(debugOverlayEnabled = enabled) } },
@@ -6959,7 +6865,7 @@ fun SettingsScreen(
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("input_ask_ai_model_id")
                     )
-                    Text("Barbell plate detection (PLT-16)", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    Text("Barbell plate detection (PLT-16)", color = colors.mutedInk, fontSize = 12.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -6985,7 +6891,7 @@ fun SettingsScreen(
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("input_plate_locator_model_id")
                     )
-                    Text("Ask AI: longest answer (sentences)", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    Text("Ask AI: longest answer (sentences)", color = colors.mutedInk, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (sentences in ASK_AI_SENTENCE_CHOICES) {
                             FilterChip(
@@ -6996,7 +6902,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Text("Ask AI: earlier questions sent with a new one", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    Text("Ask AI: earlier questions sent with a new one", color = colors.mutedInk, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (turns in ASK_AI_PRIOR_TURN_CHOICES) {
                             FilterChip(
@@ -7030,7 +6936,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Experimental Agentic Video Mode", color = Color.White)
+                        Text("Experimental Agentic Video Mode", color = colors.ink)
                         Switch(
                             checked = appSettings.agenticVideoMode,
                             onCheckedChange = { enabled -> onUpdateSettings { it.copy(agenticVideoMode = enabled) } },
@@ -7048,7 +6954,7 @@ fun SettingsScreen(
                             usageSummary.cacheHitRatePercent,
                             usageSummary.totalEstimatedCostUsd
                         ),
-                        color = Color(0xFFB0BEC5),
+                        color = colors.mutedInk,
                         fontSize = 12.sp,
                         modifier = Modifier.testTag("txt_usage_dashboard")
                     )
@@ -7084,7 +6990,7 @@ fun SettingsScreen(
                             Text("Self-Test")
                         }
                     }
-                    Text("Sample Demo Sets:", color = Color(0xFF00E5FF), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("Sample Demo Sets:", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     for (preset in StarterFixtures.ALL) {
                         OutlinedButton(
                             onClick = { onImportStarterFixture(preset) },
@@ -7102,7 +7008,7 @@ fun SettingsScreen(
                     if (exportedDiagnosticsFile != null) {
                         Text(
                             text = "Exported: ${exportedDiagnosticsFile.name}",
-                            color = Color(0xFF00E676),
+                            color = colors.success,
                             fontSize = 12.sp,
                             modifier = Modifier.testTag("txt_exported_diagnostics")
                         )
@@ -7152,6 +7058,7 @@ fun ThresholdEditorScreen(
     onResetDefaults: () -> Unit,
     onBack: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val descriptors = remember { ThresholdConfig.DESCRIPTORS }
 
     Column(
@@ -7168,9 +7075,9 @@ fun ThresholdEditorScreen(
         ) {
             Text(
                 text = "Threshold Editor (${descriptors.size} Constants)",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.ink,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             OutlinedButton(
                 onClick = onResetDefaults,
@@ -7182,13 +7089,14 @@ fun ThresholdEditorScreen(
 
         if (baselines.isNotEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF13221C)),
+                colors = CardDefaults.cardColors(containerColor = colors.successContainer),
+                border = BorderStroke(1.dp, colors.hairline),
                 modifier = Modifier.fillMaxWidth().testTag("threshold_editor_baselines_card")
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Active Personal Baselines (override static angle defaults)",
-                        color = Color(0xFF00E676),
+                        color = colors.success,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -7196,7 +7104,7 @@ fun ThresholdEditorScreen(
                         val angles = BaselineCalculator.decodeStartAnglesJson(bl.startAnglesJson)
                         Text(
                             text = "${bl.lift} (${bl.variant}): Start Back ${String.format(Locale.US, "%.0f°", angles?.backAngleDeg ?: 0.0)} • ROM ${String.format(Locale.US, "%.0f cm", bl.romCm)}",
-                            color = Color(0xFFCBD5E1),
+                            color = colors.ink,
                             fontSize = 11.sp
                         )
                     }
@@ -7211,7 +7119,8 @@ fun ThresholdEditorScreen(
             items(descriptors) { desc ->
                 val currentVal = thresholds.getValue(desc.key)
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+                    colors = CardDefaults.cardColors(containerColor = colors.card),
+                    border = BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -7220,10 +7129,10 @@ fun ThresholdEditorScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${desc.section}: ${desc.displayName}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("${desc.section}: ${desc.displayName}", color = colors.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(
                                 text = "Key: ${desc.key} • Current: $currentVal ${desc.unit} (Default: ${desc.defaultValue})",
-                                color = Color(0xFFB0BEC5),
+                                color = colors.mutedInk,
                                 fontSize = 12.sp,
                                 modifier = Modifier.testTag("threshold_val_${desc.key}")
                             )

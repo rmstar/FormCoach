@@ -65,11 +65,13 @@ class FormCoachEmulatorEndToEndTest {
         }
         composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
 
-        // 2. Lifter Profile screen round-trip (clean height + experience, no weight units)
-        composeRule.onNodeWithTag("btn_home_profile").performClick()
+        // 2. Lifter Profile screen round-trip via Settings (clean height + experience, no weight units)
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("btn_settings_profile").performScrollTo().performClick()
         composeRule.onNodeWithTag("screen_lifter_profile").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_profile_units_kg").assertDoesNotExist()
         composeRule.onNodeWithTag("btn_save_profile").performClick()
+        composeRule.onNodeWithTag("nav_home").performClick()
         composeRule.onNodeWithTag("screen_home").assertIsDisplayed()
 
         // 3. Home -> Direct Deadlift Camera Launch -> Quiet Framing -> Simplified Options Sheet -> Record -> Stop

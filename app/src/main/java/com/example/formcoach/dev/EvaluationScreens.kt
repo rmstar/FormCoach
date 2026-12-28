@@ -1,5 +1,6 @@
 package com.example.formcoach.dev
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -32,7 +33,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +49,7 @@ import com.example.formcoach.data.db.GroundTruthRepLabelEntity
 import com.example.formcoach.data.db.RepEntity
 import com.example.formcoach.data.db.SetEntity
 import com.example.formcoach.gemini.GeminiInspectorSnapshot
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import kotlin.math.roundToInt
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -68,6 +69,7 @@ fun RequestInspectorScreen(
     onResendVariant: (Section19VariantConfig, String?) -> Unit,
     onBack: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     var selectedVariantIdx by rememberSaveable { mutableIntStateOf(0) }
     var promptAddendum by rememberSaveable { mutableStateOf("") }
 
@@ -88,7 +90,7 @@ fun RequestInspectorScreen(
                 text = "Gemini Request Inspector (DEV-5)",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
+                color = colors.ink,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             OutlinedButton(onClick = onBack, modifier = Modifier.testTag("btn_inspector_back")) {
@@ -96,11 +98,14 @@ fun RequestInspectorScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631))) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Section 19 Variant Re-Send (Target Set: ${activeSetId ?: snapshot?.setId ?: "None"})",
-                    color = Color(0xFF00E5FF),
+                    color = colors.accent,
                     fontWeight = FontWeight.Bold
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -135,59 +140,62 @@ fun RequestInspectorScreen(
         if (snapshot == null) {
             Text(
                 text = "No Gemini request recorded in this session yet.",
-                color = Color(0xFFB0BEC5)
+                color = colors.mutedInk
             )
         } else {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C))) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = colors.card),
+                border = BorderStroke(1.dp, colors.hairline)
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Set #${snapshot.setId} • Model: ${snapshot.modelId} • FPS: ${snapshot.samplingFps} • Res: ${snapshot.videoMediaResolution} • Thinking: ${snapshot.thinkingLevel} • Agentic: ${snapshot.agenticVideoMode}",
-                        color = Color(0xFF00E676),
+                        color = colors.success,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("inspector_metadata_line")
                     )
                     Text(
                         text = "TTFS: ${snapshot.timeToSummaryMs} ms • Total: ${snapshot.totalLatencyMs} ms • Tokens(in/out/thought/cached): ${snapshot.usageMetadata.promptTokenCount}/${snapshot.usageMetadata.candidatesTokenCount}/${snapshot.usageMetadata.thoughtsTokenCount}/${snapshot.usageMetadata.cachedContentTokenCount}",
-                        color = Color(0xFFB0BEC5),
+                        color = colors.mutedInk,
                         fontSize = 12.sp
                     )
                     Text(
                         text = "Keyframes (${snapshot.keyframeSummaries.size}): ${snapshot.keyframeSummaries.joinToString(", ")}",
-                        color = Color(0xFF80CBC4),
+                        color = colors.info,
                         fontSize = 12.sp
                     )
-                    HorizontalDivider(color = Color(0xFF374151))
-                    Text("Dynamic User Context Text:", color = Color(0xFFFFB300), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    HorizontalDivider(color = colors.hairline)
+                    Text("Dynamic User Context Text:", color = colors.warning, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text(
                         text = snapshot.dynamicPromptText,
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
                     )
-                    HorizontalDivider(color = Color(0xFF374151))
-                    Text("Redacted Request JSON Preview:", color = Color(0xFFFFB300), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    HorizontalDivider(color = colors.hairline)
+                    Text("Redacted Request JSON Preview:", color = colors.warning, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text(
                         text = snapshot.redactedRequestPreviewJson.take(2400),
-                        color = Color(0xFFD1D5DB),
+                        color = colors.ink,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.testTag("inspector_redacted_request")
                     )
-                    HorizontalDivider(color = Color(0xFF374151))
-                    Text("Raw Model Response:", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    HorizontalDivider(color = colors.hairline)
+                    Text("Raw Model Response:", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text(
                         text = snapshot.rawResponseText.take(2400),
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.testTag("inspector_raw_response")
                     )
                     if (!snapshot.schemaFailedRawOutput.isNullOrBlank()) {
-                        Text("Schema Failure Output (GEM-4):", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Schema Failure Output (GEM-4):", color = colors.danger, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Text(
                             text = snapshot.schemaFailedRawOutput,
-                            color = Color(0xFFFF8A80),
+                            color = colors.danger,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
@@ -271,6 +279,7 @@ fun GroundTruthLabelScreen(
         }
     }
 
+    val colors = LocalFormCoachColors.current
     val verdicts = remember(report?.id) { mutableStateMapOf<Int, IssueJudgeVerdict>() }
     var actionabilitySlider by rememberSaveable { mutableFloatStateOf(4f) }
 
@@ -291,7 +300,7 @@ fun GroundTruthLabelScreen(
                 text = "Blind Ground-Truth Labeler (DEV-8)",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
+                color = colors.ink,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             OutlinedButton(onClick = onBack, modifier = Modifier.testTag("btn_gt_back")) {
@@ -299,11 +308,14 @@ fun GroundTruthLabelScreen(
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631))) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.card),
+            border = BorderStroke(1.dp, colors.hairline)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Step 1: Blind Per-Rep Labeling (Model Report Hidden Until Saved)",
-                    color = Color(0xFFFFB300),
+                    color = colors.warning,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
@@ -320,7 +332,7 @@ fun GroundTruthLabelScreen(
                     }
                 }
 
-                Text("Faults Present on Rep #$selectedRepNum (empty = clean rep):", color = Color.White, fontSize = 13.sp)
+                Text("Faults Present on Rep #$selectedRepNum (empty = clean rep):", color = colors.ink, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (fId in candidateFaultIds) {
                         val active = fId in selectedFaults
@@ -337,7 +349,7 @@ fun GroundTruthLabelScreen(
 
                 Text(
                     text = "Max Severity (0=Clean .. 3=Severe): ${severitySlider.roundToInt()}",
-                    color = Color.White,
+                    color = colors.ink,
                     fontSize = 13.sp
                 )
                 Slider(
@@ -360,7 +372,7 @@ fun GroundTruthLabelScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Deliberate Exaggerated Fault Set (Section 19d)", color = Color.White, fontSize = 13.sp)
+                    Text("Deliberate Exaggerated Fault Set (Section 19d)", color = colors.ink, fontSize = 13.sp)
                     Switch(
                         checked = isDeliberate,
                         onCheckedChange = { isDeliberate = it },
@@ -397,30 +409,36 @@ fun GroundTruthLabelScreen(
         }
 
         if (!blindLockReleased) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C))) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = colors.card),
+                border = BorderStroke(1.dp, colors.hairline)
+            ) {
                 Text(
                     text = "Model debrief is hidden until at least one rep's blind ground-truth label is saved (DEV-8 anti-anchoring).",
-                    color = Color(0xFFB0BEC5),
+                    color = colors.mutedInk,
                     modifier = Modifier.padding(14.dp).testTag("txt_blind_locked")
                 )
             }
         } else {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C))) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = colors.card),
+                border = BorderStroke(1.dp, colors.hairline)
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Step 2: Post-Reveal Model Issue Verdict & Actionability (Section 19 c, g)",
-                        color = Color(0xFF00E676),
+                        color = colors.success,
                         fontWeight = FontWeight.Bold
                     )
                     if (modelIssues.isEmpty()) {
-                        Text("Model reported 0 issues on this set.", color = Color.White)
+                        Text("Model reported 0 issues on this set.", color = colors.ink)
                     } else {
                         modelIssues.forEachIndexed { idx, issue ->
                             val chosen = verdicts[idx] ?: IssueJudgeVerdict.RIGHT
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = "Issue #${idx + 1}: ${issue.id} — ${issue.title} (Reps ${issue.reps})",
-                                    color = Color.White,
+                                    color = colors.ink,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp
                                 )
@@ -440,7 +458,7 @@ fun GroundTruthLabelScreen(
 
                     Text(
                         text = "Actionability Rating (1–5): ${actionabilitySlider.roundToInt()}",
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 13.sp
                     )
                     Slider(
@@ -482,7 +500,7 @@ fun GroundTruthLabelScreen(
                     if (!exportedBundlePath.isNullOrBlank()) {
                         Text(
                             text = "Exported Corpus Bundle: $exportedBundlePath",
-                            color = Color(0xFF00E5FF),
+                            color = colors.info,
                             fontSize = 12.sp,
                             modifier = Modifier.testTag("txt_exported_corpus_bundle")
                         )
