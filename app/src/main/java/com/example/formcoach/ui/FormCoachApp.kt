@@ -1857,17 +1857,31 @@ fun FramingAndActiveSetScreen(
         }
     }
 
-    fun stopRecordingAndAnalyze() {
+    fun stopRecordingAndAnalyze(
+        endReason: String = "SET_END_MANUAL",
+        endDetail: String = "button"
+    ) {
         voiceCountdownRemaining = 0
         val wasRecording = isRecordingSessionActive
         isRecordingSessionActive = false
+        val stopCue = if (endReason == "SET_END_AUTO") {
+            CueLibrary.RECORDING_AUTO_STOP_CUE
+        } else {
+            CueLibrary.RECORDING_STOP_CUE
+        }
         if (wasRecording) {
-            speakSystemCueIfAudible(CueLibrary.RECORDING_STOP_CUE)
+            runCatching { android.util.Log.i("FormCoach", "stopRecordingAndAnalyze reason=$endReason detail=$endDetail") }
+            speakSystemCueIfAudible(stopCue)
         }
         val camRef = activeCameraSourceRef
         val outFile = liveOutputFile
         val endTs = latestOutcome?.smoothedFrame?.timestampMs ?: 0L
-        val summary = liveSession.triggerManualEndSet(endTs)
+        val summary = liveSession.triggerManualEndSet(
+            currentTimestampMs = endTs,
+            endReasonEvent = if (wasRecording) endReason else null,
+            endReasonText = stopCue,
+            endReasonDetail = endDetail
+        )
         val collectedCopy = liveCollectedFrames.toList()
         if (useLiveCameraSource && camRef != null) {
             if (onFinishLiveSummary != null && (summary.recordedFrames.isNotEmpty() || outFile != null)) {
@@ -1930,7 +1944,8 @@ fun FramingAndActiveSetScreen(
                 }
                 VoiceCommand.END_SET -> {
                     if (isRecordingSessionActive || voiceCountdownRemaining > 0) {
-                        stopRecordingAndAnalyze()
+                        val matched = voiceCommandSource?.lastMatchedTranscript.orEmpty()
+                        stopRecordingAndAnalyze("SET_END_VOICE", "transcript=$matched")
                     }
                 }
                 VoiceCommand.CHECK_CAMERA -> {
@@ -2098,9 +2113,9 @@ fun FramingAndActiveSetScreen(
                                 }
                             }
                         }
-                        if (out.shouldStopRecording && setupState.autoEndSetEnabled && !autoEndedAlready) {
+                        if (out.shouldStopRecording && latestAppSettings.autoEndSetEnabled && !autoEndedAlready) {
                             autoEndedAlready = true
-                            stopRecordingAndAnalyze()
+                            stopRecordingAndAnalyze("SET_END_AUTO", "idle_or_walkoff")
                         }
                     }
                 }
@@ -2792,11 +2807,15 @@ fun FramingAndActiveSetScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text("Auto-stop when you step away", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("Ends recording automatically ~2s after you finish and step away", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                val walkOffSecLabel = String.format(java.util.Locale.US, "%.1f", thresholds.segWalkOffIdleSec).removeSuffix(".0")
+                                Text("Ends recording automatically ~${walkOffSecLabel}s after you finish and step away", color = Color(0xFF94A3B8), fontSize = 12.sp)
                             }
                             Switch(
-                                checked = setupState.autoEndSetEnabled,
-                                onCheckedChange = { enabled -> onUpdateSetup { it.copy(autoEndSetEnabled = enabled) } },
+                                checked = appSettings.autoEndSetEnabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdateAppSettings { it.copy(autoEndSetEnabled = enabled) }
+                                    onUpdateSetup { it.copy(autoEndSetEnabled = enabled) }
+                                },
                                 modifier = Modifier.testTag("switch_auto_end_set")
                             )
                         }
@@ -3759,9 +3778,20 @@ fun PostSetReviewScreen(
                         clipStartRawMs,
                         clipEndRawMs,
                         countOnlyReps,
+                        setEnt.aiLifterBoxJson,
                         thresholds
                     ) {
                         value = withContext(Dispatchers.Default) {
+                            val lifterBox = setEnt.aiLifterBoxJson?.let { raw ->
+                                runCatching {
+                                    json.decodeFromString(
+                                        com.example.formcoach.core.gemini.LifterBoxDto.serializer(),
+                                        raw
+                                    )
+                                }.getOrNull()?.takeIf { it.isUsable() }?.let {
+                                    com.example.formcoach.core.overlay.NormalizedBox(it.left, it.top, it.right, it.bottom)
+                                }
+                            }
                             FilmingCueCalculator.compute(
                                 frames = playbackFrames,
                                 liftType = reviewLiftType,
@@ -3769,7 +3799,8 @@ fun PostSetReviewScreen(
                                 windowStartMs = clipStartRawMs,
                                 windowEndMs = clipEndRawMs,
                                 countedReps = countOnlyReps,
-                                thresholds = thresholds
+                                thresholds = thresholds,
+                                lifterBox = lifterBox
                             )
                         }
                     }

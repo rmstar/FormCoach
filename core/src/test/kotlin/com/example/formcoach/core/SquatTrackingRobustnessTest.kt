@@ -344,6 +344,7 @@ class SquatTrackingRobustnessTest {
     fun `new limits are surfaced in Settings`() {
         listOf(
             "segGlitchMaxDeviationToTorso", "segGlitchNeighborFrames", "segGlitchWindowSec",
+            "segMaxPoseJumpToFrameWidth", "segPoseReacquireHoldFrames", "segWalkOffIdleSec", "segWalkOffDropoutFrames",
             "segFailedRepMinDropFraction", "segTopReversalMinTopSec", "segTopReversalMinTopFrames", "segSpeedSettleAfterLossSec",
             "segPoorTrackingLostFraction", "segPoorTrackingMaxGapSec"
         ).forEach { key ->
@@ -351,5 +352,114 @@ class SquatTrackingRobustnessTest {
             assertTrue("$key is surfaced in Settings", descriptor != null && descriptor.section == "Segmentation")
             assertEquals(ThresholdConfig.DEFAULTS.toMap().getValue(key) * 2.0, ThresholdConfig.DEFAULTS.withOverride(key, ThresholdConfig.DEFAULTS.toMap().getValue(key) * 2.0).toMap().getValue(key), 1e-9)
         }
+        assertEquals(0.25, ThresholdConfig.DEFAULTS.segMaxPoseJumpToFrameWidth, 1e-9)
+        assertEquals(6.0, ThresholdConfig.DEFAULTS.segPoseReacquireHoldFrames, 1e-9)
+        assertEquals(4.5, ThresholdConfig.DEFAULTS.segWalkOffIdleSec, 1e-9)
+        assertEquals(120.0, ThresholdConfig.DEFAULTS.segWalkOffDropoutFrames, 1e-9)
+    }
+
+    @Test
+    fun `M_TRK2 AnchorJumpFilter drops brief far-away upright bursts, re-acquires sustained moves, and supports disable`() {
+        fun shiftX(f: PoseFrame, dx: Double) = f.copy(imageLandmarks = f.imageLandmarks.map { it.copy(x = it.x + dx) })
+        fun hideFarSide(f: PoseFrame) = f.copy(
+            imageLandmarks = f.imageLandmarks.mapIndexed { idx, lm ->
+                if (idx == LandmarkIndex.RIGHT_HIP.index || idx == LandmarkIndex.RIGHT_SHOULDER.index) {
+                    lm.copy(visibility = 0.0)
+                } else lm
+            }
+        )
+        fun hideShoulders(f: PoseFrame) = f.copy(
+            imageLandmarks = f.imageLandmarks.mapIndexed { idx, lm ->
+                if (idx == LandmarkIndex.LEFT_SHOULDER.index || idx == LandmarkIndex.RIGHT_SHOULDER.index) {
+                    lm.copy(visibility = 0.0)
+                } else lm
+            }
+        )
+
+        val filter = PoseGlitchFilter.AnchorJumpFilter()
+        val base = clean[10]
+        // Single stray frame at t=0 followed by a blank does not lock the anchor onto the background
+        assertEquals(1, filter.filter(shiftX(base, -0.48)).numPosesDetected)
+        assertEquals(0, filter.filter(lost(base)).numPosesDetected)
+        assertEquals(1, filter.filter(shiftX(base, -0.48)).numPosesDetected)
+        // Lock anchor on the real lifter (6 consecutive frames)
+        repeat(6) { assertEquals(1, filter.filter(base).numPosesDetected) }
+
+        // Isolated 1-frame and 3-frame bursts on a far-away rack upright (even side-on with hidden far hip/shoulder)
+        // are suppressed as no-pose
+        assertEquals(0, filter.filter(hideFarSide(shiftX(base, -0.48))).numPosesDetected)
+        assertEquals(0, filter.filter(lost(base)).numPosesDetected)
+        repeat(3) { assertEquals(0, filter.filter(hideShoulders(shiftX(base, -0.48))).numPosesDetected) }
+        // Jumping to a different third location resets the pending run
+        assertEquals(0, filter.filter(shiftX(base, +0.40)).numPosesDetected)
+        // Returning to the real lifter resets pending without dropping
+        assertEquals(1, filter.filter(base).numPosesDetected)
+
+        // A sustained move (6 consecutive frames) re-acquires the anchor on the 6th frame
+        repeat(5) { assertEquals(0, filter.filter(shiftX(base, -0.48)).numPosesDetected) }
+        assertEquals(1, filter.filter(shiftX(base, -0.48)).numPosesDetected)
+        assertEquals(1, filter.filter(shiftX(base, -0.48)).numPosesDetected)
+
+        // Setting either threshold to 0 disables filtering
+        val disabled = PoseGlitchFilter.AnchorJumpFilter(ThresholdConfig.DEFAULTS.withOverride("segMaxPoseJumpToFrameWidth", 0.0))
+        repeat(8) { disabled.filter(base) }
+        assertEquals(1, disabled.filter(shiftX(base, -0.48)).numPosesDetected)
+        val disabledHold = PoseGlitchFilter.AnchorJumpFilter(ThresholdConfig.DEFAULTS.withOverride("segPoseReacquireHoldFrames", 0.0))
+        repeat(8) { disabledHold.filter(base) }
+        assertEquals(1, disabledHold.filter(shiftX(base, -0.48)).numPosesDetected)
+    }
+
+    @Test
+    fun `M_TRK2 OHP walk-off obeys named 4_5s and 120-frame grace period and set-end reason is logged`() {
+        val ohpSpec = SyntheticSetSpec(liftType = LiftType.OVERHEAD_PRESS, repCount = 1, leadInSec = 1.0, leadOutSec = 0.2)
+        val ohpFrames = SyntheticLiftGenerator.generateRawFrames(ohpSpec)
+        val last = ohpFrames.last()
+        fun dropoutAfter(count: Int, stepMs: Long = 33L): List<PoseFrame> =
+            (1..count).map { k ->
+                lost(last).copy(frameIndex = last.frameIndex + k, timestampMs = last.timestampMs + k * stepMs)
+            }
+
+        // 2.0 s (61 frames) dropout does NOT cut off OHP under default 4.5 s / 120 frames
+        val shortDrop = SetLocalizer.localizeAndSegment(
+            ohpFrames + dropoutAfter(61),
+            LiftType.OVERHEAD_PRESS,
+            ohpSpec.anthropometry.heightCm,
+            overrideScalePxPerCm = ohpSpec.scalePxPerCm
+        )
+        assertEquals(1, shortDrop.stateMachineSnapshot.repCount)
+        assertTrue("2.0 s dropout must not end OHP set", shortDrop.stateMachineSnapshot.state != SetState.SET_END)
+
+        // Overriding to 2.0 s / 30 frames restores the shorter stop
+        val shortCfg = ThresholdConfig.DEFAULTS
+            .withOverride("segWalkOffIdleSec", 2.0)
+            .withOverride("segWalkOffDropoutFrames", 30.0)
+        val legacyShort = SetLocalizer.localizeAndSegment(
+            ohpFrames + dropoutAfter(65),
+            LiftType.OVERHEAD_PRESS,
+            ohpSpec.anthropometry.heightCm,
+            overrideScalePxPerCm = ohpSpec.scalePxPerCm,
+            thresholds = shortCfg
+        )
+        assertEquals(SetState.SET_END, legacyShort.stateMachineSnapshot.state)
+
+        // 4.6 s (145 frames) dropout DOES end OHP under defaults
+        val longDrop = SetLocalizer.localizeAndSegment(
+            ohpFrames + dropoutAfter(145),
+            LiftType.OVERHEAD_PRESS,
+            ohpSpec.anthropometry.heightCm,
+            overrideScalePxPerCm = ohpSpec.scalePxPerCm
+        )
+        assertEquals(SetState.SET_END, longDrop.stateMachineSnapshot.state)
+
+        // Distinct auto-stop cue is pre-cached and set-end markers are labeled and logged when passed
+        assertTrue(com.example.formcoach.core.cues.CueLibrary.RECORDING_AUTO_STOP_CUE in com.example.formcoach.core.cues.CueLibrary.allCacheablePhrases())
+        assertEquals("Auto-stopped set", com.example.formcoach.core.rules.FaultDisplayNames.titleFor("SET_END_AUTO"))
+        assertEquals("Voice command: end set", com.example.formcoach.core.rules.FaultDisplayNames.titleFor("SET_END_VOICE"))
+        assertEquals("Ended set manually", com.example.formcoach.core.rules.FaultDisplayNames.titleFor("SET_END_MANUAL"))
+        val session = com.example.formcoach.core.live.LiveCoachingSession(LiftType.OVERHEAD_PRESS)
+        val summary = session.triggerManualEndSet(10_218L, "SET_END_AUTO", "Auto-stopped.", "idle_or_walkoff")
+        val marker = summary.cueLogs.single { it.faultIdOrEvent == "SET_END_AUTO" }
+        assertEquals("idle_or_walkoff", marker.triggerValues)
+        assertFalse(marker.spoken)
     }
 }

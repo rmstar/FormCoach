@@ -266,4 +266,38 @@ class FilmingCueCalculatorTest {
         val padded = squatCue(frames)!!.lastSeenBox
         assertTrue(padded.height > tight.height)
     }
+
+    @Test
+    fun `M_TRK2 rejects brief far-away upright bursts and boxes disjoint from lifterBox`() {
+        // 1. Set-167 pattern: real lifter at start, then blackout with isolated 1-frame and 3-frame bursts at dx = -0.48
+        val bursts = squat.take(180).mapIndexed { i, f ->
+            when {
+                i < 50 -> f
+                i in listOf(68, 110, 115, 134, 135, 136, 139, 140) -> f.movedBy(dx = -0.48)
+                else -> f.lost()
+            }
+        }
+        assertNull("Isolated fake-upright bursts must never produce a filming cue", squatCue(bursts))
+
+        // 2. Sustained fake-upright bursts (>= 6 frames) are still rejected when lifterBox points at the real lifter
+        val sustainedFake = squat.take(220).mapIndexed { i, f ->
+            when {
+                i < 50 -> f
+                i in 70..89 -> f.movedBy(dx = -0.48)
+                i in 130..159 -> f.movedBy(dx = -0.48)
+                else -> f.lost()
+            }
+        }
+        val realBox = com.example.formcoach.core.overlay.NormalizedBox(left = 0.35, top = 0.15, right = 0.70, bottom = 0.90)
+        assertNull(
+            "Fake upright disjoint from lifterBox must be rejected",
+            FilmingCueCalculator.compute(sustainedFake, LiftType.OVERHEAD_PRESS, side, lifterBox = realBox)
+        )
+
+        // 3. A genuine hidden stretch on the real lifter overlapping lifterBox is still reported
+        val genuine = squat.lostBetween(100, 160)
+        assertNotNull(
+            FilmingCueCalculator.compute(genuine, LiftType.BACK_SQUAT, side, lifterBox = realBox)
+        )
+    }
 }

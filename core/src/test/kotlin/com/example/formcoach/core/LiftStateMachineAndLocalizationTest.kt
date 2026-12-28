@@ -172,7 +172,7 @@ class LiftStateMachineAndLocalizationTest {
     }
 
     @Test
-    fun `lifter stepping toward phone out of full-body view after completing reps auto-ends set within 2 seconds`() {
+    fun `lifter stepping toward phone out of full-body view after completing reps auto-ends set after 4_5s walk-off window`() {
         val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 2, leadOutSec = 0.2)
         val repFrames = SyntheticLiftGenerator.generateRawFrames(spec)
         val sm = LiftStateMachine(
@@ -184,17 +184,28 @@ class LiftStateMachineAndLocalizationTest {
         assertEquals(2, sm.snapshot().repCount)
 
         // Simulate lifter walking close to phone to check screen (legs cropped below y > 1.05 so fullBodyVisible == false,
-        // while torso/hips remain visible so numPosesDetected == 1)
+        // while torso/hips remain visible so numPosesDetected == 1). Under M_TRK2 (segWalkOffIdleSec = 4.5,
+        // segWalkOffDropoutFrames = 120), a brief ~2 s dropout stays active and auto-end fires after ~4.5 s / 120 frames.
         val lastFrame = repFrames.last()
         val croppedLandmarks = lastFrame.imageLandmarks.map { lm ->
             lm.copy(y = (lm.y + 0.35).coerceAtMost(1.25))
         }
         var snap = sm.snapshot()
-        for (i in 1..40) {
+        for (i in 1..60) {
             snap = sm.processFrame(
                 lastFrame.copy(
                     frameIndex = lastFrame.frameIndex + i,
-                    timestampMs = lastFrame.timestampMs + i * 66L,
+                    timestampMs = lastFrame.timestampMs + i * 33L,
+                    imageLandmarks = croppedLandmarks
+                )
+            )
+        }
+        assertTrue("2.0 s dropout must not end the set early", snap.state != SetState.SET_END)
+        for (i in 61..145) {
+            snap = sm.processFrame(
+                lastFrame.copy(
+                    frameIndex = lastFrame.frameIndex + i,
+                    timestampMs = lastFrame.timestampMs + i * 33L,
                     imageLandmarks = croppedLandmarks
                 )
             )

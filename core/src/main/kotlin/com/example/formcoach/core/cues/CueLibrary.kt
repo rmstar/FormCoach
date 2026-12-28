@@ -23,6 +23,7 @@ object CueLibrary {
     const val SET_READY_CUE = "Set."
     const val RECORDING_START_CUE = "Recording."
     const val RECORDING_STOP_CUE = "Done."
+    const val RECORDING_AUTO_STOP_CUE = "Auto-stopped."
     const val CLEAN_REP_CUE = "Good."
     const val IMPROVED_REP_CUE = "Better."
     const val MISSED_REP_END_SET_NOTE = "Logged a missed rep"
@@ -467,6 +468,7 @@ object CueLibrary {
             SET_READY_CUE,
             RECORDING_START_CUE,
             RECORDING_STOP_CUE,
+            RECORDING_AUTO_STOP_CUE,
             CLEAN_REP_CUE,
             IMPROVED_REP_CUE,
             MISSED_REP_END_SET_NOTE,

@@ -175,6 +175,8 @@ data class ModelAndAppSettings(
     val squatDepthMode: SquatDepthMode = SquatDepthMode.COMPETITION,
     val postRepEnrichmentEnabled: Boolean = false,
     val voiceCommandsEnabled: Boolean = false,
+    /** SEG-4 (M_TRK2): independent toggle to auto-stop recording after a completed rep + walk-off. */
+    val autoEndSetEnabled: Boolean = true,
     val disclaimerAcknowledged: Boolean = false,
     val tokenCalibrationMultiplier: Double = 1.0,
     val evaluationGcsBucketUri: String = DEFAULT_EVAL_GCS_BUCKET_URI,
@@ -589,6 +591,27 @@ data class SegmentationRefinementThresholds(
      * skeleton flips at 0.73–0.98 vs <= 0.37 on real deep RDLs) and are dropped before smoothing both live and offline.
      */
     val segGlitchMaxTorsoInvertSin: Double = 0.55,
+    /**
+     * POSE-13 (M_TRK2): maximum normalized 2D jump (0..1 frame coordinates) of the torso center from an
+     * established lifter anchor before the pose is treated as a possible background-object teleport and must
+     * hold for [segPoseReacquireHoldFrames] consecutive frames (`0.0` disables).
+     */
+    val segMaxPoseJumpToFrameWidth: Double = 0.25,
+    /**
+     * POSE-13 (M_TRK2): consecutive tracked frames near one spot required to lock the initial lifter anchor or
+     * re-acquire it after a jump larger than [segMaxPoseJumpToFrameWidth] (`0.0` disables).
+     */
+    val segPoseReacquireHoldFrames: Double = 6.0,
+    /**
+     * SEG-4 (M_TRK2): minimum idle/dropout duration (seconds) after a completed rep before walk-away or
+     * walk-off ends the set (uniform across all lifts).
+     */
+    val segWalkOffIdleSec: Double = 4.5,
+    /**
+     * SEG-4 (M_TRK2): consecutive walk-away or dropout frames after a completed rep before walk-off ends the
+     * set (uniform across all lifts).
+     */
+    val segWalkOffDropoutFrames: Double = 120.0,
     /**
      * SEG-7 failed squat rep: the hips must drop back by at least this fraction of the height they had risen
      * out of the bottom. A small dip at the sticking point (or tracking jitter) is not a failed rep.
@@ -1278,6 +1301,10 @@ data class ThresholdConfig(
         "segGlitchNeighborFrames" to segGlitchNeighborFrames,
         "segGlitchWindowSec" to segGlitchWindowSec,
         "segGlitchMaxTorsoInvertSin" to segGlitchMaxTorsoInvertSin,
+        "segMaxPoseJumpToFrameWidth" to segMaxPoseJumpToFrameWidth,
+        "segPoseReacquireHoldFrames" to segPoseReacquireHoldFrames,
+        "segWalkOffIdleSec" to segWalkOffIdleSec,
+        "segWalkOffDropoutFrames" to segWalkOffDropoutFrames,
         "segFailedRepMinDropFraction" to segFailedRepMinDropFraction,
         "segMissedRepMinTravelFraction" to segMissedRepMinTravelFraction,
         "segMissedRepMinRiseFraction" to segMissedRepMinRiseFraction,
@@ -1491,6 +1518,10 @@ data class ThresholdConfig(
     val segGlitchNeighborFrames: Double get() = segRefinement.segGlitchNeighborFrames
     val segGlitchWindowSec: Double get() = segRefinement.segGlitchWindowSec
     val segGlitchMaxTorsoInvertSin: Double get() = segRefinement.segGlitchMaxTorsoInvertSin
+    val segMaxPoseJumpToFrameWidth: Double get() = segRefinement.segMaxPoseJumpToFrameWidth
+    val segPoseReacquireHoldFrames: Double get() = segRefinement.segPoseReacquireHoldFrames
+    val segWalkOffIdleSec: Double get() = segRefinement.segWalkOffIdleSec
+    val segWalkOffDropoutFrames: Double get() = segRefinement.segWalkOffDropoutFrames
     val segFailedRepMinDropFraction: Double get() = segRefinement.segFailedRepMinDropFraction
     val segMissedRepMinTravelFraction: Double get() = segRefinement.segMissedRepMinTravelFraction
     val segMissedRepMinRiseFraction: Double get() = segRefinement.segMissedRepMinRiseFraction
@@ -1838,6 +1869,10 @@ data class ThresholdConfig(
                     segGlitchNeighborFrames = map["segGlitchNeighborFrames"] ?: d.segRefinement.segGlitchNeighborFrames,
                     segGlitchWindowSec = map["segGlitchWindowSec"] ?: d.segRefinement.segGlitchWindowSec,
                     segGlitchMaxTorsoInvertSin = map["segGlitchMaxTorsoInvertSin"] ?: d.segRefinement.segGlitchMaxTorsoInvertSin,
+                    segMaxPoseJumpToFrameWidth = map["segMaxPoseJumpToFrameWidth"] ?: d.segRefinement.segMaxPoseJumpToFrameWidth,
+                    segPoseReacquireHoldFrames = map["segPoseReacquireHoldFrames"] ?: d.segRefinement.segPoseReacquireHoldFrames,
+                    segWalkOffIdleSec = map["segWalkOffIdleSec"] ?: d.segRefinement.segWalkOffIdleSec,
+                    segWalkOffDropoutFrames = map["segWalkOffDropoutFrames"] ?: d.segRefinement.segWalkOffDropoutFrames,
                     segFailedRepMinDropFraction = map["segFailedRepMinDropFraction"] ?: d.segRefinement.segFailedRepMinDropFraction,
                     segMissedRepMinTravelFraction = map["segMissedRepMinTravelFraction"]
                         ?: d.segRefinement.segMissedRepMinTravelFraction,

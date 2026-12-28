@@ -78,7 +78,10 @@ object FaultDisplayNames {
         "FRAMING_READY" to "Camera framed",
         "SET_READY" to "Setup ready",
         "POSITIVE_BETTER" to "Improved rep",
-        "POSITIVE_GOOD" to "Clean rep"
+        "POSITIVE_GOOD" to "Clean rep",
+        "SET_END_AUTO" to "Auto-stopped set",
+        "SET_END_VOICE" to "Voice command: end set",
+        "SET_END_MANUAL" to "Ended set manually"
     )
 
     fun toSentenceCase(raw: String): String {

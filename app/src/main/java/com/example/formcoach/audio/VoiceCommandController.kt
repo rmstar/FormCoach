@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.formcoach.core.voice.VoiceCommand
 import com.example.formcoach.core.voice.VoiceCommandContextState
@@ -33,6 +34,8 @@ interface VoiceCommandSource {
     val commandsFlow: SharedFlow<VoiceCommand>
     val isActivelyListeningFlow: StateFlow<Boolean>
     val activeContextStateFlow: StateFlow<VoiceCommandContextState>
+    /** M_TRK2: raw transcript (+ partial/final rank) that produced the most recent emitted command. */
+    val lastMatchedTranscript: String? get() = null
 
     fun updateListeningState(
         voiceCommandsEnabled: Boolean,
@@ -54,6 +57,8 @@ class FakeVoiceCommandSource : VoiceCommandSource {
     override val activeContextStateFlow: StateFlow<VoiceCommandContextState> = _contextState.asStateFlow()
 
     private var currentEnabled: Boolean = false
+    override var lastMatchedTranscript: String? = null
+        private set
 
     override fun updateListeningState(
         voiceCommandsEnabled: Boolean,
@@ -71,6 +76,7 @@ class FakeVoiceCommandSource : VoiceCommandSource {
             voiceCommandsEnabled = currentEnabled
         )
         if (parsed != null) {
+            lastMatchedTranscript = "$transcript [simulated]"
             _commandsFlow.tryEmit(parsed)
         }
         return parsed
@@ -105,6 +111,10 @@ class AndroidSpeechVoiceCommandController(
 
     @Volatile
     private var desiredEnabled: Boolean = false
+
+    @Volatile
+    override var lastMatchedTranscript: String? = null
+        private set
 
     private val restartRunnable = Runnable {
         if (VoiceCommandParser.isListeningAllowed(desiredEnabled, _contextState.value) &&
@@ -210,10 +220,11 @@ class AndroidSpeechVoiceCommandController(
         runCatching { recognizer?.cancel() }
     }
 
-    private fun tryEmitMatches(candidates: List<String>?): Boolean {
+    private fun tryEmitMatches(candidates: List<String>?, fromPartial: Boolean): Boolean {
         if (candidates.isNullOrEmpty()) return false
         val nowElapsed = SystemClock.elapsedRealtime()
-        for (candidate in candidates) {
+        val kind = if (fromPartial) "partial" else "final"
+        for ((idx, candidate) in candidates.withIndex()) {
             val cmd = VoiceCommandParser.parseTranscript(
                 rawTranscript = candidate,
                 contextState = _contextState.value,
@@ -224,6 +235,8 @@ class AndroidSpeechVoiceCommandController(
                 if (!isDuplicateCooldown) {
                     lastEmittedCommand = cmd
                     lastEmittedAtElapsedMs = nowElapsed
+                    lastMatchedTranscript = "$candidate [$kind #$idx]"
+                    runCatching { Log.i("FormCoachVoice", "Matched $cmd from \"$candidate\" ($kind #$idx)") }
                     _commandsFlow.tryEmit(cmd)
                 }
                 return true
@@ -245,7 +258,7 @@ class AndroidSpeechVoiceCommandController(
 
         override fun onPartialResults(partialResults: Bundle?) {
             val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            if (tryEmitMatches(partials)) {
+            if (tryEmitMatches(partials, fromPartial = true)) {
                 // Command already recognized from partial speech (critical when background gym music delays VAD end-of-speech);
                 // cycle cleanly into a fresh session after cooldown.
                 sessionInFlight = false
@@ -257,7 +270,7 @@ class AndroidSpeechVoiceCommandController(
         override fun onResults(results: Bundle?) {
             sessionInFlight = false
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            tryEmitMatches(matches)
+            tryEmitMatches(matches, fromPartial = false)
             scheduleRestartIfStillAllowed(delayMs = 250L)
         }
 

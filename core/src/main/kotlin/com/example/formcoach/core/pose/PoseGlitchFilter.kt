@@ -89,14 +89,82 @@ object PoseGlitchFilter {
         thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
         liftType: LiftType? = null
     ): List<PoseFrame> {
-        val uprightCleaned = if (liftType != null) {
-            frames.map { dropStandingGlitch(it, liftType, thresholds) }
-        } else {
-            frames
+        val anchorFilter = AnchorJumpFilter(thresholds)
+        var changed = false
+        val preCleaned = ArrayList<PoseFrame>(frames.size)
+        for (frame in frames) {
+            val upright = if (liftType != null) dropStandingGlitch(frame, liftType, thresholds) else frame
+            val anchored = anchorFilter.filter(upright)
+            if (anchored !== frame) changed = true
+            preCleaned += anchored
         }
-        val glitchIndices = glitchFrameIndices(uprightCleaned, thresholds)
-        if (glitchIndices.isEmpty()) return uprightCleaned
-        return uprightCleaned.mapIndexed { i, frame -> if (i in glitchIndices) frame.asNoPose() else frame }
+        val base = if (changed) preCleaned else frames
+        val glitchIndices = glitchFrameIndices(base, thresholds)
+        if (glitchIndices.isEmpty()) return base
+        return base.mapIndexed { i, frame -> if (i in glitchIndices) frame.asNoPose() else frame }
+    }
+
+    /**
+     * POSE-13 (M_TRK2): Streaming/offline spatial anchor filter. Once `segPoseReacquireHoldFrames` consecutive
+     * tracked frames establish the lifter's torso center, any sudden jump beyond `segMaxPoseJumpToFrameWidth`
+     * (Euclidean distance in normalized 0..1 coordinates) is suppressed as no-pose until that many consecutive
+     * frames hold near the new spot. Rejects brief background-object hallucinations (e.g. a rack upright or
+     * cable trolley) without blocking a genuine continuous walk. Disabled when either threshold is `<= 0`.
+     */
+    class AnchorJumpFilter(private val thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS) {
+        private var anchorX: Double = 0.0
+        private var anchorY: Double = 0.0
+        private var anchorLocked: Boolean = false
+        private var anchorRunCount: Int = 0
+        private var pendingX: Double = 0.0
+        private var pendingY: Double = 0.0
+        private var pendingCount: Int = 0
+
+        fun filter(frame: PoseFrame): PoseFrame {
+            val maxJump = thresholds.segMaxPoseJumpToFrameWidth
+            val holdFrames = thresholds.segPoseReacquireHoldFrames.roundToInt()
+            if (maxJump <= 0.0 || holdFrames < 1) return frame
+            val center = relaxedTorsoCenter(frame, thresholds)
+            if (center == null) {
+                if (!anchorLocked) anchorRunCount = 0
+                pendingCount = 0
+                return frame
+            }
+            val (cx, cy) = center
+            if (!anchorLocked) {
+                if (anchorRunCount == 0 || hypot(cx - anchorX, cy - anchorY) <= maxJump) {
+                    anchorRunCount += 1
+                    if (anchorRunCount >= holdFrames) anchorLocked = true
+                } else {
+                    anchorRunCount = 1
+                }
+                anchorX = cx
+                anchorY = cy
+                return frame
+            }
+            if (hypot(cx - anchorX, cy - anchorY) <= maxJump) {
+                anchorX = cx
+                anchorY = cy
+                pendingCount = 0
+                return frame
+            }
+            if (pendingCount == 0 || hypot(cx - pendingX, cy - pendingY) <= maxJump) {
+                pendingX = cx
+                pendingY = cy
+                pendingCount += 1
+                if (pendingCount >= holdFrames) {
+                    anchorX = cx
+                    anchorY = cy
+                    pendingCount = 0
+                    return frame
+                }
+            } else {
+                pendingX = cx
+                pendingY = cy
+                pendingCount = 1
+            }
+            return frame.asNoPose()
+        }
     }
 
     fun glitchFrameIndices(
@@ -173,6 +241,23 @@ object PoseGlitchFilter {
             ),
             frameHeightPx = frame.frameHeightPx.toDouble()
         )
+    }
+
+    /** Uses any visible hip (and shoulder when visible) so side-on poses still yield a center. */
+    private fun relaxedTorsoCenter(frame: PoseFrame, thresholds: ThresholdConfig): Pair<Double, Double>? {
+        if (frame.numPosesDetected < 1) return null
+        val minVis = thresholds.minLandmarkVisibility
+        val hips = listOf(LandmarkIndex.LEFT_HIP, LandmarkIndex.RIGHT_HIP)
+            .map { frame.imageLandmark(it) }
+            .filter { it.visibility >= minVis }
+        if (hips.isEmpty()) return null
+        val hx = hips.map { it.x }.average()
+        val hy = hips.map { it.y }.average()
+        val shoulders = listOf(LandmarkIndex.LEFT_SHOULDER, LandmarkIndex.RIGHT_SHOULDER)
+            .map { frame.imageLandmark(it) }
+            .filter { it.visibility >= minVis }
+        if (shoulders.isEmpty()) return hx to hy
+        return ((hx + shoulders.map { it.x }.average()) * 0.5) to ((hy + shoulders.map { it.y }.average()) * 0.5)
     }
 
     private fun PoseFrame.asNoPose(): PoseFrame = copy(

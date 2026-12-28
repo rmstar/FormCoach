@@ -1826,8 +1826,8 @@ class LiftStateMachine(
         // camera view (e.g., walking away from the bar or walking right up to the phone so legs leave the frame)
         // for ~2 seconds, finish the set cleanly — without false-stopping on tight 95% framing between reps.
         if (completedReps.isNotEmpty()) {
-            val walkAwayFrameLimit = if (liftType == LiftType.BACK_SQUAT) 120 else 30
-            val walkAwayIdleLimitSec = if (liftType == LiftType.BACK_SQUAT) 4.5 else 2.0
+            val walkAwayFrameLimit = thresholds.segWalkOffDropoutFrames.roundToInt().coerceAtLeast(1)
+            val walkAwayIdleLimitSec = thresholds.segWalkOffIdleSec.coerceAtLeast(0.0)
             if (!isCoreLiftingBodyInFrame(frame) && !isLiftStartPosture(frame)) {
                 consecutiveWalkAwayFrames += 1
                 if (consecutiveWalkAwayFrames >= walkAwayFrameLimit && idleSec >= walkAwayIdleLimitSec) {
@@ -1859,8 +1859,8 @@ class LiftStateMachine(
         // rep must not end the set (SEG-4).
         val idleStartMs = if (currentState == SetState.REP) max(lastEnd, lastTrackedTimestampMs ?: lastEnd) else lastEnd
         val idleSec = (frame.timestampMs - idleStartMs) / 1000.0
-        val minDropoutFrames = if (liftType == LiftType.BACK_SQUAT) 120 else 30
-        val minIdleSec = if (liftType == LiftType.BACK_SQUAT) 4.5 else 2.0
+        val minDropoutFrames = thresholds.segWalkOffDropoutFrames.roundToInt().coerceAtLeast(1)
+        val minIdleSec = thresholds.segWalkOffIdleSec.coerceAtLeast(0.0)
         val betweenRepWalkOff = (currentState == SetState.PAUSE || currentState == SetState.SETUP) &&
             completedReps.isNotEmpty() &&
             consecutiveDropoutFrames >= minDropoutFrames &&

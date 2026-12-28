@@ -342,6 +342,7 @@ class FormCoachController(
             runCatching {
                 val persistedSettings = settingsRepository.getAppSettings()
                 val persistedThresholds = settingsRepository.getThresholds()
+                _setupState.value = _setupState.value.copy(autoEndSetEnabled = persistedSettings.autoEndSetEnabled)
                 val retention = StorageRetentionManager(context, database, clock)
                 _storageStatusState.value = retention.enforceRetentionAndEvaluateStorage(
                     appSettings = persistedSettings,

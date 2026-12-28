@@ -69,15 +69,17 @@ object FilmingCueCalculator {
          * shows the moment but does not name a rep number.
          */
         countedReps: Int? = null,
-        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
+        /** FB-3 / M_TRK2: when known (from AI review), reject candidate boxes outside the real lifter region. */
+        lifterBox: NormalizedBox? = null
     ): FilmingCue? {
         val inWindow = frames.filter {
             (windowStartMs == null || it.timestampMs >= windowStartMs) &&
                 (windowEndMs == null || it.timestampMs <= windowEndMs)
         }
         if (inWindow.size < 3) return null
-        // A skeleton drawn somewhere else for a frame is not a sighting of the lifter.
-        val cleaned = PoseGlitchFilter.dropGlitchFrames(inWindow, thresholds)
+        // A skeleton drawn somewhere else (or inverted/split on a standing lift) is not a sighting of the lifter.
+        val cleaned = PoseGlitchFilter.dropGlitchFrames(inWindow, thresholds, liftType)
         val minHiddenMs = (thresholds.ovlFilmingCueMinHiddenSec * 1000.0).roundToLong()
 
         return if (liftType == LiftType.BENCH_PRESS) {
@@ -91,6 +93,9 @@ object FilmingCueCalculator {
             longestHiddenStretch(cleaned, minHiddenMs, seen = { lifterSeen(it, nearSide, thresholds) }) { before, after ->
                 val box = bodyBox(before, thresholds) ?: return@longestHiddenStretch null
                 val boxAfter = bodyBox(after, thresholds) ?: return@longestHiddenStretch null
+                if (lifterBox != null && (!overlapsLifter(box, lifterBox) || !overlapsLifter(boxAfter, lifterBox))) {
+                    return@longestHiddenStretch null
+                }
                 // In about the same place before and after: hidden where they stood, not walked out of the picture.
                 val driftPx = hypot(
                     (box.centerX - boxAfter.centerX) * before.frameWidthPx,
@@ -199,6 +204,14 @@ object FilmingCueCalculator {
                 SideLandmarkIndices.shoulder(nearSide.opposite()),
                 thresholds
             ) != null
+
+    private fun overlapsLifter(candidate: NormalizedBox, lifterBox: NormalizedBox): Boolean {
+        val area = candidate.width * candidate.height
+        if (area <= 0.0) return false
+        val ix = (kotlin.math.min(candidate.right, lifterBox.right) - max(candidate.left, lifterBox.left)).coerceAtLeast(0.0)
+        val iy = (kotlin.math.min(candidate.bottom, lifterBox.bottom) - max(candidate.top, lifterBox.top)).coerceAtLeast(0.0)
+        return (ix * iy) / area >= 0.15
+    }
 
     private fun bodyBox(frame: PoseFrame, thresholds: ThresholdConfig): NormalizedBox? =
         paddedBox(frame, LandmarkIndex.values().toList(), thresholds)

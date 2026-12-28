@@ -148,6 +148,7 @@ class LiveCoachingSession(
     val mutedFaultIds: Set<String> = emptySet()
 ) {
     private val smoother = PoseFrameSmoother(thresholds)
+    private val anchorJumpFilter = PoseGlitchFilter.AnchorJumpFilter(thresholds)
     private val cueArbiter = CueArbiter(
         cueTimingMode = cueTimingMode,
         positiveReinforcementEnabled = positiveReinforcementEnabled,
@@ -276,19 +277,35 @@ class LiveCoachingSession(
     }
 
     /**
-     * SEG-4: Manual "End set" button.
+     * SEG-4: Manual, voice, or auto-end set completion.
      */
-    fun triggerManualEndSet(currentTimestampMs: Long): LiveCompletedSetSummary {
+    fun triggerManualEndSet(
+        currentTimestampMs: Long,
+        endReasonEvent: String? = null,
+        endReasonText: String = "",
+        endReasonDetail: String = ""
+    ): LiveCompletedSetSummary {
         flushSuppressedPendingPauseCueIfAny(currentTimestampMs, "set_ended_before_pause")
+        if (endReasonEvent != null) {
+            extraCueLogs += CueLogEntry(
+                timestampMs = currentTimestampMs,
+                faultIdOrEvent = endReasonEvent,
+                text = endReasonText,
+                triggerValues = endReasonDetail,
+                delivered = false,
+                suppressedReason = "set_end_marker"
+            )
+        }
         stateMachine.manualEndSet()
         emitMissedRepEndNoteIfAny(currentTimestampMs)
         return buildCompletedSetSummary()
     }
 
     fun processFrame(rawFrame: PoseFrame, currentPoseFps: Double = 30.0): LiveFrameOutcome {
-        // POSE-13: reject inverted torsos and contradictory press arms before One-Euro smoothing,
-        // while keeping the untouched rawFrame in recordedFrames (REC-4).
-        val frameForSmoothing = PoseGlitchFilter.dropStandingGlitch(rawFrame, liftType, thresholds)
+        // POSE-13: reject inverted torsos, contradictory press arms, and brief background-object pose teleports
+        // before One-Euro smoothing, while keeping the untouched rawFrame in recordedFrames (REC-4).
+        val upright = PoseGlitchFilter.dropStandingGlitch(rawFrame, liftType, thresholds)
+        val frameForSmoothing = anchorJumpFilter.filter(upright)
         val smoothed = smoother.smooth(frameForSmoothing)
         if (firstFrameMs == null) {
             firstFrameMs = smoothed.timestampMs

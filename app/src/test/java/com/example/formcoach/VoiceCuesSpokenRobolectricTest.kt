@@ -327,4 +327,36 @@ class VoiceCuesSpokenRobolectricTest {
         assertEquals(1, spokenColumns)
         helper.close()
     }
+
+    @Test
+    fun `M_TRK2 autoEndSetEnabled persists independently of voice commands and voice source records transcript`() = runBlocking {
+        val dsScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        try {
+            val ds = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(
+                scope = dsScope,
+                produceFile = { File(tempDir, "m_trk2_settings.preferences_pb") }
+            )
+            val repo = com.example.formcoach.data.settings.SettingsRepository(
+                ds,
+                com.example.formcoach.data.settings.InMemoryApiKeyStore()
+            )
+            assertTrue(repo.getAppSettings().autoEndSetEnabled)
+            repo.updateAppSettings { it.copy(autoEndSetEnabled = false, voiceCommandsEnabled = true) }
+            val updated = repo.getAppSettings()
+            assertFalse(updated.autoEndSetEnabled)
+            assertTrue(updated.voiceCommandsEnabled)
+            repo.updateAppSettings { it.copy(autoEndSetEnabled = true) }
+            assertTrue(repo.getAppSettings().autoEndSetEnabled)
+        } finally {
+            dsScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+
+        val voice = com.example.formcoach.audio.FakeVoiceCommandSource()
+        voice.updateListeningState(true, com.example.formcoach.core.voice.VoiceCommandContextState.PAUSE)
+        assertEquals(
+            com.example.formcoach.core.voice.VoiceCommand.END_SET,
+            voice.simulateSpokenTranscript("coach end set")
+        )
+        assertTrue(voice.lastMatchedTranscript!!.contains("coach end set"))
+    }
 }
