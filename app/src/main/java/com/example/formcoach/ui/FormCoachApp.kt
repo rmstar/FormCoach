@@ -251,12 +251,11 @@ enum class AppScreen {
 }
 
 /**
- * ADR 21 (`M_UX1` / `M_UX3`): `FRAMING_AND_ACTIVE_SET` always stays high-contrast dark for 3–4 m readability.
- * `POST_SET_REVIEW` stays on the dark palette temporarily until `M_UX4` replaces it.
+ * ADR 21 (`M_UX1`–`M_UX4`): Only `FRAMING_AND_ACTIVE_SET` uses high-contrast dark (for 3–4 m
+ * gym-floor readability). Every other screen uses the light Editorial Minimal shell.
  */
 internal fun AppScreen.usesDarkTheme(): Boolean =
-    this == AppScreen.FRAMING_AND_ACTIVE_SET ||
-        this == AppScreen.POST_SET_REVIEW
+    this == AppScreen.FRAMING_AND_ACTIVE_SET
 
 @Composable
 fun FormCoachApp(
@@ -2907,6 +2906,7 @@ fun PostSetReviewScreen(
     var showEffortSheet by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
     var showVariationPicker by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
     var showPlatePickerDialog by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
+    var showCompareRepsSheet by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf(false) }
     // Video tab Issues: selected issue/rep, exact moment to auto-pause on, and a pending seek for paused playback
     var selectedIssueKey by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf<String?>(null) }
     var selectedIssueRepNum by rememberSaveable(reviewState.setEntity?.id) { mutableStateOf<Int?>(null) }
@@ -3184,13 +3184,37 @@ fun PostSetReviewScreen(
         }
     }
 
+    val colors = LocalFormCoachColors.current
+    val hasLocalVideo = remember(reviewState.setEntity?.videoUri, isRobolectricTest, hasRealSetVideo) {
+        !reviewState.setEntity?.videoUri.isNullOrBlank() && (isRobolectricTest || hasRealSetVideo)
+    }
+    val baseTrimStartForReviewMs = (reviewState.setEntity?.trimmedStartMs ?: 0L).let { start ->
+        val end = reviewState.setEntity?.trimmedEndMs ?: 0L
+        if (end >= start) start.coerceAtLeast(0L) else 0L
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(colors.canvas)
             .imePadding()
             .padding(16.dp)
             .testTag("screen_post_set_review")
     ) {
+        if (reviewState.report?.safetyFlag == true && !fullscreenVideo) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = colors.danger),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).testTag("banner_safety_flag")
+            ) {
+                Text(
+                    text = "Safety Warning: Potentially unsafe form detected. Lower the weight and consult a qualified coach.",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3204,7 +3228,7 @@ fun PostSetReviewScreen(
                 OutlinedButton(
                     onClick = onNavigateBack,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(36.dp).testTag("btn_review_back")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("btn_review_back")
                 ) {
                     Text(
                         text = "← Back",
@@ -3231,12 +3255,12 @@ fun PostSetReviewScreen(
                         text = friendlyVariantName.ifBlank { friendlyLiftName },
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
+                        color = colors.ink,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false).testTag("review_exercise_title")
                     )
-                    Text(" ✎", fontSize = 15.sp, color = Color(0xFF64748B), maxLines = 1)
+                    Text(" ✎", fontSize = 15.sp, color = colors.mutedInk, maxLines = 1)
                 }
             }
             Text(
@@ -3244,10 +3268,10 @@ fun PostSetReviewScreen(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = when {
-                    countOnlyReps > 0 && hasAiReview && reviewState.setEntity?.status != "queued" -> Color(0xFF00E676)
-                    reviewState.setEntity?.status == "queued" || countedReps.isEmpty() -> Color(0xFFFFB300)
-                    reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only" -> Color(0xFF00E676)
-                    else -> Color(0xFF38BDF8)
+                    countOnlyReps > 0 && hasAiReview && reviewState.setEntity?.status != "queued" -> colors.success
+                    reviewState.setEntity?.status == "queued" || countedReps.isEmpty() -> colors.warning
+                    reviewState.setEntity?.status == "analyzed" && reviewState.report?.mode != "rules_only" -> colors.success
+                    else -> colors.accent
                 },
                 modifier = Modifier.testTag("review_set_status")
             )
@@ -3270,7 +3294,7 @@ fun PostSetReviewScreen(
             )
             Text(
                 text = String.format(Locale.US, "%s • %.0fs set", friendlyLiftName, clipDurationSec),
-                color = Color(0xFF94A3B8),
+                color = colors.mutedInk,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp).testTag("review_metrics_header")
             )
@@ -3294,7 +3318,7 @@ fun PostSetReviewScreen(
                         label = "Reps",
                         value = "${countedReps.size}",
                         caption = if (countedReps.size == 1) "completed rep" else "completed",
-                        accent = Color.White,
+                        accent = colors.ink,
                         onClick = {
                             selectedTab = 1
                             pendingRepsScrollTarget = "top"
@@ -3310,7 +3334,7 @@ fun PostSetReviewScreen(
                         } else {
                             "upward speed"
                         },
-                        accent = Color(0xFF38BDF8),
+                        accent = colors.accent,
                         onClick = {
                             selectedTab = 1
                             pendingRepsScrollTarget = "speed_table"
@@ -3320,10 +3344,10 @@ fun PostSetReviewScreen(
                     )
                     if (countedReps.size >= 2) {
                         val fatigueColor = when {
-                            velocityLossPct < thresholds.vbtLowFatigueSlowdownPct -> Color(0xFF00E676)
-                            velocityLossPct < thresholds.velocityLossWarnFractionFor(reviewLiftType) * 100.0 -> Color(0xFF38BDF8)
-                            velocityLossPct < thresholds.vbtVeryHighFatigueSlowdownPct -> Color(0xFFFFCA28)
-                            else -> Color(0xFFFF7043)
+                            velocityLossPct < thresholds.vbtLowFatigueSlowdownPct -> colors.success
+                            velocityLossPct < thresholds.velocityLossWarnFractionFor(reviewLiftType) * 100.0 -> colors.accent
+                            velocityLossPct < thresholds.vbtVeryHighFatigueSlowdownPct -> colors.warning
+                            else -> colors.danger
                         }
                         ReviewStatTile(
                             label = "Slowdown",
@@ -3340,7 +3364,7 @@ fun PostSetReviewScreen(
                             label = "Effort",
                             value = se.userRpe?.let { RpeScale.displayLabel(it) } ?: "Rate",
                             caption = "how hard was it?",
-                            accent = Color(0xFF69F0AE),
+                            accent = colors.success,
                             onClick = { showEffortSheet = true },
                             onClickLabel = "Show how hard this set was",
                             modifier = Modifier.weight(1f).testTag("tile_review_effort")
@@ -3349,14 +3373,14 @@ fun PostSetReviewScreen(
                 }
                 if (!aiRepCountNote.isNullOrBlank()) {
                     Surface(
-                        color = Color(0xFF0E2936),
+                        color = colors.accentSoft,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
                         Text(
                             // "Verified" would be wrong above a count the AI disagrees with.
                             text = if (aiCountDiffers) aiRepCountNote else "Rep count verified by AI video review: $aiRepCountNote",
-                            color = Color(0xFFBAE6FD),
+                            color = colors.ink,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             modifier = Modifier
@@ -3370,13 +3394,13 @@ fun PostSetReviewScreen(
                 val plateCountNote = SetAnalysisNotices.plateCountNote(se.analysisSource, se.analysisReason, countedReps.size)
                 if (plateCountNote != null) {
                     Surface(
-                        color = Color(0xFF0E2936),
+                        color = colors.accentSoft,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
                         Text(
                             text = plateCountNote,
-                            color = Color(0xFFBAE6FD),
+                            color = colors.ink,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             modifier = Modifier
@@ -3402,7 +3426,7 @@ fun PostSetReviewScreen(
                 }
                 if (rpePickerExpanded) {
                     Surface(
-                        color = Color(0xFF14202E),
+                        color = colors.cardSubtle,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
@@ -3434,13 +3458,13 @@ fun PostSetReviewScreen(
                 )
             } else if (!aiRepCountNote.isNullOrBlank()) {
                 Surface(
-                    color = Color(0xFF0E2936),
+                    color = colors.accentSoft,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 ) {
                     Text(
                         text = aiRepCountNote,
-                        color = Color(0xFFBAE6FD),
+                        color = colors.ink,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         modifier = Modifier
@@ -3448,20 +3472,6 @@ fun PostSetReviewScreen(
                             .testTag("review_ai_rep_count_note")
                     )
                 }
-            }
-        }
-
-        if (reviewState.report?.safetyFlag == true && !fullscreenVideo) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFB71C1C)),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("banner_safety_flag")
-            ) {
-                Text(
-                    text = "Safety Warning: Potentially unsafe form detected. Lower the weight and consult a qualified coach.",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(12.dp)
-                )
             }
         }
 
@@ -3492,13 +3502,13 @@ fun PostSetReviewScreen(
             }
             if (rearDepthNote != null) {
                 Surface(
-                    color = Color(0xFF0E2936),
+                    color = colors.accentSoft,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 ) {
                     Text(
                         text = rearDepthNote,
-                        color = Color(0xFFBAE6FD),
+                        color = colors.ink,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         modifier = Modifier
@@ -3516,7 +3526,11 @@ fun PostSetReviewScreen(
             2 -> 1
             else -> 2
         }
-        PrimaryTabRow(selectedTabIndex = tabPosition) {
+        PrimaryTabRow(
+            selectedTabIndex = tabPosition,
+            containerColor = colors.canvas,
+            contentColor = colors.ink
+        ) {
             Tab(
                 selected = tabPosition == 0,
                 onClick = { selectedTab = 0 },
@@ -3577,17 +3591,20 @@ fun PostSetReviewScreen(
         if (showPlatePickerDialog) {
             val se = reviewState.setEntity
             if (se != null && !se.videoUri.isNullOrBlank()) {
-                PlatePickerDialog(
-                    videoPath = se.videoUri,
-                    clipOriginRawMs = se.trimmedStartMs.coerceAtLeast(0L),
-                    clipDurationMs = (se.trimmedEndMs - se.trimmedStartMs).coerceAtLeast(1_000L),
-                    thresholds = thresholds,
-                    onDismiss = { showPlatePickerDialog = false },
-                    onConfirm = { box ->
-                        showPlatePickerDialog = false
-                        onMeasurePlateManually(se.id, box)
-                    }
-                )
+                // ADR 21 (M_UX4): keep the manual plate picker dark over video frames.
+                FormCoachTheme(darkTheme = true, syncSystemBars = false) {
+                    PlatePickerDialog(
+                        videoPath = se.videoUri,
+                        clipOriginRawMs = se.trimmedStartMs.coerceAtLeast(0L),
+                        clipDurationMs = (se.trimmedEndMs - se.trimmedStartMs).coerceAtLeast(1_000L),
+                        thresholds = thresholds,
+                        onDismiss = { showPlatePickerDialog = false },
+                        onConfirm = { box ->
+                            showPlatePickerDialog = false
+                            onMeasurePlateManually(se.id, box)
+                        }
+                    )
+                }
             }
         }
 
@@ -3615,7 +3632,7 @@ fun PostSetReviewScreen(
                 liveCheckNote?.let { note ->
                     Text(
                         text = note,
-                        color = Color(0xFF94A3B8),
+                        color = colors.mutedInk,
                         fontSize = 12.sp,
                         modifier = Modifier.testTag("review_live_checks_note")
                     )
@@ -3692,7 +3709,7 @@ fun PostSetReviewScreen(
 
                 if (setEnt != null && setEnt.status == "queued") {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF283593)),
+                        colors = CardDefaults.cardColors(containerColor = colors.accentSoft),
                         modifier = Modifier.fillMaxWidth().testTag("banner_set_queued")
                     ) {
                         Row(
@@ -3701,10 +3718,10 @@ fun PostSetReviewScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Waiting for Wi-Fi to Run AI Video Review", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("Waiting for Wi-Fi to Run AI Video Review", color = colors.ink, fontWeight = FontWeight.Bold)
                                 Text(
                                     text = "On-device pose summary is shown below. Tap Analyze Now to upload immediately.",
-                                    color = Color(0xFFE0E7FF),
+                                    color = colors.ink,
                                     fontSize = 12.sp
                                 )
                             }
@@ -3755,22 +3772,39 @@ fun PostSetReviewScreen(
                 }
 
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
-                    modifier = Modifier.fillMaxWidth()
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
+                        modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Coach Summary",
-                            color = Color(0xFF00E5FF),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Coach Summary",
+                                color = colors.accent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            if (reviewState.report != null) {
+                                TextButton(
+                                    onClick = onSpeakSummary,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("btn_speak_summary")
+                                ) {
+                                    Text("Listen", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         val rawSummary = reviewState.report?.summary
                             ?: reviewState.streamingSummary.ifBlank { "Analyzing your video…" }
                         Text(
                             text = FaultDisplayNames.sanitizeUserText(rawSummary),
-                            color = Color.White,
+                            color = colors.ink,
                             fontSize = 16.sp,
                             lineHeight = 22.sp,
                             modifier = Modifier.testTag("review_summary_text")
@@ -3783,14 +3817,14 @@ fun PostSetReviewScreen(
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = comparison.label,
-                                color = Color(0xFF94A3B8),
+                                color = colors.mutedInk,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
                                 modifier = Modifier.testTag("review_comparison_label")
                             )
                             Text(
                                 text = comparison.sentence,
-                                color = Color(0xFFE2E8F0),
+                                color = colors.ink,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
                                 modifier = Modifier.padding(top = 2.dp).testTag("review_comparison_text")
@@ -3820,7 +3854,7 @@ fun PostSetReviewScreen(
                 // Positive habit reinforcement: highlight what went well on the lift!
                 if (positives.isNotEmpty()) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF102A22)),
+                        colors = CardDefaults.cardColors(containerColor = colors.successContainer),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("card_what_went_well")
                     ) {
@@ -3830,7 +3864,7 @@ fun PostSetReviewScreen(
                         ) {
                             Text(
                                 text = "What You Did Well",
-                                color = Color(0xFF00E676),
+                                color = colors.success,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
@@ -3841,13 +3875,13 @@ fun PostSetReviewScreen(
                                 ) {
                                     Text(
                                         text = "✓",
-                                        color = Color(0xFF00E676),
+                                        color = colors.success,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 14.sp
                                     )
                                     Text(
                                         text = pos,
-                                        color = Color(0xFFE2E8F0),
+                                        color = colors.ink,
                                         fontSize = 14.sp,
                                         lineHeight = 20.sp
                                     )
@@ -3873,116 +3907,55 @@ fun PostSetReviewScreen(
                     }
                 }
 
-                // Focus For Next Set: numbered, plain-English action items right below What You Did Well
+                // Focus For Next Set (M_UX4): single prominent cobalt Next set card + direct See rep N · m:ss.s jump
                 if (focusItems.isNotEmpty() || cameraTipText != null) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF14202E)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("card_next_set_focus")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Focus For Next Set",
-                                color = Color(0xFF38BDF8),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                    com.example.formcoach.ui.review.NextSetFocusHeroSection(
+                        focusItems = focusItems,
+                        cameraTipText = cameraTipText,
+                        watchLabelFor = { item ->
+                            val watchRepIdx = item.reps.firstOrNull() ?: return@NextSetFocusHeroSection null
+                            val watchRepPts = reviewState.reps.firstOrNull { it.repIndex == watchRepIdx }?.let { re ->
+                                runCatching { json.decodeFromString(PhaseTimestamps.serializer(), re.phaseTimestampsJson) }.getOrNull()
+                            } ?: return@NextSetFocusHeroSection null
+                            if (setEnt?.videoUri == null && playbackFrames.isEmpty()) return@NextSetFocusHeroSection null
+                            val focusIssueId = item.issueIndex?.let { issues.getOrNull(it)?.id?.uppercase() }
+                            val focusTarget = focusIssueId?.let { fid -> videoIssueTargets.firstOrNull { it.faultId == fid } }
+                            val momentRaw = focusTarget?.momentFor(watchRepIdx)?.momentMs ?: watchRepPts.repStartMs
+                            val timeStr = com.example.formcoach.ui.review.formatClipTimeWithTenth(
+                                (momentRaw - baseTrimStartForReviewMs).coerceAtLeast(0L)
                             )
-                            focusItems.forEachIndexed { fIdx, item ->
-                                val watchRepIdx = item.reps.firstOrNull()
-                                val watchRepPts = watchRepIdx?.let { rIdx ->
-                                    reviewState.reps.firstOrNull { it.repIndex == rIdx }?.let { re ->
-                                        runCatching { json.decodeFromString(PhaseTimestamps.serializer(), re.phaseTimestampsJson) }.getOrNull()
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().testTag("focus_item_${fIdx + 1}"),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .background(Color(0xFF1E3A5F), CircleShape)
-                                    ) {
-                                        Text(
-                                            text = "${fIdx + 1}",
-                                            color = Color(0xFF7DD3FC),
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.action,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp,
-                                            lineHeight = 20.sp
-                                        )
-                                        val itemContext = item.context
-                                        if (!itemContext.isNullOrBlank()) {
-                                            Text(
-                                                text = itemContext,
-                                                color = Color(0xFF94A3B8),
-                                                fontSize = 12.sp,
-                                                lineHeight = 16.sp
-                                            )
-                                        }
-                                    }
-                                    if (watchRepPts != null && (setEnt?.videoUri != null || playbackFrames.isNotEmpty())) {
-                                        TextButton(
-                                            onClick = {
-                                                val focusIssueId = item.issueIndex?.let { issues.getOrNull(it)?.id?.uppercase() }
-                                                val focusTarget = focusIssueId?.let { fid -> videoIssueTargets.firstOrNull { it.faultId == fid } }
-                                                if (focusTarget != null) {
-                                                    // Annotated issue view: slow motion, paused at the exact moment
-                                                    jumpToIssue(focusTarget.key, watchRepIdx)
-                                                } else {
-                                                    activeSnippetStartRawMs = (watchRepPts.repStartMs - 300L).coerceAtLeast(0L)
-                                                    activeSnippetEndRawMs = watchRepPts.repEndMs + 300L
-                                                    selectedRepClipNumber = watchRepIdx
-                                                    playingIssueSnippetMode = item.issueIndex != null
-                                                    val focusIssueIdx = item.issueIndex
-                                                    if (focusIssueIdx != null && focusIssueIdx in overlaySpecs.indices) {
-                                                        selectedOverlayIdx = focusIssueIdx
-                                                    }
-                                                    clearSelectedIssue()
-                                                    videoSelectionNonce += 1
-                                                    currentFrameIdx = 0
-                                                    playbackSpeed = thresholds.ovlIssueSlowMoSpeed.toFloat()
-                                                    loopEnabled = true
-                                                    isPlaying = !isRobolectricTest
-                                                    selectedTab = 2
-                                                }
-                                            },
-                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                            modifier = Modifier.testTag("btn_focus_watch_${fIdx + 1}")
-                                        ) {
-                                            Text("▶ See it", color = Color(0xFF38BDF8), fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                        }
-                                    }
+                            "See rep $watchRepIdx · $timeStr"
+                        },
+                        onWatchItem = { item ->
+                            val watchRepIdx = item.reps.firstOrNull()
+                            val watchRepPts = watchRepIdx?.let { rIdx ->
+                                reviewState.reps.firstOrNull { it.repIndex == rIdx }?.let { re ->
+                                    runCatching { json.decodeFromString(PhaseTimestamps.serializer(), re.phaseTimestampsJson) }.getOrNull()
                                 }
                             }
-                            if (cameraTipText != null) {
-                                HorizontalDivider(color = Color(0xFF243447))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    modifier = Modifier.testTag("focus_camera_tip")
-                                ) {
-                                    Text("📷", fontSize = 14.sp)
-                                    Text(
-                                        text = "Camera tip: $cameraTipText",
-                                        color = Color(0xFF80CBC4),
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp
-                                    )
+                            val focusIssueId = item.issueIndex?.let { issues.getOrNull(it)?.id?.uppercase() }
+                            val focusTarget = focusIssueId?.let { fid -> videoIssueTargets.firstOrNull { it.faultId == fid } }
+                            if (focusTarget != null) {
+                                jumpToIssue(focusTarget.key, watchRepIdx)
+                            } else if (watchRepPts != null) {
+                                activeSnippetStartRawMs = (watchRepPts.repStartMs - 300L).coerceAtLeast(0L)
+                                activeSnippetEndRawMs = watchRepPts.repEndMs + 300L
+                                selectedRepClipNumber = watchRepIdx
+                                playingIssueSnippetMode = item.issueIndex != null
+                                val focusIssueIdx = item.issueIndex
+                                if (focusIssueIdx != null && focusIssueIdx in overlaySpecs.indices) {
+                                    selectedOverlayIdx = focusIssueIdx
                                 }
+                                clearSelectedIssue()
+                                videoSelectionNonce += 1
+                                currentFrameIdx = 0
+                                playbackSpeed = thresholds.ovlIssueSlowMoSpeed.toFloat()
+                                loopEnabled = true
+                                isPlaying = !isRobolectricTest
+                                selectedTab = 2
                             }
+                        },
+                        askAiSlot = {
                             if (askAiState != null && reviewState.report != null) {
                                 AskAiSection(
                                     cardTag = AskAiCards.NEXT_FOCUS_TAG,
@@ -4004,12 +3977,33 @@ fun PostSetReviewScreen(
                                 )
                             }
                         }
-                    }
+                    )
                 }
 
                 // Effort: big-slowdown fatigue warning or "more in the tank" (tap for the full effort breakdown)
                 effortAdvice?.let { adv ->
                     EffortAdviceCard(advice = adv, onOpenDetails = { showEffortSheet = true })
+                }
+
+                // Optional Estimated 1RM range or neutral unlock guidance card (M_UX4; never shown for deadlifts)
+                if (setVbtSummary != null && setVbtSummary.countedRepCount > 0 && reviewLiftType in com.example.formcoach.core.trends.StrengthEstimator.E1RM_SUPPORTED_LIFTS) {
+                    val coachE1rm = remember(setVbtSummary, displayUnits, thresholds) {
+                        com.example.formcoach.core.trends.StrengthEstimator.fromRepsAndRpe(
+                            setVbtSummary.liftType, setVbtSummary.load, setVbtSummary.units,
+                            setVbtSummary.countedRepCount, setVbtSummary.userRpe, thresholds
+                        )?.let { com.example.formcoach.core.trends.StrengthEstimator.convert(it, displayUnits) }
+                    }
+                    val coachGuidance = remember(setVbtSummary, coachE1rm, thresholds) {
+                        if (coachE1rm != null) null
+                        else com.example.formcoach.core.trends.StrengthEstimator.unlockGuidance(
+                            setVbtSummary.liftType, setVbtSummary, thresholds
+                        )
+                    }
+                    com.example.formcoach.ui.review.ReviewE1rmSummaryCard(
+                        estimate = coachE1rm,
+                        guidance = coachGuidance,
+                        onOpenEffort = { showEffortSheet = true }
+                    )
                 }
 
                 // Upgrade to AI video review in one tap when API key is present on an on-device set
@@ -4030,14 +4024,14 @@ fun PostSetReviewScreen(
                     ) {
                         Text(
                             text = "See It On Your Video",
-                            color = Color.White,
+                            color = colors.ink,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
                             modifier = Modifier.testTag("section_issue_breakdown")
                         )
                         Text(
                             text = "Freeze-frames from your set showing what to fix, with a slow-motion replay.",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp
                         )
                     }
@@ -4054,9 +4048,9 @@ fun PostSetReviewScreen(
                         else -> "Pose verified"
                     }
                     val badgeColor = when {
-                        isVisualOnly -> Color(0xFFFFD54F)
-                        isUnverifiedModelClaim -> Color(0xFFFF8A65)
-                        else -> Color(0xFF00E5FF)
+                        isVisualOnly -> colors.warning
+                        isUnverifiedModelClaim -> colors.danger
+                        else -> colors.accent
                     }
 
                     val issueMeasuredValue = if (issue.source == IssueSource.MEASURED || issue.source == IssueSource.BOTH) {
@@ -4223,8 +4217,9 @@ fun PostSetReviewScreen(
                     }
 
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1F2937)),
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
                         shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
                         modifier = Modifier.fillMaxWidth().testTag("issue_card_${idx + 1}")
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4236,12 +4231,12 @@ fun PostSetReviewScreen(
                                 Text(
                                     text = humanTitle,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFFB300),
+                                    color = colors.warning,
                                     fontSize = 17.sp,
                                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 )
                                 Surface(
-                                    color = Color(0xFF111827),
+                                    color = colors.cardSubtle,
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text(
@@ -4265,7 +4260,14 @@ fun PostSetReviewScreen(
                             val cleanWhy = FaultDisplayNames.sanitizeUserText(issue.whyItMatters)
                             val cleanDrill = FaultDisplayNames.sanitizeUserText(issue.drill)
 
-                            Text(cleanWhatISee, color = Color.White, fontSize = 14.sp, lineHeight = 20.sp)
+                            Text(cleanWhatISee, color = colors.ink, fontSize = 14.sp, lineHeight = 20.sp)
+                            if (isVisualOnly && issue.id.equals("SQ-1", ignoreCase = true) && !thresholds.phoneMeasuresSquatDepth) {
+                                Text(
+                                    text = "Visual check: appeared high (no cm depth or grade measured).",
+                                    color = colors.mutedInk,
+                                    fontSize = 12.sp
+                                )
+                            }
 
                             // Annotated Coach Telestrator freeze-frame (or 2-step liftoff->pull sequence for DL-7/SQ-2)
                             if (comparisonFrames != null) {
@@ -4290,7 +4292,7 @@ fun PostSetReviewScreen(
                             }
 
                             Surface(
-                                color = Color(0xFF064E3B),
+                                color = colors.successContainer,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -4299,10 +4301,10 @@ fun PostSetReviewScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Correction cue:", color = Color(0xFF69F0AE), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Correction cue:", color = colors.success, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     Text(
                                         text = cleanCue,
-                                        color = Color.White,
+                                        color = colors.ink,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp
                                     )
@@ -4347,16 +4349,16 @@ fun PostSetReviewScreen(
                                 ) {
                                     Text(
                                         text = if (detailsOpen) "Hide why it matters ▴" else "Why it matters & a drill to fix it ▾",
-                                        color = Color(0xFF7DD3FC),
+                                        color = colors.accent,
                                         fontSize = 12.sp
                                     )
                                 }
                                 if (detailsOpen) {
                                     if (cleanWhy.isNotBlank()) {
-                                        Text("Why it matters: $cleanWhy", color = Color(0xFFD1D5DB), fontSize = 13.sp)
+                                        Text("Why it matters: $cleanWhy", color = colors.ink, fontSize = 13.sp)
                                     }
                                     if (cleanDrill.isNotBlank()) {
-                                        Text("Helpful drill: $cleanDrill", color = Color(0xFF80CBC4), fontSize = 13.sp)
+                                        Text("Helpful drill: $cleanDrill", color = colors.info, fontSize = 13.sp)
                                     }
                                 }
                             }
@@ -4371,7 +4373,7 @@ fun PostSetReviewScreen(
                                 ) {
                                     Text(
                                         text = "Was this accurate?",
-                                        color = Color(0xFF94A3B8),
+                                        color = colors.mutedInk,
                                         fontSize = 12.sp
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4381,7 +4383,7 @@ fun PostSetReviewScreen(
                                         ) {
                                             Text(
                                                 text = if (issueFeedback == "up") "✓ Accurate" else "👍 Accurate",
-                                                color = if (issueFeedback == "up") Color(0xFF00E676) else Color.White,
+                                                color = if (issueFeedback == "up") colors.success else colors.ink,
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 softWrap = false
@@ -4393,7 +4395,7 @@ fun PostSetReviewScreen(
                                         ) {
                                             Text(
                                                 text = if (issueFeedback == "down") "✓ Flagged" else "👎 Off",
-                                                color = if (issueFeedback == "down") Color(0xFFFF5252) else Color.White,
+                                                color = if (issueFeedback == "down") colors.danger else colors.ink,
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 softWrap = false
@@ -4427,7 +4429,9 @@ fun PostSetReviewScreen(
                     if (reviewState.report != null) {
                     // Overall coaching feedback card — equal-width horizontal buttons so text NEVER wraps vertically!
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF161D26)),
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -4436,7 +4440,7 @@ fun PostSetReviewScreen(
                         ) {
                             Text(
                                 text = "Was this coaching summary helpful?",
-                                color = Color(0xFFCBD5E1),
+                                color = colors.ink,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -4453,7 +4457,7 @@ fun PostSetReviewScreen(
                                 ) {
                                     Text(
                                         text = if (submittedReportThumbs == "up") "✓ Helpful" else "👍 Helpful",
-                                        color = if (submittedReportThumbs == "up") Color(0xFF00E676) else Color.White,
+                                        color = if (submittedReportThumbs == "up") colors.success else colors.ink,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -4467,7 +4471,7 @@ fun PostSetReviewScreen(
                                 ) {
                                     Text(
                                         text = if (submittedReportThumbs == "down") "✓ Not Accurate" else "👎 Not Accurate",
-                                        color = if (submittedReportThumbs == "down") Color(0xFFFF5252) else Color.White,
+                                        color = if (submittedReportThumbs == "down") colors.danger else colors.ink,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -4478,8 +4482,10 @@ fun PostSetReviewScreen(
 
                         // Progressive disclosure: power-user tools & AI notes live behind a single "More options" row
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF161D26)),
-                            modifier = Modifier.fillMaxWidth().testTag("card_set_tools")
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
+                        modifier = Modifier.fillMaxWidth().testTag("card_set_tools")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -4495,16 +4501,16 @@ fun PostSetReviewScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("More options", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                        Text("Set notes, personal baseline, AI notes & storage", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                        Text("More options", color = colors.ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("Set notes, personal baseline, AI notes & storage", color = colors.mutedInk, fontSize = 12.sp)
                                     }
-                                    Text(if (showSetTools) "▴" else "▾", color = Color(0xFF94A3B8), fontSize = 16.sp)
+                                    Text(if (showSetTools) "▴" else "▾", color = colors.mutedInk, fontSize = 16.sp)
                                 }
                                 if (showSetTools) {
                                     if (!reviewState.report.disagreementNotes.isNullOrBlank()) {
                                         Text(
                                             text = "Note from the AI video review: ${FaultDisplayNames.sanitizeUserText(reviewState.report.disagreementNotes)}",
-                                            color = Color(0xFFFFCA28),
+                                            color = colors.warning,
                                             fontSize = 12.sp,
                                             modifier = Modifier.testTag("review_disagreement_note")
                                         )
@@ -4523,14 +4529,14 @@ fun PostSetReviewScreen(
                                                 reviewState.report.cachedTokenCount,
                                                 reviewState.report.actualCostUsd
                                             ),
-                                            color = Color(0xFF9CA3AF),
+                                            color = colors.mutedInk,
                                             fontSize = 11.sp,
                                             modifier = Modifier.testTag("txt_report_telemetry_footer")
                                         )
                                     }
                                 if (appSettings.developerModeEnabled && !reviewState.report.schemaFailedRawOutput.isNullOrBlank()) {
                                     Card(
-                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF311B1B)),
+                                        colors = CardDefaults.cardColors(containerColor = colors.dangerContainer),
                                         modifier = Modifier.fillMaxWidth().testTag("card_schema_failed_raw")
                                     ) {
                                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4541,7 +4547,7 @@ fun PostSetReviewScreen(
                                             ) {
                                                 Text(
                                                     text = "Raw Model Output (Fallback)",
-                                                    color = Color(0xFFFF8A80),
+                                                    color = colors.danger,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 13.sp
                                                 )
@@ -4555,7 +4561,7 @@ fun PostSetReviewScreen(
                                             if (showRawSchemaOutput) {
                                                 Text(
                                                     text = reviewState.report.schemaFailedRawOutput,
-                                                    color = Color.White,
+                                                    color = colors.ink,
                                                     fontSize = 11.sp,
                                                     fontFamily = FontFamily.Monospace,
                                                     modifier = Modifier.testTag("txt_raw_schema_output")
@@ -4565,6 +4571,22 @@ fun PostSetReviewScreen(
                                     }
                                 }
 
+                                if (hasApiKey && setEnt?.videoUri != null) {
+                                    OutlinedButton(
+                                        onClick = { onAnalyzeNow(setEnt.id) },
+                                        enabled = !reviewState.isAnalyzing,
+                                        modifier = Modifier.fillMaxWidth().testTag("btn_tools_reanalyze")
+                                    ) {
+                                        Text(
+                                            text = if (reviewState.isAnalyzing) "Analyzing…" else "Re-analyze Video",
+                                            color = colors.accent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                                 // Personal Baseline Calibration (BASE-1..3)
                                 if (countedReps.isNotEmpty()) {
                                     val activeBl = reviewState.activeBaselineEntity
@@ -4583,7 +4605,7 @@ fun PostSetReviewScreen(
                                             } else {
                                                 "Save Set as Personal Baseline"
                                             },
-                                            color = if (isCurrentSetSavedBaseline) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                            color = if (isCurrentSetSavedBaseline) colors.success else colors.accent,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 13.sp,
                                             maxLines = 1,
@@ -4617,7 +4639,7 @@ fun PostSetReviewScreen(
                                                 } else {
                                                     "Re-measure from Barbell Plate"
                                                 },
-                                                color = Color(0xFF00E5FF),
+                                                color = colors.accent,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.sp,
                                                 maxLines = 1,
@@ -4627,7 +4649,7 @@ fun PostSetReviewScreen(
                                         if (!reviewState.plateMeasureNotice.isNullOrBlank()) {
                                             Text(
                                                 text = reviewState.plateMeasureNotice,
-                                                color = Color(0xFFFFCA28),
+                                                color = colors.warning,
                                                 fontSize = 12.sp,
                                                 modifier = Modifier.testTag("text_remeasure_plate_notice")
                                             )
@@ -4644,7 +4666,7 @@ fun PostSetReviewScreen(
                                         ) {
                                             Text(
                                                 text = "Pick Barbell Plate Manually (Offline)",
-                                                color = Color(0xFFCBD5E1),
+                                                color = colors.ink,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.sp,
                                                 maxLines = 1,
@@ -4693,7 +4715,7 @@ fun PostSetReviewScreen(
                                             } else {
                                                 "Delete Video from Phone"
                                             },
-                                            color = if (reviewState.setEntity?.videoUri == null) Color.Gray else Color(0xFFFF8A80),
+                                            color = if (reviewState.setEntity?.videoUri == null) colors.mutedInk else colors.danger,
                                             fontSize = 13.sp,
                                             maxLines = 1,
                                             softWrap = false
@@ -4701,7 +4723,7 @@ fun PostSetReviewScreen(
                                     }
                                     Text(
                                         text = "Frees storage space on your phone while keeping your coaching summary and rep history.",
-                                        color = Color(0xFF94A3B8),
+                                        color = colors.mutedInk,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -4728,8 +4750,14 @@ fun PostSetReviewScreen(
             }
 
             1 -> {
+                val showSpeedColumnChart = setVbtSummary != null && setVbtSummary.countedRepCount > 0 && !notMeasuredOnPhone
+                val showDetailsDepthStrip = showSpeedColumnChart && thresholds.phoneMeasuresSquatDepth &&
+                    reviewLiftType == LiftType.BACK_SQUAT &&
+                    setVbtSummary.repBreakdown.any { it.squatDepthRelativeToKneeCm != null }
                 val bestRepSpeedForBars = countedReps.maxOfOrNull { it.meanVelocityMpS } ?: 0.0
                 val footerIndex = 1 +
+                    (if (showSpeedColumnChart) 1 else 0) +
+                    (if (showDetailsDepthStrip) 1 else 0) +
                     (if (canMeasurePlateSpeed) 1 else 0) +
                     (if (notMeasuredOnPhone) 1 else 0) +
                     (if (showAiRepList) aiRepTimes.size else 0) +
@@ -4756,7 +4784,7 @@ fun PostSetReviewScreen(
                             ) {
                                 Text(
                                     text = "Your Reps",
-                                    color = Color.White,
+                                    color = colors.ink,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp
                                 )
@@ -4772,10 +4800,40 @@ fun PostSetReviewScreen(
                                 }
                             }
                             Text(
-                                text = "Each bar shows how fast you drove the weight up. ★ = fastest rep. Bars getting shorter = you were tiring.",
-                                color = Color(0xFF94A3B8),
+                                text = "Each column rises from a shared zero baseline. ★ = fastest rep.",
+                                color = colors.mutedInk,
                                 fontSize = 12.sp
                             )
+                        }
+                    }
+                    if (showSpeedColumnChart) {
+                        item(key = "details_rep_speed_column_chart") {
+                            com.example.formcoach.ui.review.RepSpeedColumnChart(
+                                summary = setVbtSummary,
+                                onWatchRep = { targetRep ->
+                                    val repPts = reviewState.reps.firstOrNull { it.repIndex == targetRep }?.let { r ->
+                                        runCatching { json.decodeFromString(PhaseTimestamps.serializer(), r.phaseTimestampsJson) }.getOrNull()
+                                    }
+                                    if (repPts != null) {
+                                        activeSnippetStartRawMs = (repPts.repStartMs - 300L).coerceAtLeast(0L)
+                                        activeSnippetEndRawMs = repPts.repEndMs + 300L
+                                        selectedRepClipNumber = targetRep
+                                        playingIssueSnippetMode = false
+                                        clearSelectedIssue()
+                                        videoSelectionNonce += 1
+                                        currentFrameIdx = 0
+                                        playbackSpeed = 1.0f
+                                        loopEnabled = true
+                                        isPlaying = !isRobolectricTest
+                                        selectedTab = 2
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    if (showDetailsDepthStrip) {
+                        item(key = "details_squat_depth_offset_strip") {
+                            com.example.formcoach.ui.review.RepDepthOffsetStrip(summary = setVbtSummary)
                         }
                     }
                     if (canMeasurePlateSpeed) {
@@ -4857,8 +4915,10 @@ fun PostSetReviewScreen(
                                 )
                         }
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
-                            modifier = Modifier.fillMaxWidth().testTag("rep_row_${rep.repIndex}")
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.hairline),
+                        modifier = Modifier.fillMaxWidth().testTag("rep_row_${rep.repIndex}")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -4872,7 +4932,7 @@ fun PostSetReviewScreen(
                                     Text(
                                         text = if (rep.counted) "Rep ${rep.repIndex}" else "Rep ${rep.repIndex} (Incomplete)",
                                         fontWeight = FontWeight.Bold,
-                                        color = if (rep.counted) Color.White else Color(0xFFFF8A80),
+                                        color = if (rep.counted) colors.ink else colors.danger,
                                         fontSize = 16.sp
                                     )
                                     if (rep.counted) {
@@ -4901,9 +4961,9 @@ fun PostSetReviewScreen(
                                         else -> "✓ Clean rep"
                                     },
                                     color = when {
-                                        humanFaultNames.isNotEmpty() -> Color(0xFFFFB300)
-                                        anyCheckNotMeasured -> Color(0xFFCBD5E1)
-                                        else -> Color(0xFF00E676)
+                                        humanFaultNames.isNotEmpty() -> colors.warning
+                                        anyCheckNotMeasured -> colors.ink
+                                        else -> colors.success
                                     },
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -4920,7 +4980,7 @@ fun PostSetReviewScreen(
                                     val isAiHigh = repDepthLine == RepCardDepthTexts.DEPTH_HIGH_AI_REVIEW
                                     Text(
                                         text = repDepthLine,
-                                        color = if (isAiHigh) Color(0xFFFFB300) else Color(0xFF94A3B8),
+                                        color = if (isAiHigh) colors.warning else colors.mutedInk,
                                         fontSize = 12.sp,
                                         fontWeight = if (isAiHigh) FontWeight.SemiBold else FontWeight.Normal,
                                         modifier = Modifier.testTag(
@@ -4931,7 +4991,7 @@ fun PostSetReviewScreen(
                                 if (heelsAndLockoutLine != null) {
                                     Text(
                                         text = heelsAndLockoutLine,
-                                        color = Color(0xFF94A3B8),
+                                        color = colors.mutedInk,
                                         fontSize = 12.sp,
                                         modifier = Modifier.testTag("rep_checks_not_measured_${rep.repIndex}")
                                     )
@@ -4948,21 +5008,21 @@ fun PostSetReviewScreen(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(8.dp)
-                                                .background(Color(0xFF0F172A), RoundedCornerShape(4.dp))
+                                                .background(colors.cardSubtle, RoundedCornerShape(4.dp))
                                         ) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth(speedFrac)
                                                     .height(8.dp)
                                                     .background(
-                                                        if (isFastest) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                                        if (isFastest) colors.success else colors.accent,
                                                         RoundedCornerShape(4.dp)
                                                     )
                                             )
                                         }
                                         Text(
                                             text = String.format(Locale.US, "%.2f m/s%s", rep.meanVelocityMpS, if (isFastest) " ★" else ""),
-                                            color = if (isFastest) Color(0xFF00E676) else Color(0xFFE2E8F0),
+                                            color = if (isFastest) colors.success else colors.ink,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -4978,13 +5038,13 @@ fun PostSetReviewScreen(
                                         }
                                         append(String.format(Locale.US, " • %.1f cm drift", rep.maxBarDeviationCm))
                                     },
-                                    color = Color(0xFF7C8A9C),
+                                    color = colors.mutedInk,
                                     fontSize = 11.sp
                                 )
                                 if (matchingCue != null && matchingCue.text.isNotBlank()) {
                                     Text(
                                         text = "Coach cue: \"${matchingCue.text}\"",
-                                        color = Color(0xFF00E5FF),
+                                        color = colors.accent,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -5030,7 +5090,7 @@ fun PostSetReviewScreen(
                 }.getOrDefault(LiftType.DEADLIFT)
                 val liftVariant = runCatching {
                     LiftVariant.valueOf(reviewState.setEntity?.variant ?: "")
-                }.getOrDefault(SetProcessingRequest.defaultVariantFor(liftType))
+                }.getOrNull()
 
                 val curFrame = displayedPlaybackFrames.getOrNull(currentFrameIdx)
                 val repPhaseList = remember(countedReps) {
@@ -5272,6 +5332,28 @@ fun PostSetReviewScreen(
                     (clipEndTsMs - clipStartTsMs).coerceAtLeast(0L)
                 } else null
 
+                val phaseComparePlan = remember(liftType, repPhaseList, selectedRepClipNumber, selectedIssueMoment, baseTrimStartRawMs) {
+                    com.example.formcoach.core.overlay.RepPhaseComparisonSelector.select(
+                        liftType = liftType,
+                        reps = repPhaseList.map { (r, pts) ->
+                            com.example.formcoach.core.overlay.PhaseComparisonRepInput(
+                                repIndex = r.repIndex,
+                                counted = r.counted,
+                                isReference = r.isReference,
+                                meanVelocityMpS = r.meanVelocityMpS,
+                                phases = pts
+                            )
+                        },
+                        targetRepIndex = selectedIssueMoment?.repIndex ?: selectedRepClipNumber,
+                        trimmedStartMs = baseTrimStartRawMs
+                    )
+                }
+                val canCompareReps = phaseComparePlan != null && hasLocalVideo
+                val videoUnavailable = !hasLocalVideo && preCutSnippetFile == null
+
+                if (videoUnavailable) {
+                    com.example.formcoach.ui.review.VideoUnavailableCard()
+                } else {
                 OutlinedButton(
                     onClick = { videoFullscreenRequested = !videoFullscreenRequested },
                     modifier = Modifier.testTag("btn_video_fullscreen")
@@ -5298,7 +5380,7 @@ fun PostSetReviewScreen(
                     selectionNonce = videoSelectionNonce,
                     externalSeekOffsetMs = externalSeekOffsetMs,
                     externalSeekNonce = externalSeekNonce,
-                    issueChips = videoIssueTargets.map { it.chip() },
+                    issueChips = videoIssueTargets.map { it.chip(baseTrimStartRawMs) },
                     selectedIssueKey = selectedIssueKey,
                     onSelectIssue = { key ->
                         if (key == selectedIssueKey) clearSelectedIssue() else jumpToIssue(key, null)
@@ -5378,9 +5460,9 @@ fun PostSetReviewScreen(
                     repClipsSlot = {
                         if (countedReps.isNotEmpty()) {
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF161E29)),
+                                colors = CardDefaults.cardColors(containerColor = colors.card),
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, Color(0xFF233042)),
+                                border = BorderStroke(1.dp, colors.hairline),
                                 modifier = Modifier.fillMaxWidth().testTag("card_video_rep_clips")
                             ) {
                                 Column(
@@ -5394,13 +5476,13 @@ fun PostSetReviewScreen(
                                     ) {
                                         Text(
                                             text = "Clips & Reps",
-                                            color = Color.White,
+                                            color = colors.ink,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
                                             text = "${countedReps.size} ${if (countedReps.size == 1) "rep" else "reps"} • tap to loop",
-                                            color = Color(0xFF94A3B8),
+                                            color = colors.mutedInk,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -5425,10 +5507,10 @@ fun PostSetReviewScreen(
                                             },
                                             label = { Text("Full Set", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                             colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = Color(0xFF1E3A5F),
-                                                selectedLabelColor = Color.White,
-                                                containerColor = Color(0xFF0F172A),
-                                                labelColor = Color(0xFFCBD5E1)
+                                                selectedContainerColor = colors.accentSoft,
+                                                selectedLabelColor = colors.accent,
+                                                containerColor = colors.cardSubtle,
+                                                labelColor = colors.ink
                                             ),
                                             modifier = Modifier.testTag("chip_video_rep_all")
                                         )
@@ -5466,16 +5548,16 @@ fun PostSetReviewScreen(
                                                                 modifier = Modifier
                                                                     .size(6.dp)
                                                                     .clip(CircleShape)
-                                                                    .background(Color(0xFFFFCA28))
+                                                                    .background(colors.warning)
                                                             )
                                                         }
                                                     }
                                                 },
                                                 colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = Color(0xFF1E3A5F),
-                                                    selectedLabelColor = Color.White,
-                                                    containerColor = Color(0xFF0F172A),
-                                                    labelColor = Color(0xFFCBD5E1)
+                                                    selectedContainerColor = colors.accentSoft,
+                                                    selectedLabelColor = colors.ink,
+                                                    containerColor = colors.cardSubtle,
+                                                    labelColor = colors.ink
                                                 ),
                                                 modifier = Modifier.testTag("chip_video_rep_${rep.repIndex}")
                                             )
@@ -5485,8 +5567,35 @@ fun PostSetReviewScreen(
                             }
                         }
                     },
+                    compareRepsSlot = {
+                        if (canCompareReps) {
+                            val suffix = if (phaseComparePlan.comparisonIsReference) " (best)" else ""
+                            OutlinedButton(
+                                onClick = { showCompareRepsSheet = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("btn_compare_reps")
+                            ) {
+                                Text(
+                                    text = "Compare with rep ${phaseComparePlan.comparisonRepIndex}$suffix",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
+                }
+                if (showCompareRepsSheet && canCompareReps) {
+                    com.example.formcoach.ui.review.RepPhaseCompareSheet(
+                        plan = phaseComparePlan,
+                        initialPhaseKey = com.example.formcoach.core.overlay.RepPhaseComparisonSelector.defaultPhaseKey(
+                            selectedIssueTarget?.faultId,
+                            phaseComparePlan.pairs
+                        ),
+                        videoFile = activeSnippetFile,
+                        onDismiss = { showCompareRepsSheet = false }
+                    )
+                }
             }
 
             3 -> if (notMeasuredOnPhone) {
@@ -5624,6 +5733,7 @@ private fun AiVideoReviewBannerCard(
     onAnalyzeDeep: () -> Unit,
     onQuickFlash: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val hasPriorFailure = !failedReasonRaw.isNullOrBlank()
     val wasServiceBusy = failedReasonRaw?.let { raw ->
         raw.contains("HTTP 503", ignoreCase = true) ||
@@ -5638,8 +5748,8 @@ private fun AiVideoReviewBannerCard(
             raw.contains("timed out", ignoreCase = true) ||
             raw.contains("SocketTimeoutException", ignoreCase = true)
     } == true
-    val cardBg = if (hasPriorFailure) Color(0xFF2B2214) else Color(0xFF1A283B)
-    val cardBorder = if (hasPriorFailure) BorderStroke(1.dp, Color(0xFFFFCA28).copy(alpha = 0.6f)) else null
+    val cardBg = if (hasPriorFailure) colors.warningContainer else colors.cardSubtle
+    val cardBorder = if (hasPriorFailure) BorderStroke(1.dp, colors.warning.copy(alpha = 0.6f)) else null
     val titleText = when {
         wasServiceBusy -> "AI Service Busy"
         wasTimeout -> "AI Video Review Timed Out"
@@ -5674,13 +5784,13 @@ private fun AiVideoReviewBannerCard(
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = titleText,
-                        color = if (hasPriorFailure) Color(0xFFFFE082) else Color.White,
+                        color = if (hasPriorFailure) colors.warning else colors.ink,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                     Text(
                         text = subtitleText,
-                        color = Color(0xFFCBD5E1),
+                        color = colors.ink,
                         fontSize = 12.sp
                     )
                 }
@@ -6827,9 +6937,11 @@ private fun ReviewStatTile(
     onClick: (() -> Unit)? = null,
     onClickLabel: String? = null
 ) {
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF16202C),
+        color = colors.card,
         shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier
             .then(
                 if (onClick != null) {
@@ -6851,7 +6963,7 @@ private fun ReviewStatTile(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     label,
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -6859,11 +6971,11 @@ private fun ReviewStatTile(
                     modifier = Modifier.weight(1f)
                 )
                 if (onClick != null) {
-                    Text("›", color = Color(0xFF64748B), fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("›", color = colors.mutedInk, fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
             Text(value, color = accent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
-            Text(caption, color = Color(0xFFCBD5E1), fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp)
+            Text(caption, color = colors.mutedInk, fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp)
         }
     }
 }

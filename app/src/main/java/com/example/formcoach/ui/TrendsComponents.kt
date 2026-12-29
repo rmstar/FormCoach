@@ -1,5 +1,6 @@
 package com.example.formcoach.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,7 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.trends.SetVbtAndTechniqueSummary
 import com.example.formcoach.core.trends.VbtPlainLanguage
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -54,14 +55,16 @@ fun SetReviewVbtSummaryAndTable(
     summary: SetVbtAndTechniqueSummary
 ) {
     if (summary.countedRepCount == 0) return
+    val colors = LocalFormCoachColors.current
     var showRepTable by rememberSaveable { mutableStateOf(true) }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF16202C)),
+        colors = CardDefaults.cardColors(containerColor = colors.card),
         shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = Modifier.fillMaxWidth().testTag("review_vbt_summary_card")
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -70,22 +73,31 @@ fun SetReviewVbtSummaryAndTable(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Bar Speed & Effort • ${plainEffortSummary(summary)}",
-                        color = Color(0xFF38BDF8),
+                        color = colors.ink,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         modifier = Modifier.semantics { heading() }
                     )
                     Text(
-                        text = String.format(
-                            Locale.US,
-                            "Avg %.2f m/s • 1st rep %.2f • Last rep %.2f m/s • %.0f cm ROM\n%s",
-                            summary.meanSetVelocityMpS,
-                            summary.firstRepVelocityMpS,
-                            summary.lastRepVelocityMpS,
-                            summary.meanRomCm,
-                            VbtPlainLanguage.slowdownVsFastestSentence(summary)
-                        ),
-                        color = Color(0xFFE2E8F0),
+                        text = if (summary.countedRepCount >= 2 && summary.velocityLossPctOrNull != null) {
+                            String.format(
+                                Locale.US,
+                                "Avg %.2f m/s • 1st rep %.2f • Last rep %.2f m/s • %.0f cm ROM\n%s",
+                                summary.meanSetVelocityMpS,
+                                summary.firstRepVelocityMpS,
+                                summary.lastRepVelocityMpS,
+                                summary.meanRomCm,
+                                VbtPlainLanguage.slowdownVsFastestSentence(summary)
+                            )
+                        } else {
+                            String.format(
+                                Locale.US,
+                                "Avg %.2f m/s • %.0f cm ROM",
+                                summary.meanSetVelocityMpS,
+                                summary.meanRomCm
+                            )
+                        },
+                        color = colors.mutedInk,
                         fontSize = 11.sp
                     )
                 }
@@ -98,23 +110,23 @@ fun SetReviewVbtSummaryAndTable(
             }
 
             if (showRepTable) {
-                HorizontalDivider(color = Color(0xFF283546))
+                HorizontalDivider(color = colors.hairline)
 
                 // Each row is one rep, so "average" here is within that rep (the set average is in the line above)
                 Text(
                     text = VbtPlainLanguage.REP_TABLE_EXPLAINER,
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                     modifier = Modifier.testTag("vbt_rep_table_explainer")
                 )
 
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    Text("Rep", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.7f), maxLines = 1, softWrap = false)
-                    Text("Speed m/s", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f), maxLines = 1, softWrap = false)
-                    Text("vs best", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
-                    Text("ROM", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
-                    Text("Up Time", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.85f), maxLines = 1, softWrap = false)
+                    Text("Rep", color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.7f), maxLines = 1, softWrap = false)
+                    Text("Speed m/s", color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f), maxLines = 1, softWrap = false)
+                    Text("vs best", color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
+                    Text("ROM", color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), maxLines = 1, softWrap = false)
+                    Text("Up Time", color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.85f), maxLines = 1, softWrap = false)
                 }
 
                 for (r in summary.repBreakdown) {
@@ -125,7 +137,7 @@ fun SetReviewVbtSummaryAndTable(
                     ) {
                         Text(
                             text = "R${r.repIndex}$badge",
-                            color = if (r.isBestRep) Color(0xFF00E676) else Color.White,
+                            color = if (r.isBestRep) colors.accent else colors.ink,
                             fontSize = 12.sp,
                             fontWeight = if (r.isBestRep) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
@@ -134,7 +146,7 @@ fun SetReviewVbtSummaryAndTable(
                         )
                         Text(
                             text = String.format(Locale.US, "%.2f", r.meanVelocityMpS),
-                            color = Color.White,
+                            color = colors.ink,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -144,9 +156,9 @@ fun SetReviewVbtSummaryAndTable(
                         Text(
                             text = if (r.velocityDropFromBestPct < 0.5) "Best" else String.format(Locale.US, "-%.0f%%", r.velocityDropFromBestPct),
                             color = when {
-                                r.velocityDropFromBestPct < 0.5 -> Color(0xFF00E676)
-                                r.velocityDropFromBestPct > 20.0 -> Color(0xFFFFB300)
-                                else -> Color(0xFF94A3B8)
+                                r.velocityDropFromBestPct < 0.5 -> colors.accent
+                                r.velocityDropFromBestPct > 20.0 -> colors.warning
+                                else -> colors.mutedInk
                             },
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -155,7 +167,7 @@ fun SetReviewVbtSummaryAndTable(
                         )
                         Text(
                             text = String.format(Locale.US, "%.0fcm", r.romCm),
-                            color = Color(0xFFCBD5E1),
+                            color = colors.ink,
                             fontSize = 11.sp,
                             maxLines = 1,
                             softWrap = false,
@@ -163,7 +175,7 @@ fun SetReviewVbtSummaryAndTable(
                         )
                         Text(
                             text = String.format(Locale.US, "%.2fs", r.concentricSec),
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 11.sp,
                             maxLines = 1,
                             softWrap = false,
@@ -205,6 +217,7 @@ fun OptionalPostSetWeightChipRow(
             }
         )
     }
+    val colors = LocalFormCoachColors.current
     val focusManager = LocalFocusManager.current
 
     if (!editing) {
@@ -216,7 +229,7 @@ fun OptionalPostSetWeightChipRow(
             if (timestampLabel.isNotBlank()) {
                 Text(
                     text = timestampLabel,
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -226,26 +239,28 @@ fun OptionalPostSetWeightChipRow(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (rpeChipLabel != null) {
                 Surface(
-                    color = if (rpeChipLabel.startsWith("+")) Color(0xFF1E293B) else Color(0xFF064E3B),
+                    color = if (rpeChipLabel.startsWith("+")) colors.cardSubtle else colors.accentSoft,
                     shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (rpeChipLabel.startsWith("+")) colors.hairline else colors.accent.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .clickable { onRpeChipClick() }
                         .testTag("chip_post_set_rpe")
                 ) {
                     Text(
                         text = rpeChipLabel,
-                        color = if (rpeChipLabel.startsWith("+")) Color(0xFF38BDF8) else Color(0xFF69F0AE),
+                        color = colors.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
             Surface(
-                color = if (currentLoad != null) Color(0xFF064E3B) else Color(0xFF1E293B),
+                color = if (currentLoad != null) colors.accentSoft else colors.cardSubtle,
                 shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, if (currentLoad != null) colors.accent.copy(alpha = 0.35f) else colors.hairline),
                 modifier = Modifier
                     .clickable { editing = true }
                     .testTag("chip_post_set_log_weight")
@@ -255,12 +270,12 @@ fun OptionalPostSetWeightChipRow(
                 } ?: "+ Add Weight"
                 Text(
                     text = lbl,
-                    color = if (currentLoad != null) Color(0xFF69F0AE) else Color(0xFF38BDF8),
+                    color = colors.accent,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
             }
@@ -313,7 +328,7 @@ fun OptionalPostSetWeightChipRow(
                         editing = false
                     }
                 ) {
-                    Text("Empty Bar ($emptyBarVal ${selectedUnits.symbol})", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                    Text("Empty Bar ($emptyBarVal ${selectedUnits.symbol})", color = colors.accent, fontSize = 11.sp)
                 }
                 if (currentLoad != null) {
                     TextButton(
@@ -324,7 +339,7 @@ fun OptionalPostSetWeightChipRow(
                             editing = false
                         }
                     ) {
-                        Text("Clear Weight", color = Color(0xFFFF8A80), fontSize = 11.sp)
+                        Text("Clear Weight", color = colors.danger, fontSize = 11.sp)
                     }
                 }
             }
@@ -337,15 +352,17 @@ fun OptionalPostSetWeightChipRow(
  * Effort wording from the within-set slowdown only. Numeric reps-in-reserve / RPE are shown only once the lifter's
  * own ratings calibrate them (PersonalRpeCalibrator) — generic speed-to-RIR guesses are not shown (CUE-7).
  */
-private fun plainEffortSummary(summary: SetVbtAndTechniqueSummary): String =
-    if (summary.countedRepCount < 2) {
+private fun plainEffortSummary(summary: SetVbtAndTechniqueSummary): String {
+    val loss = summary.velocityLossPctOrNull
+    return if (summary.countedRepCount < 2 || loss == null) {
         "Single rep"
     } else {
         String.format(
             Locale.US,
             "%s (%.0f%% slowdown)",
-            VbtPlainLanguage.fatigueLabel(summary.velocityLossPct, summary.liftType),
-            summary.velocityLossPct
+            VbtPlainLanguage.fatigueLabel(loss, summary.liftType),
+            loss
         )
     }
+}
 

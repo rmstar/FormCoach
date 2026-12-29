@@ -1,6 +1,7 @@
 package com.example.formcoach.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,6 +49,7 @@ import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.gemini.BarPathSampleCm
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.data.db.RepEntity
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -93,6 +95,7 @@ fun BarPathComparisonTab(
     thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
 ) {
     val json = remember { Json { ignoreUnknownKeys = true } }
+    val colors = LocalFormCoachColors.current
     val countedReps = remember(reps) { reps.filter { it.counted } }
     val driftGoalCm = barPathDriftGoalCm(liftType, thresholds)
     var showHowToRead by rememberSaveable { mutableStateOf(false) }
@@ -129,7 +132,7 @@ fun BarPathComparisonTab(
                 driftGoalCm == null -> Triple(
                     "Bar path on bench press",
                     "The bar should travel in a slight arc back toward your shoulders as you press — that sideways movement is normal, so there's no drift score here.",
-                    Color(0xFF38BDF8)
+                    colors.info
                 )
                 overGoalCount == 0 -> Triple(
                     "✓ Straight, efficient bar path",
@@ -139,7 +142,7 @@ fun BarPathComparisonTab(
                         worstCm,
                         driftGoalCm
                     ),
-                    Color(0xFF00E676)
+                    colors.success
                 )
                 else -> Triple(
                     "⚠ Bar drifted on $overGoalCount of ${countedReps.size} reps",
@@ -155,20 +158,21 @@ fun BarPathComparisonTab(
                         )
                         barPathFixCue(liftType)?.let { append(" Fix: $it") }
                     },
-                    Color(0xFFFFB300)
+                    colors.warning
                 )
             }
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14202E)),
+                colors = CardDefaults.cardColors(containerColor = colors.card),
                 shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.hairline),
                 modifier = Modifier.fillMaxWidth().testTag("bar_path_verdict_card")
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(headline, color = accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(detail, color = Color(0xFFE2E8F0), fontSize = 13.sp, lineHeight = 18.sp)
+                    Text(detail, color = colors.ink, fontSize = 13.sp, lineHeight = 18.sp)
                     Text(
                         text = if (showHowToRead) "Hide how to read this chart ▴" else "How to read this chart ▾",
-                        color = Color(0xFF7DD3FC),
+                        color = colors.accent,
                         fontSize = 12.sp,
                         modifier = Modifier
                             .padding(top = 2.dp)
@@ -178,7 +182,7 @@ fun BarPathComparisonTab(
                     if (showHowToRead) {
                         Text(
                             text = "Each colored line traces one rep's bar, filmed from the side. The dashed line is a perfectly vertical path — the closer your lines hug it, the less energy you waste moving the bar sideways. The dot marks the bottom (or top) turnaround.",
-                            color = Color(0xFF94A3B8),
+                            color = colors.mutedInk,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
                         )
@@ -281,7 +285,7 @@ fun BarPathComparisonTab(
 
         if (countedReps.isEmpty()) {
             item(key = "bar_path_empty") {
-                Text("No counted reps recorded in this set.", color = Color(0xFFB0BEC5), fontSize = 13.sp)
+                Text("No counted reps recorded in this set.", color = colors.mutedInk, fontSize = 13.sp)
             }
         } else {
             run {
@@ -289,7 +293,8 @@ fun BarPathComparisonTab(
                     val swatchColor = REP_PALETTE[idx % REP_PALETTE.size]
                     val withinGoal = driftGoalCm == null || rep.maxBarDeviationCm <= driftGoalCm
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF18222C)),
+                        colors = CardDefaults.cardColors(containerColor = colors.card),
+                        border = BorderStroke(1.dp, colors.hairline),
                         modifier = Modifier.fillMaxWidth().testTag("bar_path_rep_row_${rep.repIndex}")
                     ) {
                         Row(
@@ -310,7 +315,7 @@ fun BarPathComparisonTab(
                                 Column {
                                     Text(
                                         text = "Rep ${rep.repIndex}",
-                                        color = Color.White,
+                                        color = colors.ink,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp
                                     )
@@ -321,7 +326,7 @@ fun BarPathComparisonTab(
                                             rep.romCm,
                                             rep.meanVelocityMpS
                                         ),
-                                        color = Color(0xFF7C8A9C),
+                                        color = colors.mutedInk,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -333,9 +338,9 @@ fun BarPathComparisonTab(
                                     else -> String.format(Locale.US, "⚠ Drifted • %.1f cm", rep.maxBarDeviationCm)
                                 },
                                 color = when {
-                                    driftGoalCm == null -> Color(0xFFCBD5E1)
-                                    withinGoal -> Color(0xFF00E676)
-                                    else -> Color(0xFFFFB300)
+                                    driftGoalCm == null -> colors.mutedInk
+                                    withinGoal -> colors.success
+                                    else -> colors.warning
                                 },
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,

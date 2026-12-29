@@ -4,6 +4,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.clickable
 import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import com.example.formcoach.core.overlay.FilmingCue
 import com.example.formcoach.core.overlay.FilmingCueKind
 import com.example.formcoach.core.pose.FramingEvaluator
 import com.example.formcoach.ui.overlay.VideoFrameBitmapCache
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.io.File
 import java.util.Locale
 
@@ -79,9 +81,11 @@ fun CountOnlyRepsCard(
     initiallyExpanded: Boolean = false
 ) {
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF16202C),
+        color = colors.card,
         shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().clickable { expanded = !expanded }.testTag("review_count_only_card")
     ) {
         Column(
@@ -91,27 +95,27 @@ fun CountOnlyRepsCard(
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "$repCount",
-                    color = Color.White,
+                    color = colors.ink,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.testTag("review_count_only_reps")
                 )
                 Text(
                     text = if (repCount == 1) "rep counted" else "reps counted",
-                    color = Color(0xFFCBD5E1),
+                    color = colors.mutedInk,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
                 if (!aiRepCountNote.isNullOrBlank()) {
                     Surface(
-                        color = Color(0xFF0E3A4A),
+                        color = colors.accentSoft,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.padding(bottom = 3.dp)
                     ) {
                         Text(
                             text = "AI video count",
-                            color = Color(0xFF7DD3FC),
+                            color = colors.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -121,7 +125,7 @@ fun CountOnlyRepsCard(
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = if (expanded) "Hide ▴" else "Why ▾",
-                    color = Color(0xFF94A3B8),
+                    color = colors.accent,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(bottom = 4.dp).testTag("review_count_only_toggle")
                 )
@@ -130,7 +134,7 @@ fun CountOnlyRepsCard(
             if (!aiRepCountNote.isNullOrBlank()) {
                 Text(
                     text = aiRepCountNote,
-                    color = Color(0xFFBAE6FD),
+                    color = colors.ink,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     modifier = Modifier.testTag("review_ai_rep_count_note")
@@ -138,7 +142,7 @@ fun CountOnlyRepsCard(
                 Text(
                     text = analysisSentence
                         ?: "Bar speed and per-rep pose metrics are hidden because the camera did not track every rep.",
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     modifier = Modifier.testTag("review_count_only_reason")
@@ -146,7 +150,7 @@ fun CountOnlyRepsCard(
             } else {
                 Text(
                     text = analysisSentence ?: CountOnlyLabels.whatHappened(liftType),
-                    color = Color(0xFFFFCA28),
+                    color = colors.warning,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     modifier = Modifier.testTag("review_count_only_reason")
@@ -220,9 +224,11 @@ fun FilmingCueCard(
         }
     }
 
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF16202C),
+        color = colors.card,
         shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().testTag("filming_cue_card")
     ) {
         Column(
@@ -231,7 +237,7 @@ fun FilmingCueCard(
         ) {
             Text(
                 text = FilmingCueLabels.TITLE,
-                color = Color(0xFFFFCA28),
+                color = colors.warning,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.testTag("filming_cue_title")
@@ -272,7 +278,7 @@ fun FilmingCueCard(
             } else if (!videoAvailable) {
                 Text(
                     text = FilmingCueLabels.NO_PICTURE,
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     modifier = Modifier.testTag("filming_cue_no_picture")
@@ -280,7 +286,7 @@ fun FilmingCueCard(
             }
             Text(
                 text = FilmingCueLabels.caption(cue, videoStartOffsetRawMs),
-                color = Color.White,
+                color = colors.ink,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 modifier = Modifier.testTag("filming_cue_caption")

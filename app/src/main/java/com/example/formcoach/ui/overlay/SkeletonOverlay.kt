@@ -68,6 +68,7 @@ import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.core.state.SetState
 import java.util.Locale
@@ -500,11 +501,12 @@ fun PlaybackOverlayControls(
 ) {
     val markerTextMeasurer = rememberTextMeasurer()
     var showAngles by rememberSaveable { mutableStateOf(false) }
+    val colors = LocalFormCoachColors.current
 
     Surface(
-        color = Color(0xFF161E29),
+        color = colors.card,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color(0xFF233042)),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().testTag("playback_overlay_controls")
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -529,7 +531,7 @@ fun PlaybackOverlayControls(
                 }
                 Text(
                     text = timeLabel,
-                    color = Color(0xFFE2E8F0),
+                    color = colors.ink,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -538,7 +540,7 @@ fun PlaybackOverlayControls(
 
                 if (currentFrame != null) {
                     Surface(
-                        color = if (showAngles) Color(0xFF1E3A5F) else Color(0xFF0F172A),
+                        color = if (showAngles) colors.accentSoft else colors.cardSubtle,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -547,7 +549,7 @@ fun PlaybackOverlayControls(
                     ) {
                         Text(
                             text = if (showAngles) "Angles ▴" else "Angles ▾",
-                            color = if (showAngles) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                            color = if (showAngles) colors.accent else colors.mutedInk,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -598,19 +600,19 @@ fun PlaybackOverlayControls(
                         ) {
                             val lineY = size.height - 5.dp.toPx()
                             drawLine(
-                                color = Color(0x28FFFFFF),
+                                color = colors.hairline,
                                 start = Offset(0f, lineY),
                                 end = Offset(size.width, lineY),
                                 strokeWidth = 2.5f
                             )
                             faultFrameIndices.forEachIndexed { i, (fIdx, _) ->
                                 val x = ((fIdx.coerceIn(0, totalFrames - 1) / denom) * size.width)
-                                drawCircle(color = Color(0xFFFF5252), radius = 5f, center = Offset(x, lineY))
+                                drawCircle(color = colors.danger, radius = 5f, center = Offset(x, lineY))
                                 val label = faultMarkerLabels.getOrNull(i)
                                 if (!label.isNullOrBlank()) {
                                     val layout = markerTextMeasurer.measure(
                                         AnnotatedString(label),
-                                        style = TextStyle(color = Color(0xFFFFCDD2), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        style = TextStyle(color = colors.danger, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     )
                                     drawText(
                                         textLayoutResult = layout,
@@ -628,9 +630,9 @@ fun PlaybackOverlayControls(
                         onValueChange = { onScrubToFrame(it.toInt().coerceIn(0, totalFrames - 1)) },
                         valueRange = 0f..(totalFrames - 1).coerceAtLeast(1).toFloat(),
                         colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color(0xFF38BDF8),
-                            inactiveTrackColor = Color(0xFF2A3647)
+                            thumbColor = colors.accentFill,
+                            activeTrackColor = colors.accentFill,
+                            inactiveTrackColor = colors.hairline
                         ),
                         modifier = Modifier.fillMaxWidth().height(32.dp).testTag("playback_scrub_slider")
                     )
@@ -647,14 +649,14 @@ fun PlaybackOverlayControls(
                     onClick = { onStepFrame(-1) },
                     contentPadding = PaddingValues(0.dp),
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    border = BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier
-                        .width(46.dp)
-                        .height(38.dp)
+                        .width(48.dp)
+                        .height(48.dp)
                         .testTag("btn_frame_prev")
                         .semantics { contentDescription = "Previous frame" }
                 ) {
-                    Text("‹", color = Color(0xFFE2E8F0), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("-1f", color = colors.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Button(
@@ -662,12 +664,12 @@ fun PlaybackOverlayControls(
                     contentPadding = PaddingValues(horizontal = 22.dp, vertical = 0.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF0EA5E9),
-                        contentColor = Color(0xFF04131E)
+                        containerColor = colors.segActiveBg,
+                        contentColor = colors.segActiveInk
                     ),
                     modifier = Modifier
-                        .height(40.dp)
-                        .widthIn(min = 118.dp)
+                        .height(48.dp)
+                        .widthIn(min = 124.dp)
                         .testTag("btn_play_pause")
                 ) {
                     Text(
@@ -683,14 +685,14 @@ fun PlaybackOverlayControls(
                     onClick = { onStepFrame(1) },
                     contentPadding = PaddingValues(0.dp),
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    border = BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier
-                        .width(46.dp)
-                        .height(38.dp)
+                        .width(48.dp)
+                        .height(48.dp)
                         .testTag("btn_frame_next")
                         .semantics { contentDescription = "Next frame" }
                 ) {
-                    Text("›", color = Color(0xFFE2E8F0), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("+1f", color = colors.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
 
@@ -701,7 +703,7 @@ fun PlaybackOverlayControls(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = Color(0xFF0F172A),
+                    color = colors.segTrack,
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Row(
@@ -713,7 +715,7 @@ fun PlaybackOverlayControls(
                             val isSelected = playbackSpeed == spd
                             val label = if (spd == 1.0f) "1×" else "${spd}×"
                             Surface(
-                                color = if (isSelected) Color(0xFF1E3A5F) else Color.Transparent,
+                                color = if (isSelected) colors.segActiveBg else Color.Transparent,
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -723,12 +725,12 @@ fun PlaybackOverlayControls(
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (isSelected) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                                    color = if (isSelected) colors.segActiveInk else colors.mutedInk,
                                     fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
                             }
                         }
@@ -736,9 +738,9 @@ fun PlaybackOverlayControls(
                 }
 
                 Surface(
-                    color = if (loopEnabled) Color(0xFF064E3B) else Color(0xFF0F172A),
+                    color = if (loopEnabled) colors.accentSoft else colors.cardSubtle,
                     shape = RoundedCornerShape(10.dp),
-                    border = if (loopEnabled) BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.5f)) else null,
+                    border = if (loopEnabled) BorderStroke(1.dp, colors.accent.copy(alpha = 0.4f)) else BorderStroke(1.dp, colors.hairline),
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onToggleLoop() }
@@ -746,13 +748,13 @@ fun PlaybackOverlayControls(
                         .semantics { selected = loopEnabled }
                 ) {
                     Text(
-                        text = if (loopEnabled) "⟳ Loop On" else "⟳ Loop",
-                        color = if (loopEnabled) Color(0xFF69F0AE) else Color(0xFF94A3B8),
+                        text = if (loopEnabled) "Loop rep: On" else "Loop rep",
+                        color = if (loopEnabled) colors.accent else colors.mutedInk,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -766,8 +768,9 @@ private fun AngleReadoutPill(
     degrees: Double?,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF0F172A),
+        color = colors.cardSubtle,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
     ) {
@@ -776,10 +779,10 @@ private fun AngleReadoutPill(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = label, color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(text = label, color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = degrees?.let { String.format(Locale.US, "%.0f°", it) } ?: "—",
-                color = Color.White,
+                color = colors.ink,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )

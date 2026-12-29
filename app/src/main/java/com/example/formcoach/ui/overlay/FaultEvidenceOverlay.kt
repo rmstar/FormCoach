@@ -65,6 +65,7 @@ import com.example.formcoach.core.pose.LandmarkIndex
 import com.example.formcoach.core.pose.PoseFrame
 import com.example.formcoach.core.pose.SideLandmarkIndices
 import com.example.formcoach.core.rules.FaultDisplayNames
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.io.File
 import java.util.Collections
 import java.util.Locale
@@ -848,12 +849,13 @@ fun IssueBeforeAndFaultComparisonCard(
         String.format(Locale.US, "+%.1fs", dtSec)
     }
 
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF111822),
+        color = colors.cardSubtle,
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF283545), RoundedCornerShape(12.dp))
+            .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
             .testTag("issue_visual_comparison_${faultId.lowercase()}")
     ) {
         Column(
@@ -868,7 +870,7 @@ fun IssueBeforeAndFaultComparisonCard(
             ) {
                 Text(
                     text = "$repLabel • ${guide.phaseTitle}",
-                    color = Color(0xFFE2E8F0),
+                    color = colors.ink,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -949,7 +951,7 @@ fun IssueBeforeAndFaultComparisonCard(
                 // Nothing was measured from this camera angle, so there are no red/green lines to explain
                 Text(
                     text = drawingHiddenReason,
-                    color = Color(0xFFCBD5E1),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     modifier = Modifier.testTag("issue_drawing_hidden_reason")
@@ -986,7 +988,7 @@ private fun LegendDotChip(color: Color, label: String) {
         )
         Text(
             text = label,
-            color = Color(0xFFCBD5E1),
+            color = LocalFormCoachColors.current.mutedInk,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -1013,7 +1015,7 @@ private fun VisualKeyRow(
         )
         Text(
             text = "$prefix $body",
-            color = Color(0xFFE2E8F0),
+            color = LocalFormCoachColors.current.ink,
             fontSize = 12.sp,
             lineHeight = 16.sp
         )

@@ -27,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +38,7 @@ import com.example.formcoach.audio.DictationState
 import com.example.formcoach.audio.QuestionDictation
 import com.example.formcoach.core.gemini.FollowUpCard
 import com.example.formcoach.data.db.IssueQuestionEntity
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 
 /** ASK-1: everything the review screen needs to offer Ask AI under its feedback cards. */
 data class AskAiScreenState(
@@ -109,6 +109,7 @@ fun AskAiSection(
     modifier: Modifier = Modifier
 ) {
     val key = FormCoachController.askAiCardKey(issueKey)
+    val colors = LocalFormCoachColors.current
     val thread = state.questions.filter { it.issueKey == key }
     val cardState = state.cardStates[key] ?: AskAiCardState()
     val context = LocalContext.current
@@ -169,28 +170,28 @@ fun AskAiSection(
         // The thread so far (ASK-6)
         thread.forEachIndexed { index, turn ->
             Surface(
-                color = Color(0xFF111827),
+                color = colors.cardSubtle,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().testTag("ask_ai_turn_${cardTag}_${index + 1}")
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(AskAiLabels.YOU_ASKED, color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(AskAiLabels.YOU_ASKED, color = colors.mutedInk, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         text = turn.question,
-                        color = Color(0xFFE2E8F0),
+                        color = colors.ink,
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("ask_ai_question_${cardTag}_${index + 1}")
                     )
                     Text(
                         text = if (turn.usedVideo) AskAiLabels.AI_ANSWER_VIDEO else AskAiLabels.AI_ANSWER,
-                        color = Color(0xFF7DD3FC),
+                        color = colors.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.testTag("ask_ai_answer_label_${cardTag}_${index + 1}")
                     )
                     Text(
                         text = turn.answer,
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         modifier = Modifier.testTag("ask_ai_answer_${cardTag}_${index + 1}")
@@ -199,7 +200,7 @@ fun AskAiSection(
             }
         }
         if (thread.isNotEmpty()) {
-            Text(AskAiLabels.ANSWER_NOTE, color = Color(0xFF64748B), fontSize = 11.sp, lineHeight = 15.sp)
+            Text(AskAiLabels.ANSWER_NOTE, color = colors.mutedInk, fontSize = 11.sp, lineHeight = 15.sp)
         }
 
         if (cardState.pending) {
@@ -208,10 +209,10 @@ fun AskAiSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.testTag("ask_ai_pending_$cardTag")
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF7DD3FC))
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                 Text(
                     text = if (lastSentWithVideo) AskAiLabels.THINKING_VIDEO else AskAiLabels.THINKING,
-                    color = Color(0xFFCBD5E1),
+                    color = colors.mutedInk,
                     fontSize = 13.sp
                 )
             }
@@ -219,7 +220,7 @@ fun AskAiSection(
         cardState.error?.let { error ->
             Text(
                 text = error,
-                color = Color(0xFFFFCA28),
+                color = colors.warning,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 modifier = Modifier.testTag("ask_ai_error_$cardTag")
@@ -242,7 +243,7 @@ fun AskAiSection(
             }
             Text(
                 text = lookAgainBlocked ?: AskAiLabels.LOOK_AGAIN_NOTE,
-                color = Color(0xFF94A3B8),
+                color = colors.mutedInk,
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
                 modifier = Modifier.testTag("ask_ai_look_again_note_$cardTag")
@@ -268,7 +269,7 @@ fun AskAiSection(
             state.disabledReason?.let { reason ->
                 Text(
                     text = reason,
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     modifier = Modifier.testTag("ask_ai_disabled_reason_$cardTag")
@@ -296,7 +297,7 @@ fun AskAiSection(
             voiceLine?.let { line ->
                 Text(
                     text = line,
-                    color = Color(0xFFCBD5E1),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     modifier = Modifier.testTag("ask_ai_voice_status_$cardTag")

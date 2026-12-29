@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +29,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +50,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -72,6 +77,7 @@ import com.example.formcoach.core.state.RepPhase
 import com.example.formcoach.ui.overlay.RepAnnotationOverlay
 import com.example.formcoach.ui.overlay.SkeletonOverlay
 import com.example.formcoach.ui.overlay.squatDepthLineShown
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -123,14 +129,19 @@ fun SnippetVideoPlayer(
     onPlaybackPositionRawMs: ((Long) -> Unit)? = null,
     playerControlsSlot: @Composable () -> Unit = {},
     repClipsSlot: @Composable () -> Unit = {},
+    compareRepsSlot: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
-    var showSkeletonOverlay by rememberSaveable { mutableStateOf(true) }
+    val colors = LocalFormCoachColors.current
+    // ADR 23 (M_UX4): playback starts clean and unobstructed; both skeleton and issue drawings are opt-in.
+    var showSkeletonOverlay by rememberSaveable { mutableStateOf(false) }
+    var showIssueOverlays by rememberSaveable { mutableStateOf(false) }
     var showReferenceGhost by rememberSaveable(showReferenceGhostInitially) {
         mutableStateOf(showReferenceGhostInitially)
     }
+    var overlaysExpanded by rememberSaveable { mutableStateOf(false) }
     var showOverlayLegend by rememberSaveable { mutableStateOf(false) }
 
     val hasRealPlayableMedia = remember(videoFile?.absolutePath, videoFile?.length()) {
@@ -309,7 +320,7 @@ fun SnippetVideoPlayer(
         }
     }
 
-    val issueDrawingShown = selectedIssueKey != null && annotation?.hasDrawing == true
+    val issueDrawingShown = showIssueOverlays && selectedIssueKey != null && annotation?.hasDrawing == true
 
     Column(
         modifier = modifier.fillMaxWidth().testTag(playerTestTag),
@@ -370,7 +381,7 @@ fun SnippetVideoPlayer(
                     )
                 }
 
-                if (selectedIssueKey != null && annotation != null) {
+                if (showIssueOverlays && selectedIssueKey != null && annotation != null) {
                     RepAnnotationOverlay(annotation = annotation, modifier = Modifier.fillMaxSize())
                 }
             }
@@ -396,7 +407,7 @@ fun SnippetVideoPlayer(
         if (clipWasTruncatedFallback) {
             Text(
                 text = "Note: This earlier recording only saved a short video clip on disk; playing available video.",
-                color = Color(0xFF94A3B8),
+                color = colors.mutedInk,
                 fontSize = 11.sp
             )
         }
@@ -404,12 +415,12 @@ fun SnippetVideoPlayer(
         // 2. INTEGRATED PLAYER CONTROL CARD (scrub bar, issue pins, clean 2-row transport & speed)
         playerControlsSlot()
 
-        // 3. FORM CHECKS CARD (Coach-tab dark-blue card grammar with green Correction cue pill)
+        // 3. FORM CHECKS EVIDENCE INDEX (ADR 23: observation, rep, timestamp/phase & viewing prompt — no duplicated green cues)
         if (issueChips.isNotEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF14202E)),
+                colors = CardDefaults.cardColors(containerColor = colors.card),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Color(0xFF22354C)),
+                border = BorderStroke(1.dp, colors.hairline),
                 modifier = Modifier.fillMaxWidth().testTag("card_video_form_checks")
             ) {
                 Column(
@@ -422,55 +433,77 @@ fun SnippetVideoPlayer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Form Checks",
-                            color = Color(0xFF38BDF8),
+                            text = "Form checks",
+                            color = colors.ink,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Tap to pause at moment",
-                            color = Color(0xFF94A3B8),
+                            text = "Tap to jump to moment",
+                            color = colors.mutedInk,
                             fontSize = 11.sp
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .testTag("row_video_issues"),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.fillMaxWidth().testTag("row_video_issues"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         issueChips.forEachIndexed { idx, chip ->
                             val isSelected = selectedIssueKey == chip.key
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onSelectIssue(chip.key) },
-                                label = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) colors.accentSoft else Color.Transparent)
+                                    .clickable(role = Role.Button) { onSelectIssue(chip.key) }
+                                    .semantics { selected = isSelected }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("chip_video_issue_${idx + 1}"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = if (chip.repsLabel.isBlank()) chip.title else "${chip.title} • ${chip.repsLabel}",
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        text = if (chip.repsLabel.isBlank()) chip.title else "${chip.title} · ${chip.repsLabel}",
+                                        color = if (isSelected) colors.accent else colors.ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFF1E3A5F),
-                                    selectedLabelColor = Color.White,
-                                    containerColor = Color(0xFF0F172A),
-                                    labelColor = Color(0xFFCBD5E1)
-                                ),
-                                modifier = Modifier.testTag("chip_video_issue_${idx + 1}")
-                            )
+                                    if (chip.viewingPrompt.isNotBlank()) {
+                                        Text(
+                                            text = chip.viewingPrompt,
+                                            color = colors.mutedInk,
+                                            fontSize = 11.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (chip.momentLabel.isNotBlank()) {
+                                    Text(
+                                        text = chip.momentLabel,
+                                        color = if (isSelected) colors.accent else colors.mutedInk,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (idx < issueChips.lastIndex) {
+                                HorizontalDivider(color = colors.hairline)
+                            }
                         }
                     }
 
                     if (selectedIssueKey != null && annotation != null) {
                         Surface(
-                            color = Color(0xFF0F172A),
+                            color = colors.cardSubtle,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                            border = BorderStroke(1.dp, colors.hairline),
                             modifier = Modifier.fillMaxWidth().testTag("video_issue_caption")
                         ) {
                             Column(
@@ -484,22 +517,20 @@ fun SnippetVideoPlayer(
                                 ) {
                                     Text(
                                         text = annotation.title,
-                                        color = Color.White,
-                                        fontSize = 15.sp,
+                                        color = colors.ink,
+                                        fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                                     )
-                                    val badgeText = if (annotation.isVisualOnly) "AI check" else "Pose verified"
-                                    val badgeColor = if (annotation.isVisualOnly) Color(0xFFFFD54F) else Color(0xFF00E5FF)
-                                    Surface(
-                                        color = badgeColor.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
+                                    val badgeText = if (annotation.isVisualOnly) "Visual check" else "Measured"
+                                    val badgeBg = if (annotation.isVisualOnly) colors.warningContainer else colors.accentSoft
+                                    val badgeFg = if (annotation.isVisualOnly) colors.warning else colors.accent
+                                    Surface(color = badgeBg, shape = RoundedCornerShape(8.dp)) {
                                         Text(
                                             text = badgeText,
-                                            color = badgeColor,
+                                            color = badgeFg,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -519,7 +550,7 @@ fun SnippetVideoPlayer(
                                     ) {
                                         Text(
                                             text = "Jump to:",
-                                            color = Color(0xFF94A3B8),
+                                            color = colors.mutedInk,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -536,13 +567,13 @@ fun SnippetVideoPlayer(
 
                                 annotation.metricsText?.let { metrics ->
                                     Surface(
-                                        color = Color(0xFF2B1720),
+                                        color = colors.dangerContainer,
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
                                             text = metrics,
-                                            color = Color(0xFFFFCDD2),
+                                            color = colors.danger,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier
@@ -554,13 +585,13 @@ fun SnippetVideoPlayer(
 
                                 annotation.hiddenReason?.let { reason ->
                                     Surface(
-                                        color = Color(0xFF2A2112),
+                                        color = colors.warningContainer,
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
                                             text = reason,
-                                            color = Color(0xFFFFCA28),
+                                            color = colors.warning,
                                             fontSize = 12.sp,
                                             lineHeight = 16.sp,
                                             modifier = Modifier
@@ -573,49 +604,25 @@ fun SnippetVideoPlayer(
                                 if (annotation.isVisualOnly) {
                                     Text(
                                         text = if (annotation.hasDrawing) {
-                                            "Spotted by the AI video review. The drawing and numbers show what your joints did."
+                                            "Spotted in the video review. Turn on Issue drawings in Overlays to view measured joint lines."
                                         } else {
-                                            "Spotted by the AI video review (not measured from your joints)."
+                                            "Spotted in the video review (visual observation, not measured from joints)."
                                         },
-                                        color = Color(0xFF94A3B8),
+                                        color = colors.mutedInk,
                                         fontSize = 11.sp,
                                         lineHeight = 15.sp,
                                         modifier = Modifier.testTag("video_issue_ai_note")
                                     )
                                 }
 
-                                annotation.cue?.let { cueText ->
-                                    Surface(
-                                        color = Color(0xFF064E3B),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            Text(
-                                                text = "Correction cue:",
-                                                color = Color(0xFF69F0AE),
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = cueText,
-                                                color = Color.White,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                lineHeight = 18.sp
-                                            )
-                                        }
-                                    }
-                                }
-
                                 if (annotation.hasDrawing) {
                                     Text(
-                                        text = annotation.legend ?: "Red = what you did.",
-                                        color = Color(0xFF94A3B8),
+                                        text = if (showIssueOverlays) {
+                                            annotation.legend ?: "Red = what you did."
+                                        } else {
+                                            "Overlays are off for clear viewing. Open Overlays below to show issue drawings."
+                                        },
+                                        color = colors.mutedInk,
                                         fontSize = 11.sp,
                                         lineHeight = 15.sp
                                     )
@@ -627,131 +634,178 @@ fun SnippetVideoPlayer(
             }
         }
 
-        // 4. CLIPS & REPS CARD (Full Set | Rep 1 | Rep 2 • ...)
+        // 4. CLIPS & REPS CARD (Full Set | Rep 1 | Rep 2 • ...) + optional side-by-side compare trigger
         repClipsSlot()
+        compareRepsSlot()
 
-        // 5. OVERLAYS & COLLAPSIBLE LEGEND CARD (no 5-line text wall above the video!)
+        // 5. COLLAPSED OPT-IN OVERLAYS CARD (ADR 23: all overlays off by default)
+        val activeOverlayLabels = buildList {
+            if (showSkeletonOverlay) add("Skeleton")
+            if (showIssueOverlays) add("Issue drawings")
+            if (showReferenceGhost && hasReferenceGhostAvailable) add("Best rep")
+        }
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF161E29)),
+            colors = CardDefaults.cardColors(containerColor = colors.card),
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, Color(0xFF233042)),
+            border = BorderStroke(1.dp, colors.hairline),
             modifier = Modifier.fillMaxWidth().testTag("card_video_overlays")
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { overlaysExpanded = !overlaysExpanded }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("btn_toggle_overlays"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FlowRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FilterChip(
-                            selected = showSkeletonOverlay,
-                            onClick = { showSkeletonOverlay = !showSkeletonOverlay },
-                            label = { Text("Skeleton", fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF1E3A5F),
-                                selectedLabelColor = Color.White,
-                                containerColor = Color(0xFF0F172A),
-                                labelColor = Color(0xFF94A3B8)
-                            ),
-                            modifier = Modifier.testTag("chip_toggle_skeleton")
-                        )
-                        if (hasReferenceGhostAvailable) {
-                            FilterChip(
-                                selected = showReferenceGhost,
-                                onClick = { showReferenceGhost = !showReferenceGhost },
-                                label = { Text("Compare to best rep", fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFF1E3A5F),
-                                    selectedLabelColor = Color.White,
-                                    containerColor = Color(0xFF0F172A),
-                                    labelColor = Color(0xFF94A3B8)
-                                ),
-                                modifier = Modifier.testTag("chip_toggle_reference_ghost")
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = if (showOverlayLegend) Color(0xFF1E3A5F) else Color(0xFF0F172A),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showOverlayLegend = !showOverlayLegend }
-                            .testTag("btn_toggle_overlay_legend")
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (showOverlayLegend) "Legend ▴" else "Legend ▾",
-                            color = if (showOverlayLegend) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            text = "Overlays",
+                            color = colors.ink,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (activeOverlayLabels.isEmpty()) "Off (clear video)" else activeOverlayLabels.joinToString(" · "),
+                            color = colors.mutedInk,
+                            fontSize = 11.sp
                         )
                     }
+                    Text(
+                        text = if (overlaysExpanded) "Hide ▴" else "Show ▾",
+                        color = colors.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
-                if (showReferenceGhost && referenceGhostSpec != null) {
-                    Surface(
-                        color = Color(0xFF132238),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Best-rep comparison • Orange/red joints differ >${thresholds.ghostAngleDiffMarginDeg.toInt()}° (largest gap ${referenceGhostSpec.maxAngleDiffDeg.toInt()}°)",
-                            color = Color(0xFF93C5FD),
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
-                if (showOverlayLegend) {
+                if (overlaysExpanded) {
+                    HorizontalDivider(color = colors.hairline)
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF0F172A))
-                            .padding(10.dp)
-                            .testTag("video_overlay_explainers"),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OverlayLegendRow(
-                            dotColor = Color(0xFFFFD54F),
-                            text = "Yellow trail: bar path through the rep"
+                        val chipColors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.accentSoft,
+                            selectedLabelColor = colors.accent,
+                            containerColor = colors.cardSubtle,
+                            labelColor = colors.mutedInk
                         )
-                        OverlayLegendRow(
-                            dotColor = Color(0xFF38BDF8),
-                            text = "Dashed blue line: vertical balance line over mid-foot"
-                        )
-                        // DPT-4: the depth line is listed only when it is drawn (the phone's depth reading switched on)
-                        if (squatDepthLineShown(liftType, mutedForIssue = false, thresholds = thresholds)) {
-                            OverlayLegendRow(
-                                dotColor = Color(0xFF00E676),
-                                text = SQUAT_DEPTH_LINE_LEGEND
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = showSkeletonOverlay,
+                                    onClick = { showSkeletonOverlay = !showSkeletonOverlay },
+                                    label = { Text("Skeleton", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                                    colors = chipColors,
+                                    modifier = Modifier.testTag("chip_toggle_skeleton")
+                                )
+                                if (issueChips.isNotEmpty()) {
+                                    FilterChip(
+                                        selected = showIssueOverlays,
+                                        onClick = { showIssueOverlays = !showIssueOverlays },
+                                        label = { Text("Issue drawings", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                                        colors = chipColors,
+                                        modifier = Modifier.testTag("chip_toggle_issue_overlays")
+                                    )
+                                }
+                                if (hasReferenceGhostAvailable) {
+                                    FilterChip(
+                                        selected = showReferenceGhost,
+                                        onClick = { showReferenceGhost = !showReferenceGhost },
+                                        label = { Text("Compare to best rep", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                                        colors = chipColors,
+                                        modifier = Modifier.testTag("chip_toggle_reference_ghost")
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = if (showOverlayLegend) colors.accentSoft else colors.cardSubtle,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showOverlayLegend = !showOverlayLegend }
+                                    .testTag("btn_toggle_overlay_legend")
+                            ) {
+                                Text(
+                                    text = if (showOverlayLegend) "Legend ▴" else "Legend ▾",
+                                    color = if (showOverlayLegend) colors.accent else colors.mutedInk,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
                         }
-                        if (hasReferenceGhostAvailable) {
-                            OverlayLegendRow(
-                                dotColor = Color(0xFFFF7043),
-                                text = "Best-rep outline: dashed silhouette of your best rep in this set (orange/red = angle difference)"
-                            )
+
+                        if (showReferenceGhost && referenceGhostSpec != null) {
+                            Surface(
+                                color = colors.accentSoft,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Best-rep comparison • Orange/red joints differ >${thresholds.ghostAngleDiffMarginDeg.toInt()}° (largest gap ${referenceGhostSpec.maxAngleDiffDeg.toInt()}°)",
+                                    color = colors.accent,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
-                        if (issueChips.isNotEmpty()) {
-                            OverlayLegendRow(
-                                dotColor = Color(0xFFFF5252),
-                                text = "Form-check overlay: red shows what happened, dashed green shows your starting position"
-                            )
+
+                        if (showOverlayLegend) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.cardSubtle)
+                                    .padding(10.dp)
+                                    .testTag("video_overlay_explainers"),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                OverlayLegendRow(
+                                    dotColor = Color(0xFFD97706),
+                                    text = "Yellow trail: bar path through the rep"
+                                )
+                                OverlayLegendRow(
+                                    dotColor = colors.accentFill,
+                                    text = "Dashed blue line: vertical balance line over mid-foot"
+                                )
+                                // DPT-4: the depth line is listed only when it is drawn (the phone's depth reading switched on)
+                                if (squatDepthLineShown(liftType, mutedForIssue = false, thresholds = thresholds)) {
+                                    OverlayLegendRow(
+                                        dotColor = colors.success,
+                                        text = SQUAT_DEPTH_LINE_LEGEND
+                                    )
+                                }
+                                if (hasReferenceGhostAvailable) {
+                                    OverlayLegendRow(
+                                        dotColor = Color(0xFFFF7043),
+                                        text = "Best-rep outline: dashed silhouette of your best rep in this set (orange/red = angle difference)"
+                                    )
+                                }
+                                if (issueChips.isNotEmpty()) {
+                                    OverlayLegendRow(
+                                        dotColor = colors.danger,
+                                        text = "Form-check overlay: red shows what happened, dashed green shows your starting position"
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -768,6 +822,7 @@ private fun OverlayLegendRow(
     dotColor: Color,
     text: String
 ) {
+    val colors = LocalFormCoachColors.current
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -780,15 +835,21 @@ private fun OverlayLegendRow(
         )
         Text(
             text = text,
-            color = Color(0xFFCBD5E1),
+            color = colors.ink,
             fontSize = 11.sp,
             lineHeight = 15.sp
         )
     }
 }
 
-/** One chip in the Video tab Issues row. */
-data class VideoIssueChip(val key: String, val title: String, val repsLabel: String)
+/** One entry in the Video tab Form checks evidence index (`M_UX4`, ADR 23). */
+data class VideoIssueChip(
+    val key: String,
+    val title: String,
+    val repsLabel: String,
+    val momentLabel: String = "",
+    val viewingPrompt: String = ""
+)
 
 private fun isRunningUnderRobolectric(): Boolean {
     return android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)

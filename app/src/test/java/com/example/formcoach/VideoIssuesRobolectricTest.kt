@@ -142,23 +142,31 @@ class VideoIssuesRobolectricTest {
             buildVideoIssueTargets(st.faults, st.reps, emptyList()).indexOfFirst { it.faultId == "DL-7" } + 1
         }
         assertTrue(dl7ChipIdx >= 1)
+        // M_UX4 (ADR 23): Video playback is clean by default — skeleton and issue overlays stay off until opted in
+        composeRule.onNodeWithTag("skeleton_overlay").assertDoesNotExist()
+        composeRule.onNodeWithTag("rep_annotation_canvas").assertDoesNotExist()
         composeRule.onNodeWithTag("card_video_form_checks").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("chip_video_issue_$dl7ChipIdx").performScrollTo().assertTextContains("Rep 2", substring = true).performClick()
         composeRule.onNodeWithTag("chip_video_issue_$dl7ChipIdx").assertIsSelected()
         composeRule.onNodeWithTag("video_issue_caption").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("video_issue_metrics").assertTextContains("Hips +", substring = true)
-        composeRule.onNodeWithText("Correction cue:").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Push the floor away — chest and hips together.").performScrollTo().assertIsDisplayed()
+        // Correction cues live on the Coach tab; Video tab Form Checks is a concise evidence index
+        composeRule.onNodeWithText("Correction cue:").assertDoesNotExist()
         composeRule.onNodeWithText("Next-set cue", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithTag("rep_annotation_canvas").assertExists()
-        composeRule.onNodeWithText("Red = what you did • green dashed = where you started", substring = true).assertExists()
+        composeRule.onNodeWithTag("rep_annotation_canvas").assertDoesNotExist()
         // Labeled marker at the fault's exact moment on the scrub bar
         composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
 
-        // Collapsible Angles readout toggle & Overlay Legend keep the Video tab uncluttered by default
+        // Collapsible Angles readout toggle & opt-in Overlays card keep the Video tab uncluttered by default
         composeRule.onNodeWithTag("playback_angle_readouts").assertDoesNotExist()
         composeRule.onNodeWithTag("chip_toggle_angles").performScrollTo().performClick()
         composeRule.onNodeWithTag("playback_angle_readouts").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chip_toggle_issue_overlays").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chip_toggle_issue_overlays").performScrollTo().performClick()
+        composeRule.onNodeWithTag("rep_annotation_canvas").assertExists()
+        composeRule.onNodeWithText("Red = what you did • green dashed = where you started", substring = true).assertExists()
 
         composeRule.onNodeWithTag("video_overlay_explainers").assertDoesNotExist()
         composeRule.onNodeWithTag("btn_toggle_overlay_legend").performScrollTo().performClick()

@@ -268,6 +268,7 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("btn_pin_rep_1").assertIsDisplayed().performClick()
 
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
 
@@ -299,6 +300,7 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("issue_visual_comparison_op-1").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
 
@@ -332,6 +334,7 @@ class FormCoachEmulatorEndToEndTest {
         composeRule.onNodeWithTag("issue_visual_comparison_bp-5").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
 

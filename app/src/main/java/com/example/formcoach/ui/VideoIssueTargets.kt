@@ -32,7 +32,24 @@ data class VideoIssueTarget(
     val reps: List<VideoIssueRepMoment>,
     val fromAiReview: Boolean = false
 ) {
-    fun chip(): VideoIssueChip = VideoIssueChip(key, title, RepAnnotationBuilder.repsLabel(reps.map { it.repIndex }))
+    fun chip(trimmedStartMs: Long = 0L): VideoIssueChip {
+        val firstMoment = reps.firstOrNull()
+        val guide = FaultDisplayNames.visualCoachingGuideFor(faultId, firstMoment?.measuredValue)
+        val momentLabel = when {
+            fromAiReview -> guide.phaseTitle
+            firstMoment != null -> com.example.formcoach.ui.review.formatClipTimeWithTenth(
+                (firstMoment.momentMs - trimmedStartMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+            )
+            else -> guide.phaseTitle
+        }
+        return VideoIssueChip(
+            key = key,
+            title = title,
+            repsLabel = RepAnnotationBuilder.repsLabel(reps.map { it.repIndex }),
+            momentLabel = momentLabel,
+            viewingPrompt = guide.redWhatHappened
+        )
+    }
     fun momentFor(repIndex: Int?): VideoIssueRepMoment? = reps.firstOrNull { it.repIndex == repIndex } ?: reps.firstOrNull()
 }
 

@@ -1,5 +1,6 @@
 package com.example.formcoach.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,6 +33,7 @@ import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.rules.FaultDisplayNames
 import com.example.formcoach.data.db.CoachReportEntity
 import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -393,15 +394,17 @@ fun PlateTravelNoticeCard(
     onPickManually: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF3A2A0E),
+        color = colors.warningContainer,
         shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.35f)),
         modifier = modifier.fillMaxWidth().testTag("card_plate_travel_notice")
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = notice.sentence,
-                color = Color(0xFFFFE0A3),
+                color = colors.ink,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 modifier = Modifier.testTag("review_plate_travel_notice")
@@ -431,9 +434,11 @@ fun SetAnalysisNoticeCard(
     val relabel = SetAnalysisNotices.relabelSentence(set)
     val analysis = if (showAnalysisSentence) SetAnalysisNotices.analysisSentence(set) else null
     if (relabel == null && analysis == null) return
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF14253A),
+        color = colors.cardSubtle,
         shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().testTag("card_set_analysis_notice")
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -441,7 +446,7 @@ fun SetAnalysisNoticeCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = relabel,
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f).testTag("text_lift_relabel")
                     )
@@ -451,7 +456,7 @@ fun SetAnalysisNoticeCard(
                 }
             }
             if (analysis != null) {
-                Text(text = analysis, color = Color(0xFFCBD5E1), fontSize = 13.sp, modifier = Modifier.testTag("text_set_analysis"))
+                Text(text = analysis, color = colors.mutedInk, fontSize = 13.sp, modifier = Modifier.testTag("text_set_analysis"))
             }
         }
     }
@@ -465,8 +470,10 @@ fun AiEstimatedRepRow(
     endInClipMs: Long,
     onWatch: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
+        colors = CardDefaults.cardColors(containerColor = colors.card),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onWatch).testTag("ai_rep_row_$number")
     ) {
         Row(
@@ -475,14 +482,14 @@ fun AiEstimatedRepRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("Rep $number", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Rep $number", color = colors.ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
                     text = "${SetAnalysisNotices.clipTime(startInClipMs)} – ${SetAnalysisNotices.clipTime(endInClipMs)} · AI estimate",
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 12.sp
                 )
             }
-            Text("▶ Watch", color = Color(0xFF00E5FF), fontSize = 13.sp)
+            Text("▶ Watch", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -490,9 +497,10 @@ fun AiEstimatedRepRow(
 /** FB-5: says why a measurement view is empty instead of leaving it blank. */
 @Composable
 fun NotMeasuredNote(what: String, modifier: Modifier = Modifier) {
+    val colors = LocalFormCoachColors.current
     Text(
         text = SetAnalysisNotices.notMeasuredSentence(what),
-        color = Color(0xFF94A3B8),
+        color = colors.mutedInk,
         fontSize = 13.sp,
         modifier = modifier.fillMaxWidth().padding(12.dp).testTag("text_not_measured_${what.lowercase().replace(' ', '_')}")
     )
@@ -507,9 +515,11 @@ fun MeasureBarSpeedCard(
     onPickManually: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF102A3A),
+        color = colors.card,
         shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = modifier.fillMaxWidth().testTag("card_measure_plate_speed")
     ) {
         Column(
@@ -524,13 +534,13 @@ fun MeasureBarSpeedCard(
                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
                         text = "Measure bar speed & path",
-                        color = Color.White,
+                        color = colors.ink,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                     Text(
                         text = "Tracks the barbell plate directly on your phone — works offline with any plate size.",
-                        color = Color(0xFF94A3B8),
+                        color = colors.mutedInk,
                         fontSize = 12.sp
                     )
                 }
@@ -558,7 +568,7 @@ fun MeasureBarSpeedCard(
             if (!notice.isNullOrBlank()) {
                 Text(
                     text = notice,
-                    color = Color(0xFFFFCA28),
+                    color = colors.warning,
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("text_measure_plate_notice")
                 )
@@ -579,9 +589,11 @@ fun VariantSuggestionCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalFormCoachColors.current
     Surface(
-        color = Color(0xFF102A3A),
+        color = colors.warningContainer,
         shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.35f)),
         modifier = modifier.fillMaxWidth().testTag("review_variant_suggestion_card")
     ) {
         Column(
@@ -590,7 +602,7 @@ fun VariantSuggestionCard(
         ) {
             Text(
                 text = notice.sentence,
-                color = Color(0xFFBAE6FD),
+                color = colors.ink,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 modifier = Modifier.testTag("text_variant_suggestion_sentence")

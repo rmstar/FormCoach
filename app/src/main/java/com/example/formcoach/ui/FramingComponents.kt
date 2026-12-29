@@ -424,20 +424,21 @@ fun LastSetCameraCard(advice: CameraFollowAdvice, modifier: Modifier = Modifier)
 @Composable
 fun CameraFollowNote(score: FollowScore, thresholds: ThresholdConfig, modifier: Modifier = Modifier) {
     val fix = FollowScoreCalculator.fixSentence(score, thresholds)
+    val colors = LocalFormCoachColors.current
     Column(
         modifier = modifier.fillMaxWidth().testTag("review_camera_follow"),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = FollowScoreCalculator.factSentence(score),
-            color = Color(0xFF94A3B8),
+            color = colors.mutedInk,
             fontSize = 12.sp,
             modifier = Modifier.testTag("review_camera_follow_fact")
         )
         if (fix != null) {
             Text(
                 text = "For your next set: $fix",
-                color = Color(0xFFFFCA28),
+                color = colors.warning,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.testTag("review_camera_follow_fix")

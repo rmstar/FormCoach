@@ -61,7 +61,7 @@ import org.robolectric.annotation.Config
  * played. Covers the review UI, the post-set pass (no simulated cue logs), and the v10 -> v11 migration.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xhdpi")
 class VoiceCuesSpokenRobolectricTest {
 
     @get:Rule

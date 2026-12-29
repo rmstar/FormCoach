@@ -263,6 +263,8 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("debug_overlay_card").assertDoesNotExist()
         composeRule.onNodeWithText("Form Guide").assertDoesNotExist()
         composeRule.onNodeWithTag("card_video_overlays").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_toggle_skeleton").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_skeleton").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("card_video_rep_clips").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("chip_video_rep_1").performScrollTo().assertIsDisplayed().performClick()
@@ -275,9 +277,11 @@ class FormCoachUiFlowRobolectricTest {
 
         // Reps & Bar Path tabs
         composeRule.onNodeWithTag("tab_reps").performClick()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("rep_row_1"))
         composeRule.onNodeWithTag("rep_row_1").assertIsDisplayed()
         composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("btn_rep_tab_watch_1"))
         composeRule.onNodeWithTag("btn_rep_tab_watch_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("reps_lazy_list").performScrollToNode(hasTestTag("btn_why_cue_log"))
         composeRule.onNodeWithTag("btn_why_cue_log").performClick()
         composeRule.onNodeWithTag("btn_close_why_dialog").performClick()
 
@@ -569,6 +573,7 @@ class FormCoachUiFlowRobolectricTest {
 
         // 5. Video tab -> verify OVL-2 fault markers bar & toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("playback_fault_markers_bar").performScrollTo().assertIsDisplayed()
@@ -687,6 +692,7 @@ class FormCoachUiFlowRobolectricTest {
         assertTrue("no rep is called clean", composeRule.onAllNodesWithText("✓ Clean rep").fetchSemanticsNodes().isEmpty())
         // The Video tab's legend lists the lines that are drawn: the depth line is not among them
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_toggle_overlay_legend").performScrollTo().performClick()
         composeRule.onNodeWithTag("video_overlay_explainers").performScrollTo().assertIsDisplayed()
         assertTrue("the legend is open", !noTextOnScreen("Yellow trail: bar path through the rep"))
@@ -846,6 +852,7 @@ class FormCoachUiFlowRobolectricTest {
 
         // 4. Video tab -> toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
     }
@@ -913,6 +920,7 @@ class FormCoachUiFlowRobolectricTest {
 
         // 4. Video tab -> toggle OVL-4 Ghost Rep (`chip_toggle_reference_ghost`)
         composeRule.onNodeWithTag("tab_video_overlay").performClick()
+        composeRule.onNodeWithTag("btn_toggle_overlays").performScrollTo().performClick()
         composeRule.onNodeWithTag("chip_toggle_reference_ghost").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("ovl4_reference_ghost_badge").performScrollTo().assertIsDisplayed()
     }

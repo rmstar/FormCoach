@@ -1,5 +1,6 @@
 package com.example.formcoach.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +61,7 @@ import com.example.formcoach.core.trends.SetVbtAndTechniqueSummary
 import com.example.formcoach.core.trends.StrengthEstimator
 import com.example.formcoach.core.trends.TrendSetInput
 import com.example.formcoach.core.trends.VbtPlainLanguage
+import com.example.formcoach.ui.theme.LocalFormCoachColors
 import java.util.Locale
 import kotlin.math.max
 
@@ -140,6 +141,7 @@ fun RpeQuickPicker(
     modifier: Modifier = Modifier,
     onDismiss: (() -> Unit)? = null
 ) {
+    val colors = LocalFormCoachColors.current
     Column(modifier = modifier.fillMaxWidth().testTag("rpe_quick_picker"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -147,8 +149,8 @@ fun RpeQuickPicker(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("How hard was that set?", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text("RPE 10 = couldn't do another rep", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                Text("How many more good reps could you have done?", color = colors.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Optional · RPE 10 = 0 reps left", color = colors.mutedInk, fontSize = 11.sp)
             }
             if (onDismiss != null) {
                 TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_rpe_not_now")) {
@@ -172,7 +174,7 @@ fun RpeQuickPicker(
         if (selectedRpe != null) {
             Text(
                 text = "${RpeScale.displayLabel(selectedRpe)} — ${RpeScale.repsLeftDescription(selectedRpe)}",
-                color = Color(0xFF69F0AE),
+                color = colors.success,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.testTag("rpe_selected_description")
@@ -184,13 +186,15 @@ fun RpeQuickPicker(
 /** Compact effort line on the Coach tab: big-slowdown warning or "more in the tank". Tap opens the details sheet. */
 @Composable
 fun EffortAdviceCard(advice: EffortAdvice, onOpenDetails: () -> Unit) {
+    val colors = LocalFormCoachColors.current
     val (icon, accent) = when (advice.kind) {
-        EffortAdviceKind.MORE_IN_THE_TANK -> "⚡" to Color(0xFF69F0AE)
-        EffortAdviceKind.HIGH_FATIGUE -> "⚠" to Color(0xFFFFCA28)
-        EffortAdviceKind.VERY_HIGH_FATIGUE -> "⚠" to Color(0xFFFF7043)
+        EffortAdviceKind.MORE_IN_THE_TANK -> "⚡" to colors.success
+        EffortAdviceKind.HIGH_FATIGUE -> "⚠" to colors.warning
+        EffortAdviceKind.VERY_HIGH_FATIGUE -> "⚠" to colors.danger
     }
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF16202C)),
+        colors = CardDefaults.cardColors(containerColor = colors.card),
+        border = BorderStroke(1.dp, colors.hairline),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClickLabel = "Open effort details") { onOpenDetails() }
@@ -200,18 +204,19 @@ fun EffortAdviceCard(advice: EffortAdvice, onOpenDetails: () -> Unit) {
             Text(icon, color = accent, fontSize = 18.sp, modifier = Modifier.padding(end = 10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(advice.headline, color = accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text(advice.detail, color = Color(0xFFE2E8F0), fontSize = 12.sp)
+                Text(advice.detail, color = colors.ink, fontSize = 12.sp)
             }
-            Text("›", color = Color(0xFF94A3B8), fontSize = 20.sp, modifier = Modifier.padding(start = 6.dp))
+            Text("›", color = colors.mutedInk, fontSize = 20.sp, modifier = Modifier.padding(start = 6.dp))
         }
     }
 }
 
 @Composable
 private fun SheetSectionTitle(text: String) {
+    val colors = LocalFormCoachColors.current
     Text(
         text = text.uppercase(Locale.US),
-        color = Color(0xFF94A3B8),
+        color = colors.mutedInk,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 6.dp).semantics { heading() }
@@ -220,6 +225,7 @@ private fun SheetSectionTitle(text: String) {
 
 @Composable
 private fun ExpandableExplainer(title: String, testTag: String, lines: List<String>) {
+    val colors = LocalFormCoachColors.current
     var open by rememberSaveable(testTag) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -230,12 +236,12 @@ private fun ExpandableExplainer(title: String, testTag: String, lines: List<Stri
                 .testTag(testTag),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(if (open) "▾" else "▸", color = Color(0xFF38BDF8), fontSize = 14.sp, modifier = Modifier.padding(end = 8.dp))
-            Text(title, color = Color(0xFF38BDF8), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (open) "▾" else "▸", color = colors.accent, fontSize = 14.sp, modifier = Modifier.padding(end = 8.dp))
+            Text(title, color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         if (open) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(start = 22.dp, bottom = 6.dp)) {
-                lines.forEach { Text("• $it", color = Color(0xFFCBD5E1), fontSize = 12.sp) }
+                lines.forEach { Text("• $it", color = colors.mutedInk, fontSize = 12.sp) }
             }
         }
     }
@@ -244,6 +250,7 @@ private fun ExpandableExplainer(title: String, testTag: String, lines: List<Stri
 /** Rep speed bars with the fastest rep (green ★) and the last rep (outlined) highlighted. */
 @Composable
 fun SlowdownMiniChart(summary: SetVbtAndTechniqueSummary, modifier: Modifier = Modifier) {
+    val colors = LocalFormCoachColors.current
     val reps = summary.repBreakdown
     if (reps.isEmpty()) return
     val maxVel = max(0.05, reps.maxOf { it.meanVelocityMpS })
@@ -256,9 +263,9 @@ fun SlowdownMiniChart(summary: SetVbtAndTechniqueSummary, modifier: Modifier = M
         for (r in reps) {
             val isLast = r.repIndex == lastIndex
             val color = when {
-                r.isBestRep -> Color(0xFF00E676)
-                isLast -> Color(0xFFFFCA28)
-                else -> Color(0xFF38BDF8)
+                r.isBestRep -> colors.success
+                isLast -> colors.warning
+                else -> colors.accent
             }
             Column(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -269,7 +276,7 @@ fun SlowdownMiniChart(summary: SetVbtAndTechniqueSummary, modifier: Modifier = M
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.7f)
-                        .height((56f * (r.meanVelocityMpS / maxVel).toFloat().coerceIn(0.12f, 1f)).dp)
+                        .height((56f * (r.meanVelocityMpS / maxVel).toFloat().coerceIn(0f, 1f)).dp)
                         .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
                         .background(color)
                 )
@@ -279,7 +286,7 @@ fun SlowdownMiniChart(summary: SetVbtAndTechniqueSummary, modifier: Modifier = M
                         isLast -> "Last"
                         else -> "R${r.repIndex}"
                     },
-                    color = Color(0xFF94A3B8),
+                    color = colors.mutedInk,
                     fontSize = 9.sp,
                     maxLines = 1,
                     softWrap = false
@@ -292,12 +299,13 @@ fun SlowdownMiniChart(summary: SetVbtAndTechniqueSummary, modifier: Modifier = M
 /** Four fatigue zones; the zone this set landed in is highlighted. */
 @Composable
 private fun FatigueZoneGauge(lossPct: Double, liftType: LiftType, thresholds: ThresholdConfig) {
+    val colors = LocalFormCoachColors.current
     val warn = thresholds.velocityLossWarnFractionFor(liftType) * 100.0
     val zones = listOf(
-        Triple("Low", "<${thresholds.vbtLowFatigueSlowdownPct.toInt()}%", Color(0xFF00E676)),
-        Triple("Moderate", "${thresholds.vbtLowFatigueSlowdownPct.toInt()}–${warn.toInt()}%", Color(0xFF38BDF8)),
-        Triple("High", "${warn.toInt()}–${thresholds.vbtVeryHighFatigueSlowdownPct.toInt()}%", Color(0xFFFFCA28)),
-        Triple("Very high", "${thresholds.vbtVeryHighFatigueSlowdownPct.toInt()}%+", Color(0xFFFF7043))
+        Triple("Low", "<${thresholds.vbtLowFatigueSlowdownPct.toInt()}%", colors.success),
+        Triple("Moderate", "${thresholds.vbtLowFatigueSlowdownPct.toInt()}–${warn.toInt()}%", colors.accent),
+        Triple("High", "${warn.toInt()}–${thresholds.vbtVeryHighFatigueSlowdownPct.toInt()}%", colors.warning),
+        Triple("Very high", "${thresholds.vbtVeryHighFatigueSlowdownPct.toInt()}%+", colors.danger)
     )
     val active = when {
         lossPct < thresholds.vbtLowFatigueSlowdownPct -> 0
@@ -316,8 +324,8 @@ private fun FatigueZoneGauge(lossPct: Double, liftType: LiftType, thresholds: Th
                         .clip(RoundedCornerShape(4.dp))
                         .background(if (on) color else color.copy(alpha = 0.25f))
                 )
-                Text(name, color = if (on) color else Color(0xFF64748B), fontSize = 10.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
-                Text(range, color = Color(0xFF64748B), fontSize = 9.sp)
+                Text(name, color = if (on) color else colors.mutedInk, fontSize = 10.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                Text(range, color = colors.mutedInk, fontSize = 9.sp)
             }
         }
     }
@@ -335,13 +343,14 @@ fun EffortDetailsSheet(
     onAddWeight: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = LocalFormCoachColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val s = state.summary
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(24.dp),
-        containerColor = Color(0xFF161B22)
+        containerColor = colors.card
     ) {
         Column(
             modifier = Modifier
@@ -360,14 +369,14 @@ fun EffortDetailsSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "How hard was that set?",
-                        color = Color.White,
+                        color = colors.ink,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.semantics { heading() }
                     )
                     Text(
                         "${state.exerciseName} • ${s.countedRepCount} ${if (s.countedRepCount == 1) "rep" else "reps"}",
-                        color = Color(0xFF94A3B8),
+                        color = colors.mutedInk,
                         fontSize = 12.sp
                     )
                 }
@@ -384,7 +393,7 @@ fun EffortDetailsSheet(
             if (predicted != null) {
                 Text(
                     text = "About ${PersonalRpeCalibrator.formatRange(predicted)}",
-                    color = Color(0xFF38BDF8),
+                    color = colors.accent,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.testTag("effort_predicted_rpe")
@@ -397,7 +406,7 @@ fun EffortDetailsSheet(
                         state.personalModel.usableSetCount,
                         state.exerciseName
                     ),
-                    color = Color(0xFFCBD5E1),
+                    color = colors.mutedInk,
                     fontSize = 12.sp
                 )
             } else {
@@ -408,7 +417,7 @@ fun EffortDetailsSheet(
                     } else {
                         model.notReadyReason ?: "Rate a few sets to unlock bar-speed RPE estimates."
                     },
-                    color = Color(0xFFCBD5E1),
+                    color = colors.mutedInk,
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("effort_rpe_model_status")
                 )
@@ -416,12 +425,12 @@ fun EffortDetailsSheet(
                     LinearProgressIndicator(
                         progress = { (model.usableSetCount.toFloat() / model.requiredSetCount).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                        color = Color(0xFF38BDF8),
-                        trackColor = Color(0xFF1E293B)
+                        color = colors.accent,
+                        trackColor = colors.segTrack
                     )
                     Text(
                         "${model.usableSetCount} of ${model.requiredSetCount} rated ${state.exerciseName} sets",
-                        color = Color(0xFF64748B),
+                        color = colors.mutedInk,
                         fontSize = 11.sp
                     )
                 }
@@ -432,20 +441,20 @@ fun EffortDetailsSheet(
                 SheetSectionTitle("Slowdown")
                 Text(
                     text = String.format(Locale.US, "%.0f%% • %s", s.velocityLossPct, state.fatigueLabel),
-                    color = Color.White,
+                    color = colors.ink,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.testTag("effort_slowdown_headline")
                 )
-                Text(VbtPlainLanguage.slowdownVsFastestSentence(s), color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                Text(VbtPlainLanguage.slowdownVsFastestSentence(s), color = colors.mutedInk, fontSize = 12.sp)
                 SlowdownMiniChart(summary = s)
                 FatigueZoneGauge(lossPct = s.velocityLossPct, liftType = s.liftType, thresholds = state.thresholds)
             }
             state.advice?.let { adv ->
-                Surface(color = Color(0xFF0F172A), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().testTag("effort_sheet_advice")) {
+                Surface(color = colors.cardSubtle, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().testTag("effort_sheet_advice")) {
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text(adv.headline, color = Color(0xFFFFCA28).takeIf { adv.kind != EffortAdviceKind.MORE_IN_THE_TANK } ?: Color(0xFF69F0AE), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(adv.detail, color = Color(0xFFE2E8F0), fontSize = 12.sp)
+                        Text(adv.headline, color = colors.warning.takeIf { adv.kind != EffortAdviceKind.MORE_IN_THE_TANK } ?: colors.success, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(adv.detail, color = colors.ink, fontSize = 12.sp)
                     }
                 }
             }
@@ -457,20 +466,20 @@ fun EffortDetailsSheet(
                 if (est != null) {
                     Text(
                         text = StrengthEstimator.formatRange(est),
-                        color = Color(0xFF69F0AE),
+                        color = colors.success,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.testTag("effort_e1rm_range")
                     )
                     Text(
                         text = "Estimate from ${est.basis.replaceFirstChar { it.lowercase(Locale.US) }}.",
-                        color = Color(0xFFCBD5E1),
+                        color = colors.mutedInk,
                         fontSize = 12.sp
                     )
                 } else {
                     Text(
                         text = state.e1rmMissingReason ?: "",
-                        color = Color(0xFFCBD5E1),
+                        color = colors.mutedInk,
                         fontSize = 12.sp,
                         modifier = Modifier.testTag("effort_e1rm_missing")
                     )
@@ -482,7 +491,7 @@ fun EffortDetailsSheet(
                 }
             }
 
-            HorizontalDivider(color = Color(0xFF1F2937), modifier = Modifier.padding(top = 4.dp))
+            HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(top = 4.dp))
             ExpandableExplainer(
                 title = "How these numbers work",
                 testTag = "btn_effort_how_it_works",

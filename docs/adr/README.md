@@ -30,6 +30,7 @@ ADRs are immutable once accepted: when evidence or constraints change, a new ADR
 | [ADR 20](./0020-user-controlled-workout-export-and-non-destructive-restore.md) | User-controlled workout export and non-destructive restore | Accepted | 2026-12-28 |
 | [ADR 21](./0021-editorial-minimal-light-shell-and-dark-capture-boundary.md) | Editorial Minimal light shell with dark live-capture boundary | Accepted | 2026-12-28 |
 | [ADR 22](./0022-trends-eligibility-mass-bucketing-and-stable-benchmarks.md) | Variant-isolated Trends eligibility, physical-mass bucketing, and stable benchmarks | Accepted | 2026-12-28 |
+| [ADR 23](./0023-clean-default-playback-and-side-by-side-phase-comparison.md) | Clean-playback-first Video tab with opt-in overlays and side-by-side phase comparison | Accepted | 2026-12-28 |
 
 ## Authoring New ADRs
 

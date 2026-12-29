@@ -107,6 +107,7 @@ class RecordHomeAndThemeRobolectricTest {
         assertTrue(AppScreen.FRAMING_AND_ACTIVE_SET.usesDarkTheme())
         assertFalse(AppScreen.HOME.usesDarkTheme())
         assertFalse(AppScreen.HISTORY.usesDarkTheme())
+        assertFalse(AppScreen.POST_SET_REVIEW.usesDarkTheme())
         assertFalse(AppScreen.FIRST_LAUNCH.usesDarkTheme())
         assertFalse(AppScreen.SETTINGS.usesDarkTheme())
         assertFalse(AppScreen.LIFTER_PROFILE.usesDarkTheme())
