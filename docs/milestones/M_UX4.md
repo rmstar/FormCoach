@@ -57,11 +57,12 @@
 | `:app:verify16KbAlignment` | PASS | 7/7 `arm64-v8a` `.so` libraries stored uncompressed at `0x4000` |
 | `:app:checkNoAgplDependencies` | PASS | 0 AGPL dependencies |
 | `:app:checkNoRealMediaInRepo` | PASS | 0 real media files outside `synthetic_fixtures` |
+| `DEV-10` Device Self-Test (Pixel 9) | PASS | Run on physical Pixel 9 (`tokay`, `adb install -r` of `app-debug.apk`, SHA-256 `3e95a02bd637b158ab0e8ef85bdfcb9e41e099b033ff5e2376ef5eabbdf4f636`); owner reported **PASS** on 2026-12-28 |
 
 ## 4. Not run
 
 - **`:app:connectedDebugAndroidTest`** — not run (no emulator started; never run against the personal phone database). Manual: `./gradlew :app:connectedDebugAndroidTest`.
-- **`DEV-10` / physical Pixel hardware checks** — not run (no live pipeline or prompt changes; phone install awaits explicit owner confirmation now that `M_UX1`–`M_UX4` are all built). Manual: install debug APK via `adb install -r app/build/outputs/apk/debug/app-debug.apk`, then run **Settings → Developer tools → Device Self-Test**.
+- **Extended physical Pixel hardware soak checks** — not run (e.g., 60-minute battery/thermal soak; no live capture pipeline changes were made in `M_UX4`).
 - **Manual live Gemini smoke test** — not run (no Gemini prompt/schema/transport changes and not separately authorized).
 
 ## 5. Known gaps & Section 19 items encountered
