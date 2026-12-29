@@ -233,68 +233,6 @@ fun formatWorkoutTimestamp(epochMs: Long): String {
     return fmt.format(Date(epochMs))
 }
 
-@Composable
-private fun VideoFrameThumbnail(
-    videoFile: File?,
-    sampleAtMs: Long = 1000L,
-    modifier: Modifier = Modifier
-) {
-    val isRobolectric = remember { android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
-    var imageBitmap by remember(videoFile?.absolutePath, sampleAtMs) {
-        mutableStateOf(
-            if (isRobolectric) {
-                null
-            } else {
-                VideoFrameBitmapCache.getCached(
-                    file = videoFile,
-                    sampleAtMs = sampleAtMs,
-                    option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    maxDimPx = 240
-                )
-            }
-        )
-    }
-    LaunchedEffect(videoFile?.absolutePath, sampleAtMs) {
-        if (!isRobolectric && imageBitmap == null && videoFile != null) {
-            imageBitmap = VideoFrameBitmapCache.decodeAsync(
-                file = videoFile,
-                sampleAtMs = sampleAtMs,
-                option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                maxDimPx = 240
-            )
-        }
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF0F172A))
-            .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        val bmp = imageBitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp,
-                contentDescription = "Set video preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        Surface(
-            color = Color(0xAA000000),
-            shape = CircleShape
-        ) {
-            Text(
-                text = "▶",
-                color = Color(0xFF00E676),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
-    }
-}
-
 enum class AppScreen {
     FIRST_LAUNCH,
     HOME,
@@ -313,13 +251,11 @@ enum class AppScreen {
 }
 
 /**
- * ADR 21 (`M_UX1`): `FRAMING_AND_ACTIVE_SET` always stays high-contrast dark for 3–4 m readability.
- * `HISTORY` and `POST_SET_REVIEW` stay on the dark palette temporarily until `M_UX3` and `M_UX4` replace
- * their screens, preventing unreadable white text on the light Editorial Minimal canvas.
+ * ADR 21 (`M_UX1` / `M_UX3`): `FRAMING_AND_ACTIVE_SET` always stays high-contrast dark for 3–4 m readability.
+ * `POST_SET_REVIEW` stays on the dark palette temporarily until `M_UX4` replaces it.
  */
 internal fun AppScreen.usesDarkTheme(): Boolean =
     this == AppScreen.FRAMING_AND_ACTIVE_SET ||
-        this == AppScreen.HISTORY ||
         this == AppScreen.POST_SET_REVIEW
 
 @Composable
@@ -368,7 +304,13 @@ fun FormCoachApp(
     val hasApiKey by controller.settingsRepository.apiKeyStore.hasApiKeyFlow.collectAsState()
     val thermalState by controller.thermalStateFlow.collectAsState()
     val lastCueLatency by controller.lastCueLatencyFlow.collectAsState()
+    val lastViewedTrendVariantName by controller.lastViewedTrendVariantState.collectAsState()
+    val pinnedTrendBenchmarks by controller.pinnedTrendBenchmarksState.collectAsState()
     var initialReviewTab by rememberSaveable { mutableIntStateOf(0) }
+    var initialReviewRepIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var initialHistoryMode by rememberSaveable { mutableStateOf("SETS") }
+    var initialHistoryVariantName by rememberSaveable { mutableStateOf<String?>(null) }
+    var historyNavNonce by rememberSaveable { mutableIntStateOf(0) }
 
     val visibleHistorySets = remember(allSets, appSettings.developerModeEnabled, controller.preferLiveCameraByDefault) {
         if (!controller.preferLiveCameraByDefault || appSettings.developerModeEnabled) {
@@ -585,7 +527,14 @@ fun FormCoachApp(
                     BottomNavBar(
                         currentScreen = currentScreen,
                         developerModeEnabled = appSettings.developerModeEnabled,
-                        onNavigate = { navigateTo(it) }
+                        onNavigate = { target ->
+                            if (target == AppScreen.HISTORY) {
+                                initialHistoryMode = "SETS"
+                                initialHistoryVariantName = null
+                                historyNavNonce += 1
+                            }
+                            navigateTo(target)
+                        }
                     )
                 }
             }
@@ -665,6 +614,7 @@ fun FormCoachApp(
                             // TRK-6: the next set with the same notice gets its short form
                             controller.rememberCountingOnlyNotice(liveSummary.countingOnlyNotice)
                             initialReviewTab = 0
+                            initialReviewRepIndex = null
                             reviewBackTargetName = AppScreen.HOME.name
                             navigateTo(AppScreen.POST_SET_REVIEW)
                             var measuredVideoStartOffsetMs = 0L
@@ -679,6 +629,7 @@ fun FormCoachApp(
                         },
                         onFinishAndAnalyzeSet = { liveFrames, recordedVideoFile ->
                             initialReviewTab = 0
+                            initialReviewRepIndex = null
                             reviewBackTargetName = AppScreen.HOME.name
                             scope.launch {
                                 if (liveFrames.isNotEmpty() && recordedVideoFile != null) {
@@ -706,6 +657,7 @@ fun FormCoachApp(
                         thresholds = thresholds,
                         hasApiKey = hasApiKey,
                         initialTab = initialReviewTab,
+                        initialFocusRepIndex = initialReviewRepIndex,
                         onNavigateBack = { navigateTo(reviewBackTarget) },
                         onFeedback = { reportId, thumbs ->
                             controller.submitFeedback(reportId, thumbs)
@@ -761,7 +713,12 @@ fun FormCoachApp(
                         onOpenInspector = { navigateTo(AppScreen.REQUEST_INSPECTOR) },
                         onExportFixture = { controller.exportCurrentSetAsFixture() },
                         onBackToHome = { navigateTo(AppScreen.HOME) },
-                        onGoToHistory = { navigateTo(AppScreen.HISTORY) }
+                        onGoToHistory = {
+                            initialHistoryMode = "SETS"
+                            initialHistoryVariantName = reviewState.setEntity?.variant
+                            historyNavNonce += 1
+                            navigateTo(AppScreen.HISTORY)
+                        }
                     )
 
                     AppScreen.HISTORY -> {
@@ -777,21 +734,42 @@ fun FormCoachApp(
                             setSummariesBySetId = setSummariesBySetId,
                             summariesBySetId = summariesBySetId,
                             aiRetryNeededSetIds = aiRetryNeededSetIds,
+                            squatDepthMode = appSettings.squatDepthMode,
+                            initialMode = initialHistoryMode,
+                            initialTrendVariant = initialHistoryVariantName?.let { runCatching { LiftVariant.valueOf(it) }.getOrNull() },
+                            navigationNonce = historyNavNonce,
+                            lastViewedTrendVariantName = lastViewedTrendVariantName,
+                            pinnedTrendBenchmarks = pinnedTrendBenchmarks,
+                            onRememberTrendVariant = { v -> controller.setLastViewedTrendVariant(v.name) },
+                            onTogglePinBenchmark = { variantName, key -> controller.setPinnedTrendBenchmark(variantName, key) },
                             onSelectSet = { setId ->
                                 initialReviewTab = 0
+                                initialReviewRepIndex = null
                                 reviewBackTargetName = AppScreen.HISTORY.name
                                 controller.openSetReviewFast(setId)
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             },
                             onWatchSetVideo = { setId ->
                                 initialReviewTab = 2
+                                initialReviewRepIndex = null
                                 reviewBackTargetName = AppScreen.HISTORY.name
                                 controller.openSetReviewFast(setId)
                                 navigateTo(AppScreen.POST_SET_REVIEW)
                             },
+                            onReviewSetRep = { setId, repIndex ->
+                                initialReviewTab = 2
+                                initialReviewRepIndex = repIndex
+                                reviewBackTargetName = AppScreen.HISTORY.name
+                                controller.openSetReviewFast(setId)
+                                navigateTo(AppScreen.POST_SET_REVIEW)
+                            },
+                            onResolveVariant = { setId, chosenVariant, rerunChecks ->
+                                controller.resolveSetVariantSuggestion(setId, chosenVariant, rerunChecks)
+                            },
                             onDeleteSet = { setId ->
                                 controller.deleteSet(setId)
                             },
+                            onRecordSet = { navigateTo(AppScreen.HOME) },
                             defaultUnits = appSettings.defaultUnits
                         )
                     }
@@ -2744,6 +2722,7 @@ fun PostSetReviewScreen(
     thresholds: ThresholdConfig,
     hasApiKey: Boolean = false,
     initialTab: Int = 0,
+    initialFocusRepIndex: Int? = null,
     onNavigateBack: () -> Unit = {},
     onFeedback: (Long, String) -> Unit,
     onIssueFeedback: (Long, Int, String, String) -> Unit = { _, _, _, _ -> },
@@ -3041,6 +3020,23 @@ fun PostSetReviewScreen(
         selectedIssueRepNum = null
         issuePauseAtRawMs = null
         issueAutoPaused = false
+    }
+
+    LaunchedEffect(reviewState.setEntity?.id, initialFocusRepIndex, reviewState.reps.size) {
+        val targetRep = initialFocusRepIndex ?: return@LaunchedEffect
+        if (selectedTab != 2) return@LaunchedEffect
+        val rep = reviewState.reps.firstOrNull { it.repIndex == targetRep } ?: return@LaunchedEffect
+        val pts = runCatching { json.decodeFromString(PhaseTimestamps.serializer(), rep.phaseTimestampsJson) }.getOrNull()
+        if (pts != null) {
+            activeSnippetStartRawMs = (pts.repStartMs - 300L).coerceAtLeast(0L)
+            activeSnippetEndRawMs = pts.repEndMs + 300L
+            selectedRepClipNumber = targetRep
+            playingIssueSnippetMode = false
+            videoSelectionNonce += 1
+            currentFrameIdx = 0
+            loopEnabled = true
+            pendingIssueSeekRawMs = if (isRobolectricTest) pts.repStartMs else null
+        }
     }
 
     // Only run synthetic frame ticker when no real MP4 video exists (otherwise ExoPlayer drives currentFrameIdx cleanly)
@@ -5724,9 +5720,9 @@ private fun AiVideoReviewBannerCard(
 }
 
 /**
- * Section 11.2 #7: Clean History Screen with human-readable Lift & Status filters.
+ * Section 11 (`TRENDS-SUMMARY`, `M_UX3`, ADR 21/22): Editorial Minimal History shell combining
+ * Set Log, cue-first Trends & VBT (recorded-only variation picker, stable benchmarks), and Compare sets.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
     sets: List<SetEntity>,
@@ -5735,419 +5731,48 @@ fun HistoryScreen(
     thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS,
     repCountsBySetId: Map<Long, Int> = emptyMap(),
     setSummariesBySetId: Map<Long, com.example.formcoach.core.trends.SetVbtAndTechniqueSummary> = emptyMap(),
-    summariesBySetId: Map<Long, String> = emptyMap(),
+    @Suppress("UNUSED_PARAMETER") summariesBySetId: Map<Long, String> = emptyMap(),
     aiRetryNeededSetIds: Set<Long> = emptySet(),
+    squatDepthMode: SquatDepthMode = SquatDepthMode.PARALLEL,
+    initialMode: String = "SETS",
+    initialTrendVariant: LiftVariant? = null,
+    navigationNonce: Int = 0,
+    lastViewedTrendVariantName: String? = null,
+    pinnedTrendBenchmarks: Map<String, String> = emptyMap(),
+    onRememberTrendVariant: (LiftVariant) -> Unit = {},
+    onTogglePinBenchmark: (variantName: String, benchmarkKey: String?) -> Unit = { _, _ -> },
     onSelectSet: (Long) -> Unit,
     onWatchSetVideo: (Long) -> Unit = onSelectSet,
+    onReviewSetRep: (setId: Long, repIndex: Int) -> Unit = { sid, _ -> onWatchSetVideo(sid) },
+    onResolveVariant: (setId: Long, chosenVariant: LiftVariant, rerunChecks: Boolean) -> Unit = { _, _, _ -> },
     onDeleteSet: (Long) -> Unit = {},
+    onRecordSet: () -> Unit = {},
     defaultUnits: LoadUnits = LoadUnits.LB
 ) {
-    var selectedViewMode by rememberSaveable { mutableStateOf("SETS") }
-    var selectedLiftFilter by rememberSaveable { mutableStateOf("ALL") }
-    var selectedDateRangeName by rememberSaveable { mutableStateOf(TrendDateRange.ALL_TIME.name) }
-    var minLoadText by rememberSaveable { mutableStateOf("") }
-    var maxLoadText by rememberSaveable { mutableStateOf("") }
-    var filterUnitsName by rememberSaveable(defaultUnits) { mutableStateOf(defaultUnits.name) }
-    var pendingDeleteSet by remember { mutableStateOf<SetEntity?>(null) }
-
-    val selectedDateRange = TrendDateRange.parseOrDefault(selectedDateRangeName, TrendDateRange.ALL_TIME)
-    val filterUnits = runCatching { LoadUnits.valueOf(filterUnitsName) }.getOrDefault(defaultUnits)
-    val selectedLiftEnum = if (selectedLiftFilter == "ALL") null else runCatching { LiftType.valueOf(selectedLiftFilter) }.getOrNull()
-    // Variation tabs (e.g. High Bar vs SSB Box Squat): bar speeds of different variations are not comparable,
-    // so each variation gets its own Trends & VBT scope. Options are newest-first with set counts.
-    val variantOptions: List<Pair<LiftVariant, Int>> = remember(sets, selectedLiftEnum) {
-        if (selectedLiftEnum == null) {
-            emptyList()
-        } else {
-            sets.asSequence()
-                .filter { it.lift.equals(selectedLiftEnum.name, ignoreCase = true) }
-                .sortedByDescending { it.createdAt }
-                .mapNotNull { s -> runCatching { LiftVariant.valueOf(s.variant) }.getOrNull() }
-                .groupingBy { it }
-                .eachCount()
-                .entries
-                .map { it.key to it.value }
-        }
-    }
-    var selectedVariantFilter by rememberSaveable { mutableStateOf("ALL") }
-    val pickedVariantEnum = if (selectedVariantFilter == "ALL") null else {
-        runCatching { LiftVariant.valueOf(selectedVariantFilter) }.getOrNull()
-            ?.takeIf { v -> variantOptions.any { it.first == v } }
-    }
-    val isTrendsMode = selectedViewMode == "TRENDS"
-    // Trends never mix variations: with a lift picked, fall back to its most recent variation
-    val selectedVariantEnum: LiftVariant? = if (isTrendsMode && selectedLiftEnum != null) {
-        pickedVariantEnum ?: variantOptions.firstOrNull()?.first
-    } else {
-        pickedVariantEnum
-    }
-    val minLoadVal = minLoadText.trim().toDoubleOrNull()
-    val maxLoadVal = maxLoadText.trim().toDoubleOrNull()
-    val nowAnchorMs = remember(sets) {
-        maxOf(System.currentTimeMillis(), sets.maxOfOrNull { it.createdAt } ?: 0L)
-    }
-
-    val trendReport = remember(
-        trendSetInputs,
-        selectedLiftEnum,
-        selectedVariantEnum,
-        selectedDateRange,
-        minLoadVal,
-        maxLoadVal,
-        filterUnits,
-        thresholds,
-        nowAnchorMs
-    ) {
-        LongitudinalTrendsCalculator.buildReport(
-            sets = trendSetInputs,
-            nowMs = nowAnchorMs,
-            liftFilter = selectedLiftEnum,
-            dateRange = selectedDateRange,
-            minLoadFilter = minLoadVal,
-            maxLoadFilter = maxLoadVal,
-            filterUnits = filterUnits,
-            thresholds = thresholds,
-            variantFilter = selectedVariantEnum
-        )
-    }
-
-    val variantOverviewReports = remember(
-        trendSetInputs, isTrendsMode, selectedLiftEnum, selectedDateRange, minLoadVal, maxLoadVal, filterUnits, thresholds, nowAnchorMs
-    ) {
-        if (!isTrendsMode || selectedLiftEnum != null) {
-            emptyList()
-        } else {
-            trendSetInputs.map { it.variant }.distinct().map { v ->
-                LongitudinalTrendsCalculator.buildReport(
-                    sets = trendSetInputs,
-                    nowMs = nowAnchorMs,
-                    liftFilter = v.liftType,
-                    dateRange = selectedDateRange,
-                    minLoadFilter = minLoadVal,
-                    maxLoadFilter = maxLoadVal,
-                    filterUnits = filterUnits,
-                    thresholds = thresholds,
-                    variantFilter = v
-                )
-            }.filter { it.chronologicalSets.isNotEmpty() }
-                .sortedByDescending { it.chronologicalSets.last().createdAtMs }
-        }
-    }
-
-    val filteredSets = remember(sets, selectedLiftFilter, selectedVariantEnum, selectedDateRange, minLoadVal, maxLoadVal, filterUnits, nowAnchorMs) {
-        val cutoffMs = selectedDateRange.maxAgeDays?.let { nowAnchorMs - it * 86_400_000L }
-        sets.filter { s ->
-            val liftOk = (selectedLiftFilter == "ALL" || s.lift.equals(selectedLiftFilter, ignoreCase = true)) &&
-                (selectedVariantEnum == null || s.variant.equals(selectedVariantEnum.name, ignoreCase = true))
-            val dateOk = cutoffMs == null || s.createdAt >= cutoffMs
-            val loadOk = if (minLoadVal == null && maxLoadVal == null) {
-                true
-            } else {
-                val raw = s.load
-                if (raw == null || raw <= 0.0) {
-                    false
-                } else {
-                    val srcUnits = if (s.units.equals("lb", ignoreCase = true)) LoadUnits.LB else LoadUnits.KG
-                    val norm = LongitudinalTrendsCalculator.normalizeLoadToUnit(raw, srcUnits, filterUnits)
-                    (minLoadVal == null || norm >= minLoadVal - 0.25) &&
-                        (maxLoadVal == null || norm <= maxLoadVal + 0.25)
-                }
-            }
-            liftOk && dateOk && loadOk
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp)
-            .testTag("screen_history"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(
-            text = "Workout History",
-            fontSize = 26.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White,
-            modifier = Modifier.semantics { heading() }
-        )
-
-        HistoryFilterAndModeHeader(
-            selectedViewMode = selectedViewMode,
-            onSelectViewMode = { selectedViewMode = it },
-            selectedLiftFilter = selectedLiftFilter,
-            onSelectLiftFilter = { lift ->
-                selectedLiftFilter = lift
-                // Default to the most recent variation when a lift has several, so Trends never silently
-                // mixes non-comparable bar speeds (e.g. SSB Box Squat vs High Bar Squat).
-                val liftEnum = runCatching { LiftType.valueOf(lift) }.getOrNull()
-                val liftVariants = if (liftEnum == null) emptyList() else sets
-                    .filter { it.lift.equals(liftEnum.name, ignoreCase = true) }
-                    .sortedByDescending { it.createdAt }
-                    .mapNotNull { s -> runCatching { LiftVariant.valueOf(s.variant) }.getOrNull() }
-                    .distinct()
-                selectedVariantFilter = if (liftVariants.size > 1) liftVariants.first().name else "ALL"
-            },
-            variantOptions = variantOptions,
-            selectedVariantFilter = selectedVariantEnum?.name ?: "ALL",
-            onSelectVariantFilter = { selectedVariantFilter = it },
-            showAllVariationsChip = !isTrendsMode,
-            selectedDateRange = selectedDateRange,
-            onSelectDateRange = { selectedDateRangeName = it.name },
-            minLoadText = minLoadText,
-            onMinLoadTextChange = { minLoadText = it },
-            maxLoadText = maxLoadText,
-            onMaxLoadTextChange = { maxLoadText = it },
-            filterUnits = filterUnits,
-            onToggleFilterUnits = {
-                filterUnitsName = if (filterUnits == LoadUnits.KG) LoadUnits.LB.name else LoadUnits.KG.name
-            }
-        )
-
-        if (selectedViewMode == "TRENDS") {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .testTag("history_trends_scroll")
-            ) {
-                if (selectedLiftEnum == null) {
-                    TrendsVariantOverview(
-                        reports = variantOverviewReports,
-                        totalMatchingSetsCount = filteredSets.size,
-                        onSelectVariant = { v ->
-                            selectedLiftFilter = v.liftType.name
-                            selectedVariantFilter = v.name
-                        }
-                    )
-                } else {
-                    LongitudinalTrendsHybridSection(
-                        report = trendReport,
-                        coachingReportsBySetId = coachingReportsBySetId,
-                        totalMatchingSetsCount = filteredSets.size,
-                        displayUnits = defaultUnits,
-                        showSquatDepth = thresholds.phoneMeasuresSquatDepth,
-                        showSquatHeels = thresholds.phoneMeasuresSquatHeels,
-                        onOpenSetReview = onSelectSet
-                    )
-                }
-            }
-        } else if (filteredSets.isEmpty()) {
-            Text("No recorded sets yet. Tap Record below to film your first set.", color = Color(0xFFB0BEC5))
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(filteredSets, key = { it.id }) { set ->
-                    val liftLabel = runCatching { LiftType.valueOf(set.lift).displayName }.getOrDefault(set.lift)
-                    val variantFullName = runCatching { LiftVariant.valueOf(set.variant).fullName }.getOrDefault("")
-                    val trimmedSpan = set.trimmedEndMs - set.trimmedStartMs
-                    val durationSec = ((if (trimmedSpan > 500L) trimmedSpan else set.videoDurationMs.coerceAtLeast(1000L))) / 1000L
-                    val repCount = repCountsBySetId[set.id] ?: 0
-                    // SEG-2 count-only fallback: reps counted without measurements
-                    val countOnlyReps = if (repCount == 0) set.countOnlyReps else 0
-                    val repLabel = if (countOnlyReps > 0) {
-                        SetAnalysisNotices.historyRepLabel(set, countOnlyReps) ?: CountOnlyLabels.repLabel(countOnlyReps)
-                    } else {
-                        "$repCount ${if (repCount == 1) "rep" else "reps"}"
-                    }
-                    val timestampLabel = formatWorkoutTimestamp(set.createdAt)
-                    val summaryPreview = summariesBySetId[set.id]?.let(FaultDisplayNames::sanitizeUserText)
-                    val videoFile = set.videoUri?.let(::File)
-                    val aiRetryNeeded = set.id in aiRetryNeededSetIds && set.status != "analyzed"
-                    val statusDisplay = when {
-                        set.status == "queued" -> "Waiting for Wi-Fi (AI Queued)"
-                        aiRetryNeeded -> "AI Retry Needed"
-                        countOnlyReps > 0 -> CountOnlyLabels.statusLabel(hasAiReview = set.status == "analyzed")
-                        repCount == 0 -> "0 Reps Detected (No AI Run)"
-                        set.status == "analyzed" -> "AI Video + Pose"
-                        else -> "On-Device Pose Only"
-                    }
-                    val statusBadgeColor = when {
-                        aiRetryNeeded -> Color(0xFFFFB300)
-                        countOnlyReps > 0 && set.status == "analyzed" -> Color(0xFF00E676)
-                        set.status == "queued" || repCount == 0 -> Color(0xFFFFB300)
-                        set.status == "analyzed" -> Color(0xFF00E676)
-                        else -> Color(0xFF38BDF8)
-                    }
-                    val loadInfo = set.load?.let { ld ->
-                        String.format(Locale.US, " • %.0f %s", ld, set.units)
-                    } ?: ""
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectSet(set.id) }
-                            .testTag("history_set_item_${set.id}")
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = variantFullName.ifBlank { liftLabel },
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                )
-                                Surface(
-                                    color = statusBadgeColor.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = statusDisplay,
-                                        color = statusBadgeColor,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            if (timestampLabel.isNotBlank()) {
-                                Text(
-                                    text = timestampLabel,
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.testTag("history_timestamp_${set.id}")
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (videoFile != null) {
-                                    VideoFrameThumbnail(
-                                        videoFile = videoFile,
-                                        sampleAtMs = 1000L,
-                                        modifier = Modifier
-                                            .size(width = 68.dp, height = 50.dp)
-                                            .clickable { onWatchSetVideo(set.id) }
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Text(
-                                        text = "$repLabel$loadInfo • ${durationSec}s set",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier.testTag("history_reps_${set.id}")
-                                    )
-                                    val setSummary = setSummariesBySetId[set.id]
-                                    if (setSummary != null && setSummary.countedRepCount >= 1) {
-                                        Text(
-                                            text = if (setSummary.countedRepCount >= 2) {
-                                                String.format(
-                                                    Locale.US,
-                                                    "Avg %.2f m/s • 1st rep %.2f • Last rep %.2f",
-                                                    setSummary.meanSetVelocityMpS,
-                                                    setSummary.firstRepVelocityMpS,
-                                                    setSummary.lastRepVelocityMpS
-                                                )
-                                            } else {
-                                                String.format(Locale.US, "Bar speed %.2f m/s", setSummary.meanSetVelocityMpS)
-                                            },
-                                            color = Color(0xFF38BDF8),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.testTag("history_speeds_${set.id}")
-                                        )
-                                        if (setSummary.countedRepCount >= 2) {
-                                            Text(
-                                                text = VbtPlainLanguage.slowdownVsFastestSentence(setSummary),
-                                                color = Color(0xFF94A3B8),
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.testTag("history_slowdown_${set.id}")
-                                            )
-                                        }
-                                    }
-                                    if (!summaryPreview.isNullOrBlank()) {
-                                        Text(
-                                            text = summaryPreview,
-                                            color = Color(0xFFB0BEC5),
-                                            fontSize = 12.sp,
-                                            maxLines = 2
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (set.notes.isNotBlank()) {
-                                Text(
-                                    text = "Note: ${set.notes}",
-                                    color = Color(0xFF80CBC4),
-                                    fontSize = 12.sp
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedButton(
-                                    onClick = { onWatchSetVideo(set.id) },
-                                    modifier = Modifier.testTag("btn_history_watch_video_${set.id}")
-                                ) {
-                                    Text("▶ Watch Video", fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                }
-                                TextButton(
-                                    onClick = { pendingDeleteSet = set },
-                                    modifier = Modifier.testTag("btn_history_delete_${set.id}")
-                                ) {
-                                    Text("Delete", color = Color(0xFFFF5252), fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pendingDeleteSet?.let { target ->
-        val targetLiftLabel = runCatching { LiftVariant.valueOf(target.variant).fullName }
-            .getOrElse { runCatching { LiftType.valueOf(target.lift).displayName }.getOrDefault(target.lift) }
-        val targetTime = formatWorkoutTimestamp(target.createdAt)
-        val detailsLine = if (targetTime.isNotBlank()) "$targetLiftLabel ($targetTime)" else targetLiftLabel
-        AlertDialog(
-            onDismissRequest = { pendingDeleteSet = null },
-            modifier = Modifier.testTag("dialog_confirm_delete_set"),
-            title = { Text("Delete this set?") },
-            text = {
-                Text("This permanently removes $detailsLine along with its video and analysis from this device.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDeleteSet = null
-                        onDeleteSet(target.id)
-                    },
-                    modifier = Modifier.testTag("btn_confirm_delete_set")
-                ) {
-                    Text("Delete", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { pendingDeleteSet = null },
-                    modifier = Modifier.testTag("btn_cancel_delete_set")
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
+    com.example.formcoach.ui.trends.HistoryAndTrendsScreen(
+        sets = sets,
+        trendSetInputs = trendSetInputs,
+        coachingReportsBySetId = coachingReportsBySetId,
+        thresholds = thresholds,
+        repCountsBySetId = repCountsBySetId,
+        setSummariesBySetId = setSummariesBySetId,
+        aiRetryNeededSetIds = aiRetryNeededSetIds,
+        displayUnits = defaultUnits,
+        squatDepthMode = squatDepthMode,
+        initialMode = initialMode,
+        initialTrendVariant = initialTrendVariant,
+        navigationNonce = navigationNonce,
+        lastViewedTrendVariantName = lastViewedTrendVariantName,
+        pinnedTrendBenchmarks = pinnedTrendBenchmarks,
+        onRememberTrendVariant = onRememberTrendVariant,
+        onTogglePinBenchmark = onTogglePinBenchmark,
+        onSelectSet = onSelectSet,
+        onWatchSetVideo = onWatchSetVideo,
+        onReviewSetRep = onReviewSetRep,
+        onResolveVariant = onResolveVariant,
+        onDeleteSet = onDeleteSet,
+        onRecordSet = onRecordSet
+    )
 }
 
 /**

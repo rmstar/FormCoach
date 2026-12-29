@@ -95,43 +95,22 @@ class HistoryVariantTabsRobolectricTest {
 
         // Set cards are titled with the full variation name
         composeRule.onNodeWithText("SSB Box Squat").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
-        composeRule.onNodeWithTag("row_history_variant_chips").assertIsDisplayed()
-        composeRule.onNodeWithTag("chip_history_variant_box_ssb").assertIsSelected()
-        composeRule.onNodeWithText("SSB Box Squat (1)").assertIsDisplayed()
-        composeRule.onNodeWithText("High Bar Squat (2)").assertIsDisplayed()
-        // Set Log is scoped to the latest variation only
         assertEquals(1, composeRule.onAllNodesWithTag("history_set_item_3").fetchSemanticsNodes().size)
-        assertTrue(composeRule.onAllNodesWithTag("history_set_item_1").fetchSemanticsNodes().isEmpty())
-
-        // Set Log can show all variations together (it's just a list)...
-        composeRule.onNodeWithTag("chip_history_variant_all").performClick()
         assertEquals(1, composeRule.onAllNodesWithTag("history_set_item_1").fetchSemanticsNodes().size)
-        assertEquals(1, composeRule.onAllNodesWithTag("history_set_item_3").fetchSemanticsNodes().size)
 
-        // ...but Trends never mixes them: no "All variations" chip, and it falls back to the latest variation
+        // Trends never mixes variations: defaults to the most recent confirmed variation (SSB Box Squat),
+        // and switches via the recorded-only variation picker (no "All variations" option).
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
         assertTrue(composeRule.onAllNodesWithTag("chip_history_variant_all").fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithTag("chip_history_variant_box_ssb").assertIsSelected()
-        composeRule.onNodeWithTag("trends_strength_effort_card").assertExists()
-        composeRule.onNodeWithTag("chip_history_variant_high_bar").performClick()
-        assertTrue(composeRule.onAllNodesWithText("High Bar Squat •", substring = true).fetchSemanticsNodes().isNotEmpty())
-        composeRule.onNodeWithTag("trends_table_row_1").assertExists()
-        assertTrue(composeRule.onAllNodesWithTag("trends_table_row_3").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithTag("trends_mixed_variant_warning").fetchSemanticsNodes().isEmpty())
-
-        // "All Lifts" in Trends = one card per variation; tapping a card opens that variation's trends
-        composeRule.onNodeWithTag("chip_history_lift_all").performClick()
-        composeRule.onNodeWithTag("trends_variant_overview").assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_variant_card_box_ssb").assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_variant_card_high_bar").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("chip_history_variant_high_bar").assertIsSelected()
-        composeRule.onNodeWithTag("trends_table_row_2").assertExists()
-
-        // A lift with one variation shows no variation chips
-        composeRule.onNodeWithTag("chip_history_lift_deadlift").performClick()
-        assertTrue(composeRule.onAllNodesWithTag("row_history_variant_chips").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("btn_trends_variation_picker").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("SSB Box Squat", substring = true).fetchSemanticsNodes().isNotEmpty())
+        composeRule.onNodeWithTag("btn_trends_variation_picker").performClick()
+        composeRule.onNodeWithTag("sheet_variation_picker").assertIsDisplayed()
+        composeRule.onNodeWithTag("option_trends_variant_box_ssb").assertIsSelected()
+        composeRule.onNodeWithTag("option_trends_variant_high_bar").performClick()
+        composeRule.onNodeWithTag("btn_trends_compare_sets").performScrollTo().performClick()
+        composeRule.onNodeWithTag("compare_set_row_1").assertExists()
+        assertTrue(composeRule.onAllNodesWithTag("compare_set_row_3").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -214,21 +193,15 @@ class HistoryVariantTabsRobolectricTest {
             )
         }
 
-        // Open Trends -> All Lifts overview card uses "Correction cue:" (action phrasing, never "Top fix: Bar drifted...")
+        // Open Trends -> switch to Conventional Deadlift via recorded-only picker -> cue-first Next set card & collapsed positives
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
-        composeRule.onNodeWithTag("trends_variant_card_conventional").performScrollTo().assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithText("Correction cue:", substring = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
-
-        // Drill into Conventional Deadlift -> sees aggregated What You Did Well + Focus For Next Set for Conventional ONLY
-        composeRule.onNodeWithTag("trends_variant_card_conventional").performClick()
+        composeRule.onNodeWithTag("btn_trends_variation_picker").performClick()
+        composeRule.onNodeWithTag("option_trends_variant_conventional").performClick()
+        composeRule.onNodeWithTag("trends_next_set_cue_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Keep the bar close to your legs", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("What You Did Well").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_trends_toggle_positives").performClick()
         composeRule.onNodeWithText("Strong hip hinge and crisp lockout", substring = true).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_focus_next_set_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Focus For Next Set").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_focus_item_1").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Keep the bar close to your legs", substring = true).performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Controlled eccentric tempo", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
     }

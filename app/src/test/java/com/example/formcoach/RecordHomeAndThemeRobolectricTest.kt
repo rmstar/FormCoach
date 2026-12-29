@@ -106,6 +106,7 @@ class RecordHomeAndThemeRobolectricTest {
     fun themeBoundaryKeepsCaptureDarkAndNonCameraScreensLight() {
         assertTrue(AppScreen.FRAMING_AND_ACTIVE_SET.usesDarkTheme())
         assertFalse(AppScreen.HOME.usesDarkTheme())
+        assertFalse(AppScreen.HISTORY.usesDarkTheme())
         assertFalse(AppScreen.FIRST_LAUNCH.usesDarkTheme())
         assertFalse(AppScreen.SETTINGS.usesDarkTheme())
         assertFalse(AppScreen.LIFTER_PROFILE.usesDarkTheme())

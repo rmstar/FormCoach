@@ -1,7 +1,6 @@
 package com.example.formcoach.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,10 +51,8 @@ import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.trends.E1rmEstimate
-import com.example.formcoach.core.trends.E1rmMethod
 import com.example.formcoach.core.trends.EffortAdvice
 import com.example.formcoach.core.trends.EffortAdviceKind
-import com.example.formcoach.core.trends.LongitudinalTrendReport
 import com.example.formcoach.core.trends.LongitudinalTrendsCalculator
 import com.example.formcoach.core.trends.PersonalRpeCalibrator
 import com.example.formcoach.core.trends.PersonalRpeModel
@@ -519,191 +515,3 @@ fun EffortDetailsSheet(
     }
 }
 
-/**
- * Trends & VBT (single variation): "Am I getting stronger?" — estimated max trend, speed at the same weight,
- * and the lifter's personal speed-at-each-RPE table. Each part shows a one-line how-to-unlock when empty.
- */
-@Composable
-fun StrengthAndEffortTrendCard(
-    report: LongitudinalTrendReport,
-    liftType: LiftType,
-    exerciseName: String
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E2631)),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().testTag("trends_strength_effort_card")
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "Strength & effort — $exerciseName",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                modifier = Modifier.semantics { heading() }
-            )
-
-            if (liftType in StrengthEstimator.E1RM_SUPPORTED_LIFTS) {
-                SheetSectionTitle("Estimated max")
-                val trend = report.e1rmTrend
-                if (trend.isNotEmpty()) {
-                    val latest = trend.last()
-                    Text(
-                        text = "${StrengthEstimator.formatRange(latest.estimate)} (${StrengthEstimator.shortDate(latest.dayStartMs)})",
-                        color = Color(0xFF69F0AE),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.testTag("trends_e1rm_latest")
-                    )
-                    if (trend.size >= 2) {
-                        val delta = latest.estimate.pointLoad - trend.first().estimate.pointLoad
-                        Text(
-                            text = String.format(
-                                Locale.US,
-                                "%s%.0f %s vs %s",
-                                if (delta >= 0) "▲ +" else "▼ ",
-                                delta,
-                                latest.estimate.units.symbol,
-                                StrengthEstimator.shortDate(trend.first().dayStartMs)
-                            ),
-                            color = if (delta >= 0) Color(0xFF69F0AE) else Color(0xFFFFCA28),
-                            fontSize = 12.sp
-                        )
-                        E1rmRangeBars(trend.map { it.dayStartMs to it.estimate })
-                    }
-                    Text(
-                        text = if (latest.estimate.method == E1rmMethod.REPS_AND_RPE) "From reps + your RPE rating." else "From bar speed at different weights.",
-                        color = Color(0xFF64748B),
-                        fontSize = 11.sp
-                    )
-                } else {
-                    Text(
-                        "Add the weight and rate RPE (7+) after your sets to see your estimated max here.",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 12.sp,
-                        modifier = Modifier.testTag("trends_e1rm_empty")
-                    )
-                }
-            }
-
-            SheetSectionTitle("Speed at the same weight")
-            if (report.sameLoadSpeedTrend.isNotEmpty()) {
-                for (series in report.sameLoadSpeedTrend) {
-                    val change = series.changePct
-                    Row(
-                        modifier = Modifier.fillMaxWidth().testTag("trends_same_load_${series.load.toInt()}"),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            String.format(Locale.US, "%.0f %s", series.load, series.units.symbol),
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            String.format(
-                                Locale.US,
-                                "%.2f → %.2f m/s (%s%.0f%%) • %d days",
-                                series.firstVelocityMpS,
-                                series.latestVelocityMpS,
-                                if (change >= 0) "+" else "",
-                                change,
-                                series.points.size
-                            ),
-                            color = if (change >= 0) Color(0xFF69F0AE) else Color(0xFFFFCA28),
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-                Text("Faster at the same weight = you're getting stronger (fastest rep of each day).", color = Color(0xFF64748B), fontSize = 11.sp)
-            } else {
-                Text(
-                    "Log the weight on your sets. Repeat a weight on another day to see if it moves faster — a sign you're getting stronger.",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 12.sp,
-                    modifier = Modifier.testTag("trends_same_load_empty")
-                )
-            }
-
-            SheetSectionTitle("Your speed at each RPE")
-            val model = report.personalRpeModel
-            if (report.rpeSpeedTable.isNotEmpty()) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    listOf("RPE" to 0.8f, "Sets" to 0.6f, "Last rep" to 1f, "Set avg" to 1f).forEach { (h, w) ->
-                        Text(h, color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(w))
-                    }
-                }
-                for (row in report.rpeSpeedTable) {
-                    Row(modifier = Modifier.fillMaxWidth().testTag("trends_rpe_row_${RpeScale.chipLabel(row.rpe).lowercase(Locale.US).replace(".", "_")}")) {
-                        Text(RpeScale.chipLabel(row.rpe), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.8f))
-                        Text("${row.setCount}", color = Color(0xFFCBD5E1), fontSize = 12.sp, modifier = Modifier.weight(0.6f))
-                        Text(String.format(Locale.US, "%.2f m/s", row.meanLastRepVelocityMpS), color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(String.format(Locale.US, "%.2f m/s", row.meanSetVelocityMpS), color = Color(0xFFCBD5E1), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    }
-                }
-                Text(
-                    "RPE describes how close your last rep was to failure, so last-rep speed is the number to watch.",
-                    color = Color(0xFF64748B),
-                    fontSize = 11.sp
-                )
-            } else {
-                Text(
-                    "Rate how hard each set felt on the review screen to build your personal speed-vs-RPE table.",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 12.sp,
-                    modifier = Modifier.testTag("trends_rpe_table_empty")
-                )
-            }
-            if (model != null) {
-                Text(
-                    text = if (model.isReady) {
-                        "✓ Bar-speed RPE estimates unlocked (${model.usableSetCount} rated sets)."
-                    } else {
-                        model.notReadyReason ?: ""
-                    },
-                    color = if (model.isReady) Color(0xFF69F0AE) else Color(0xFFCBD5E1),
-                    fontSize = 12.sp,
-                    modifier = Modifier.testTag("trends_rpe_model_status")
-                )
-            }
-        }
-    }
-}
-
-/** Estimated-max range per training day (low–high bar with the point marked). */
-@Composable
-private fun E1rmRangeBars(points: List<Pair<Long, E1rmEstimate>>) {
-    val lo = points.minOf { it.second.lowLoad }
-    val hi = points.maxOf { it.second.highLoad }
-    val span = (hi - lo).coerceAtLeast(1.0)
-    Column(modifier = Modifier.fillMaxWidth().testTag("trends_e1rm_bars"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        points.takeLast(8).forEach { (day, est) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(StrengthEstimator.shortDate(day), color = Color(0xFF94A3B8), fontSize = 10.sp, modifier = Modifier.width(48.dp))
-                Box(modifier = Modifier.weight(1f).height(10.dp)) {
-                    val startFrac = ((est.lowLoad - lo) / span).toFloat().coerceIn(0f, 1f)
-                    val widthFrac = ((est.highLoad - est.lowLoad) / span).toFloat().coerceIn(0.02f, 1f - startFrac)
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        if (startFrac > 0f) Spacer(modifier = Modifier.weight(startFrac))
-                        Box(
-                            modifier = Modifier
-                                .weight(widthFrac)
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Color(0xFF69F0AE).copy(alpha = 0.55f))
-                                .border(1.dp, Color(0xFF69F0AE), RoundedCornerShape(5.dp))
-                        )
-                        val rest = 1f - startFrac - widthFrac
-                        if (rest > 0f) Spacer(modifier = Modifier.weight(rest))
-                    }
-                }
-                Text(
-                    StrengthEstimator.formatRange(est).substringBefore(" ${est.units.symbol}"),
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(start = 6.dp).width(64.dp)
-                )
-            }
-        }
-    }
-}

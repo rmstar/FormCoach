@@ -242,6 +242,13 @@ class FormCoachController(
     val cueUnmutedAtMsState: StateFlow<Map<String, Long>> = settingsRepository.cueUnmutedAtMsFlow
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
+    /** M_UX3 (ADR 22): UI-only Trends view preferences (last viewed variation & pinned benchmarks). */
+    val lastViewedTrendVariantState: StateFlow<String?> = settingsRepository.lastViewedTrendVariantFlow
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    val pinnedTrendBenchmarksState: StateFlow<Map<String, String>> = settingsRepository.pinnedTrendBenchmarksFlow
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
     private val _storageStatusState = MutableStateFlow(StorageStatusSummary())
     val storageStatusState: StateFlow<StorageStatusSummary> = _storageStatusState.asStateFlow()
 
@@ -1324,16 +1331,51 @@ class FormCoachController(
         _reviewDetailState.value = _reviewDetailState.value.copy(
             setEntity = current.copy(variantUserSelected = true, aiSuggestedVariant = null)
         )
+        resolveSetVariantSuggestion(current.id, runCatching { LiftVariant.valueOf(current.variant) }.getOrNull(), rerunChecks = false)
+    }
+
+    /**
+     * M_UX3 (VAR-3, ADR 22): resolves a disputed or unparseable variation directly from Set Log or Review,
+     * persisting `userSelected = true` and clearing `aiSuggestedVariant` so the set immediately enters Trends.
+     */
+    fun resolveSetVariantSuggestion(setId: Long, chosenVariant: LiftVariant?, rerunChecks: Boolean = true) {
         scope.launch(Dispatchers.IO) {
+            val existing = database.dao().getSetById(setId) ?: return@launch
+            val finalVariantName = chosenVariant?.takeIf { it.liftType.name == existing.lift }?.name ?: existing.variant
             database.dao().updateSetVariantAndSuggestion(
-                setId = current.id,
-                variant = current.variant,
+                setId = setId,
+                variant = finalVariantName,
                 userSelected = true,
                 suggestedVariant = null
             )
-            if (_reviewDetailState.value.setEntity?.id == current.id) {
-                loadSetReview(current.id)
+            if (rerunChecks && finalVariantName != existing.variant) {
+                val pass = OfflinePosePass(
+                    context = context,
+                    database = database,
+                    geminiClient = geminiClient,
+                    settingsRepository = settingsRepository,
+                    networkStatusProvider = networkStatusProvider,
+                    clock = clock
+                )
+                runCatching { pass.repairSetSegmentationFromLandmarks(setId, allowAiReanalysis = false) }
             }
+            if (_reviewDetailState.value.setEntity?.id == setId) {
+                loadSetReview(setId)
+            }
+        }
+    }
+
+    /** M_UX3: persists the last deliberately viewed confirmed variation in Trends & VBT. */
+    fun setLastViewedTrendVariant(variantName: String) {
+        scope.launch(Dispatchers.IO) {
+            settingsRepository.setLastViewedTrendVariant(variantName)
+        }
+    }
+
+    /** M_UX3: pins or unpins (when [benchmarkKey] is null) a default benchmark for [variantName]. */
+    fun setPinnedTrendBenchmark(variantName: String, benchmarkKey: String?) {
+        scope.launch(Dispatchers.IO) {
+            settingsRepository.setPinnedTrendBenchmark(variantName, benchmarkKey)
         }
     }
 

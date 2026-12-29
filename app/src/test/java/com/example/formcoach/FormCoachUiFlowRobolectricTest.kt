@@ -709,8 +709,8 @@ class FormCoachUiFlowRobolectricTest {
         // 3. Trends of the squat, this one set: depth and heels are not written as strengths
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
-        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
         composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_trends_toggle_positives").performClick()
         assertTrue("the squat's other strengths are written", !noTextOnScreen("chest tall"))
         assertTrue("depth is not praised in Trends", noTextOnScreen("squat depth"))
         assertTrue("heels are not praised in Trends", noTextOnScreen("heels planted"))
@@ -750,17 +750,17 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithTag("btn_review_back").performClick()
         composeRule.waitForIdle()
 
-        // 6. Trends with both sets: no depth tile, no depth chart, no depth badge in the table
+        // 6. Trends with both sets: no depth card or depth badges in Trends or Compare sets
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
-        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
-        composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithTag("kpi_squat_depth").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("btn_trends_variation_picker").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("trends_squat_depth_card").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("trends_squat_depth_chart").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("btn_trends_compare_sets").performScrollTo().performClick()
+        composeRule.onNodeWithTag("seg_compare_technique").performClick()
         assertTrue(composeRule.onAllNodesWithText("Sway / Depth").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Sway").fetchSemanticsNodes().isNotEmpty())
-        assertTrue("no depth badge in the table", noTextOnScreen("cm deep") && noTextOnScreen("cm high") && composeRule.onAllNodesWithText("Parallel").fetchSemanticsNodes().isEmpty())
+        assertTrue("no depth badge in the table", noTextOnScreen("cm deep") && noTextOnScreen("cm high") && noTextOnScreen("cm below") && composeRule.onAllNodesWithText("Parallel").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("btn_compare_back").performClick()
 
         // 7. The switch is in Settings (the Threshold Editor), off; one press of "+0.5" turns the reading on
         composeRule.onNodeWithTag("nav_settings").performClick()
@@ -1035,37 +1035,19 @@ class FormCoachUiFlowRobolectricTest {
         composeRule.onNodeWithText("Speed m/s").assertExists()
         composeRule.onNodeWithText("vs best").assertExists()
 
-        // 5. History -> verify Set Log shows per-set Avg / 1st -> Last / % slowdown, then switch to Trends & VBT
+        // 5. History -> verify Set Log shows speed summary, then switch to Trends & VBT (M_UX3)
         composeRule.onNodeWithTag("nav_history").performClick()
         composeRule.onNodeWithTag("screen_history").assertIsDisplayed()
         val loggedSetId = controller.allSetsState.value.first().id
         composeRule.onNodeWithTag("history_speeds_$loggedSetId", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("chip_history_mode_trends").performClick()
-        // "All Lifts" in Trends = one card per variation (never mixed); open the squat's trends
-        composeRule.onNodeWithTag("trends_variant_overview").assertIsDisplayed()
-        composeRule.onNodeWithTag("chip_history_lift_back_squat").performClick()
-
-        composeRule.onNodeWithTag("trends_kpi_strip").assertIsDisplayed()
-        composeRule.onNodeWithTag("kpi_clean_rep_rate").assertIsDisplayed()
-        composeRule.onNodeWithTag("kpi_best_velocity").assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_vbt_range_chart").performScrollTo().assertIsDisplayed()
-        val vbtChartSemantics = composeRule.onNodeWithTag("trends_vbt_range_chart").fetchSemanticsNode()
-        assertTrue(
-            vbtChartSemantics.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
-                .any { it.contains("Velocity range chart") }
-        )
+        composeRule.onNodeWithTag("btn_trends_variation_picker").assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_chart_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("seg_trends_bar_speed").performScrollTo().performClick()
+        composeRule.onNodeWithTag("trends_bar_speed_chart").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("trends_squat_depth_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("trends_what_went_well_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_focus_next_set_card").performScrollTo().assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithText("Next-set cue", substring = true).fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithTag("trends_bar_drift_chart").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_squat_depth_chart").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("trends_set_comparison_table").performScrollTo().assertIsDisplayed()
-
-        // Filter by logged 140 kg load
-        composeRule.onNodeWithTag("chip_toggle_load_filter").performClick()
-        composeRule.onNodeWithTag("input_history_min_load").performTextInput("135")
-        composeRule.onNodeWithTag("input_history_max_load").performTextInput("145")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("trends_table_row_$loggedSetId").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_trends_compare_sets").performScrollTo().performClick()
+        composeRule.onNodeWithTag("compare_set_row_$loggedSetId").assertIsDisplayed()
     }
 }
