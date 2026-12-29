@@ -13,6 +13,7 @@ import com.example.formcoach.core.rules.RulesEngine
 import com.example.formcoach.core.state.SetLocalizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -116,6 +117,36 @@ class RulesEngineAndGeneratorTest {
             velocityDecayLastRep = 0.35
         )
         assertTrue("Expected DL-13 velocity loss to trigger, got $dl13Pos", "DL-13" in dl13Pos)
+    }
+
+    @Test
+    fun `DL-13 velocity loss compares last rep against fastest rep rather than first rep`() {
+        val spec = SyntheticSetSpec(liftType = LiftType.DEADLIFT, repCount = 3)
+        val localized = SetLocalizer.localizeAndSegment(
+            rawFrames = SyntheticLiftGenerator.generateStreamFile(spec).rawFrames(),
+            liftType = LiftType.DEADLIFT,
+            overrideScalePxPerCm = spec.scalePxPerCm
+        )
+        val baseReps = localized.stateMachineSnapshot.completedReps.filter { it.counted }
+        assertEquals(3, baseReps.size)
+
+        fun evalWithSpeeds(speeds: List<Double>) = RulesEngine.evaluateSet(
+            reps = baseReps.zip(speeds) { rep, v -> rep.copy(meanConcentricVelocityMpS = v) },
+            liftType = LiftType.DEADLIFT,
+            nearSide = localized.nearSide,
+            scalePxPerCm = localized.scalePxPerCm
+        ).setLevelFaults
+
+        // Rep 2 is fastest: first-to-last is 16.4% (<= 20%), best-to-last is 25.8% (> 20%) -> triggers DL-13.
+        val triggered = evalWithSpeeds(listOf(0.55, 0.62, 0.46)).firstOrNull { it.faultId == "DL-13" }
+        assertNotNull("Expected DL-13 when last rep drops >20% below fastest rep 2", triggered)
+        assertEquals((0.62 - 0.46) / 0.62, triggered!!.measuredValue, 1e-6)
+
+        // 19.4% below fastest rep 2 -> does not trigger.
+        assertFalse(evalWithSpeeds(listOf(0.55, 0.62, 0.50)).any { it.faultId == "DL-13" })
+
+        // Last rep is fastest -> does not trigger.
+        assertFalse(evalWithSpeeds(listOf(0.50, 0.48, 0.55)).any { it.faultId == "DL-13" })
     }
 
     @Test

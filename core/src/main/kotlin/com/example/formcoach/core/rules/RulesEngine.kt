@@ -346,10 +346,10 @@ object RulesEngine {
         val setFaults = mutableListOf<DetectedFault>()
         // SEG-8: a set counted from the top is counted only; the slowdown note belongs to the form checks
         if (countedReps.size >= 2 && countedReps.none { it.startedFromTop }) {
-            val firstVel = countedReps.first().meanConcentricVelocityMpS
+            val bestVel = countedReps.maxOf { it.meanConcentricVelocityMpS }
             val lastVel = countedReps.last().meanConcentricVelocityMpS
-            if (firstVel > 0.05) {
-                val dropFraction = (firstVel - lastVel) / firstVel
+            if (bestVel > 0.05) {
+                val dropFraction = ((bestVel - lastVel).coerceAtLeast(0.0)) / bestVel
                 val (velFaultId, threshold) = when (liftType) {
                     LiftType.DEADLIFT -> "DL-13" to thresholds.dl13VelocityLossWarnFraction
                     LiftType.BACK_SQUAT -> "SQ-10" to thresholds.sq10VelocityLossWarnFraction

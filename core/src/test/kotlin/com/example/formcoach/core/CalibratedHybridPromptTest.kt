@@ -250,6 +250,7 @@ class CalibratedHybridPromptTest {
         assertTrue(hybridDynamic.contains(GeminiDynamicPromptBuilder.CALIBRATED_KINEMATICS_HEADER))
         assertTrue(hybridDynamic.contains("Any `candidate_flags` are high-precision hints"))
         assertTrue(hybridDynamic.contains("Report 0 issues (`issues: []`) if the set looks clean."))
+        assertTrue(hybridDynamic.contains(GeminiDynamicPromptBuilder.VELOCITY_WINDOW_NOTE))
         assertFalse(hybridDynamic.contains(GeminiDynamicPromptBuilder.LEGACY_KINEMATICS_HEADER))
 
         val legacyDynamic = GeminiDynamicPromptBuilder.buildUserContextText(
@@ -257,5 +258,6 @@ class CalibratedHybridPromptTest {
         )
         assertTrue(legacyDynamic.contains(GeminiDynamicPromptBuilder.LEGACY_KINEMATICS_HEADER))
         assertFalse(legacyDynamic.contains(GeminiDynamicPromptBuilder.CALIBRATED_KINEMATICS_HEADER))
+        assertFalse(legacyDynamic.contains(GeminiDynamicPromptBuilder.VELOCITY_WINDOW_NOTE))
     }
 }

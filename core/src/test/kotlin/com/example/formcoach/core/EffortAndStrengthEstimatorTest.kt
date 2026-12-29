@@ -5,6 +5,7 @@ import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
 import com.example.formcoach.core.config.ModelAndAppSettings
 import com.example.formcoach.core.config.ThresholdConfig
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.trends.E1rmMethod
 import com.example.formcoach.core.trends.EffortAdviceKind
 import com.example.formcoach.core.trends.LongitudinalTrendsCalculator
@@ -42,7 +43,8 @@ class EffortAndStrengthEstimatorTest {
         speeds: List<Double>,
         load: Double? = null,
         units: LoadUnits = LoadUnits.LB,
-        rpe: Double? = null
+        rpe: Double? = null,
+        analysisSource: SetAnalysisSource = SetAnalysisSource.MEASURED
     ) = TrendSetInput(
         setId = id,
         sessionId = 1L,
@@ -52,7 +54,8 @@ class EffortAndStrengthEstimatorTest {
         load = load,
         units = units,
         reps = speeds.mapIndexed { i, v -> TrendRepInput(i + 1, true, i == 0, v, v * 1.4, 50.0, 2.0) },
-        userRpe = rpe
+        userRpe = rpe,
+        analysisSource = analysisSource
     )
 
     private fun summary(
@@ -62,8 +65,12 @@ class EffortAndStrengthEstimatorTest {
         speeds: List<Double>,
         load: Double? = null,
         units: LoadUnits = LoadUnits.LB,
-        rpe: Double? = null
-    ): SetVbtAndTechniqueSummary = LongitudinalTrendsCalculator.summarizeSet(input(id, at, variant, speeds, load, units, rpe), t)
+        rpe: Double? = null,
+        analysisSource: SetAnalysisSource = SetAnalysisSource.MEASURED
+    ): SetVbtAndTechniqueSummary = LongitudinalTrendsCalculator.summarizeSet(
+        input(id, at, variant, speeds, load, units, rpe, analysisSource),
+        t
+    )
 
     @Test
     fun `RPE scale labels and reps-left descriptions follow the RIR-based scale`() {
@@ -260,6 +267,67 @@ class EffortAndStrengthEstimatorTest {
         assertEquals(0.41, rpe8.minLastRepVelocityMpS, 1e-9)
         assertEquals(0.43, rpe8.maxLastRepVelocityMpS, 1e-9)
         assertEquals(5.0, table.last().rpe, 1e-9) // warm-ups still listed
+    }
+
+    @Test
+    fun `personal RPE model and speed table keep plate-tracked and pose-tracked sets separate`() {
+        val pairs = listOf(10.0 to 0.25, 9.5 to 0.29, 9.0 to 0.33, 8.5 to 0.37, 8.0 to 0.41, 7.0 to 0.49, 6.0 to 0.57)
+        val poseSets = pairs.mapIndexed { i, (rpe, v) ->
+            summary(i + 1L, day0 + i * dayMs, LiftVariant.HIGH_BAR, listOf(v + 0.1, v), 225.0, rpe = rpe, analysisSource = SetAnalysisSource.MEASURED)
+        }
+        val plateSets = pairs.mapIndexed { i, (rpe, v) ->
+            summary(100L + i, day0 + (20 + i) * dayMs, LiftVariant.HIGH_BAR, listOf(v + 0.25, v + 0.15), 225.0, rpe = rpe, analysisSource = SetAnalysisSource.PLATE_TRACKED)
+        }
+
+        // 4 pose + 4 newer plate does not combine into 8 to unlock the 6-set model; picks newer plate group.
+        val split = poseSets.take(4) + plateSets.take(4)
+        assertEquals(SetAnalysisSource.PLATE_TRACKED, PersonalRpeCalibrator.selectCompatibleSource(split, t))
+        val splitModel = PersonalRpeCalibrator.build(split, t)
+        assertFalse(splitModel.isReady)
+        assertEquals(4, splitModel.usableSetCount)
+
+        // 6 plate + 3 older pose unlocks on the 6 plate sets alone and excludes pose rows from the speed table.
+        val plateWarmUp = summary(200L, day0 + 30 * dayMs, LiftVariant.HIGH_BAR, listOf(0.95, 0.90), 135.0, rpe = 5.0, analysisSource = SetAnalysisSource.PLATE_TRACKED)
+        val poseWarmUp = summary(201L, day0 + 5 * dayMs, LiftVariant.HIGH_BAR, listOf(0.70, 0.65), 135.0, rpe = 5.0, analysisSource = SetAnalysisSource.MEASURED)
+        val plateDominant = poseSets.take(3) + plateSets.take(6) + plateWarmUp + poseWarmUp
+        val plateModel = PersonalRpeCalibrator.build(plateDominant, t)
+        assertTrue(plateModel.isReady)
+        assertEquals(6, plateModel.usableSetCount)
+        assertTrue(8.0 in PersonalRpeCalibrator.predictRange(plateModel, 0.56, t)!!)
+        val plateTable = PersonalRpeCalibrator.speedTable(plateDominant, t)
+        assertEquals(7, plateTable.sumOf { it.setCount })
+        assertEquals(0.40, plateTable.first { it.rpe == 10.0 }.meanLastRepVelocityMpS, 1e-9)
+
+        // 7 older pose + 2 newer plate picks the larger compatible group (ADR 22).
+        assertEquals(SetAnalysisSource.MEASURED, PersonalRpeCalibrator.selectCompatibleSource(poseSets + plateSets.take(2), t))
+
+        // Warm-up-only fallback still picks a single source and excludes the other; empty/unrated returns empty.
+        val warmOnlyTable = PersonalRpeCalibrator.speedTable(listOf(poseWarmUp, plateWarmUp), t)
+        assertEquals(1, warmOnlyTable.single().setCount)
+        assertEquals(0.90, warmOnlyTable.single().meanLastRepVelocityMpS, 1e-9)
+        assertTrue(PersonalRpeCalibrator.speedTable(emptyList(), t).isEmpty())
+        assertNull(PersonalRpeCalibrator.selectCompatibleSource(emptyList(), t))
+
+        // LongitudinalTrendsCalculator keeps report.rpeSpeedTable and report.personalRpeModel on the same single source.
+        val trendInputs = pairs.take(6).mapIndexed { i, (rpe, v) ->
+            input(100L + i, day0 + (20 + i) * dayMs, LiftVariant.HIGH_BAR, listOf(v + 0.25, v + 0.15), 225.0, rpe = rpe, analysisSource = SetAnalysisSource.PLATE_TRACKED)
+        } + pairs.take(3).mapIndexed { i, (rpe, v) ->
+            input(i + 1L, day0 + i * dayMs, LiftVariant.HIGH_BAR, listOf(v + 0.1, v), 225.0, rpe = rpe, analysisSource = SetAnalysisSource.MEASURED)
+        }
+        val report = LongitudinalTrendsCalculator.buildReport(
+            sets = trendInputs,
+            nowMs = day0 + 40 * dayMs,
+            liftFilter = LiftType.BACK_SQUAT,
+            variantFilter = LiftVariant.HIGH_BAR,
+            dateRange = TrendDateRange.DAYS_30,
+            minLoadFilter = null,
+            maxLoadFilter = null,
+            thresholds = t,
+            timeZone = utc
+        )
+        assertEquals(6, report.personalRpeModel?.usableSetCount)
+        assertEquals(6, report.rpeSpeedTable.sumOf { it.setCount })
+        assertEquals(0.40, report.rpeSpeedTable.first { it.rpe == 10.0 }.meanLastRepVelocityMpS, 1e-9)
     }
 
     @Test

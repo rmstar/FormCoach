@@ -658,6 +658,16 @@ object LongitudinalTrendsCalculator {
         } else {
             emptyList()
         }
+        val rpeSource = if (scopeVariant != null) {
+            PersonalRpeCalibrator.selectCompatibleSource(allTimeVariantSummaries, thresholds)
+        } else {
+            null
+        }
+        val compatibleRpeSummaries = if (rpeSource != null) {
+            allTimeVariantSummaries.filter { it.analysisSource == rpeSource }
+        } else {
+            emptyList()
+        }
         val scopedChrono = if (scopeVariant != null) summariesChrono.filter { it.variant == scopeVariant } else emptyList()
         val e1rmByMethod = StrengthEstimator.dailyTrendByMethod(scopedChrono, filterUnits, thresholds, timeZone)
         val primaryE1rm = e1rmByMethod[E1rmMethod.REPS_AND_RPE]
@@ -694,8 +704,8 @@ object LongitudinalTrendsCalculator {
                 thresholds = thresholds,
                 timeZone = timeZone
             ),
-            rpeSpeedTable = PersonalRpeCalibrator.speedTable(allTimeVariantSummaries),
-            personalRpeModel = if (scopeVariant != null) PersonalRpeCalibrator.build(allTimeVariantSummaries, thresholds) else null,
+            rpeSpeedTable = PersonalRpeCalibrator.speedTable(compatibleRpeSummaries, thresholds),
+            personalRpeModel = if (scopeVariant != null) PersonalRpeCalibrator.build(compatibleRpeSummaries, thresholds) else null,
             e1rmTrendByMethod = e1rmByMethod,
             pendingConfirmationSetCount = pendingCount
         )

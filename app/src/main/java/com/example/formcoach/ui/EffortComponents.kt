@@ -92,7 +92,9 @@ fun buildEffortSheetState(
         .filter { it.variant == summary.variant && it.setId != summary.setId }
         .map { LongitudinalTrendsCalculator.summarizeSet(it, thresholds) }
         .filter { it.countedRepCount > 0 }
-    val model = PersonalRpeCalibrator.build(historySummaries, thresholds)
+    // Match the set's own tracking ruler so plate-tracked and pose-tracked speeds are never mixed in one fit.
+    val sameSourceHistory = historySummaries.filter { it.analysisSource == summary.analysisSource }
+    val model = PersonalRpeCalibrator.build(sameSourceHistory, thresholds)
     val predicted = PersonalRpeCalibrator.predictRange(model, summary.lastRepVelocityMpS, thresholds)
 
     val supported = summary.liftType in StrengthEstimator.E1RM_SUPPORTED_LIFTS

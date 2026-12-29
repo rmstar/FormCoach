@@ -861,7 +861,7 @@ Set \`diameter_confidence\` to HIGH, MEDIUM, or LOW (LOW is rejected offline-saf
       setup: "3. Single Phone + Bar-Mounted Velocity Sensor (Tether or IMU)",
       badge: "Best Solo VBT Accuracy",
       badgeClass: "pill-neutral",
-      solves: "A linear velocity transducer (e.g. GymAware/Vitruve) or bar-end IMU delivers ground-truth sub-millimeter bar speed and ROM regardless of camera angle, lighting, or plate diameter, while the phone coaches form visually.",
+      solves: "A linear position/velocity transducer (tether, e.g. GymAware/Vitruve) delivers ground-truth sub-millimeter bar speed and ROM regardless of camera angle, lighting, or plate diameter, while the phone coaches form visually. A bar-end IMU avoids the cord but suffers integration drift and is less accurate.",
       tradeoffs: "Adds $250–$2,000 of dedicated hardware to charge, carry, and attach to every barbell."
     },
     {

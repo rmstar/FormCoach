@@ -974,6 +974,11 @@ object GeminiDynamicPromptBuilder {
     /** GEM-2 / CUE-7 (M_HYBRID1, ADR 17): kinematic JSON header when calibrated hybrid prompt is enabled. */
     const val CALIBRATED_KINEMATICS_HEADER = "=== ON-DEVICE KINEMATICS & HIGH-CONFIDENCE CANDIDATE FLAGS (JSON) ==="
 
+    /** GEM-2: clarifies the 10%–90% upward-travel window used by plate tracking and OPS-3 overhead press speed. */
+    const val VELOCITY_WINDOW_NOTE =
+        "Note: on plate-tracked sets (and pose-tracked overhead press), `mean_concentric_velocity_m_s` is averaged over the " +
+            "middle 10%–90% of upward travel (excluding bottom dwell and lockout deceleration), so it reads higher than full 0%–100% rep velocity."
+
     /** Legacy kinematic JSON header used when `gemCalibratedHybridPromptEnabled` is switched off. */
     const val LEGACY_KINEMATICS_HEADER = "=== ON-DEVICE MEASURED KINEMATIC GROUND TRUTH (JSON) ==="
 
@@ -1026,6 +1031,7 @@ object GeminiDynamicPromptBuilder {
                 "Timing, ROM, and bar velocity are measured on-device. Any `candidate_flags` are high-precision hints to verify " +
                     "against the video and stills — NOT mandatory faults. Report 0 issues (`issues: []`) if the set looks clean."
             )
+            appendLine(VELOCITY_WINDOW_NOTE)
         } else {
             appendLine(LEGACY_KINEMATICS_HEADER)
         }

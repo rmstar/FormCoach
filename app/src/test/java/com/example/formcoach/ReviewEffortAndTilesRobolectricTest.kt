@@ -22,14 +22,20 @@ import com.example.formcoach.audio.FakeCueAudioPlayer
 import com.example.formcoach.core.config.LiftType
 import com.example.formcoach.core.config.LiftVariant
 import com.example.formcoach.core.config.LoadUnits
+import com.example.formcoach.core.config.ThresholdConfig
 import com.example.formcoach.core.dev.SyntheticSetSpec
+import com.example.formcoach.core.gemini.SetAnalysisSource
 import com.example.formcoach.core.time.FakeClock
+import com.example.formcoach.core.trends.LongitudinalTrendsCalculator
+import com.example.formcoach.core.trends.TrendRepInput
+import com.example.formcoach.core.trends.TrendSetInput
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.settings.InMemoryApiKeyStore
 import com.example.formcoach.data.settings.SettingsRepository
 import com.example.formcoach.gemini.FakeGeminiClient
 import com.example.formcoach.ui.FormCoachController
 import com.example.formcoach.ui.PostSetReviewScreen
+import com.example.formcoach.ui.buildEffortSheetState
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +44,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -348,5 +357,43 @@ class ReviewEffortAndTilesRobolectricTest {
             assertEquals(0, c.getInt(2))
         }
         helper.close()
+    }
+
+    @Test
+    fun `buildEffortSheetState calibrates personal RPE only from history matching the set analysis source`() {
+        val thresholds = ThresholdConfig.DEFAULTS
+        val pairs = listOf(10.0 to 0.25, 9.0 to 0.33, 8.5 to 0.37, 8.0 to 0.41, 7.0 to 0.49, 6.0 to 0.57)
+        fun ratedSet(id: Long, rpe: Double?, lastVel: Double, source: SetAnalysisSource) = TrendSetInput(
+            setId = id,
+            sessionId = 1L,
+            createdAtMs = 1_800_000_000_000L + id * 86_400_000L,
+            liftType = LiftType.BACK_SQUAT,
+            variant = LiftVariant.HIGH_BAR,
+            load = 225.0,
+            units = LoadUnits.LB,
+            reps = listOf(
+                TrendRepInput(1, true, true, lastVel + 0.08, lastVel + 0.2, 50.0, 2.0),
+                TrendRepInput(2, true, false, lastVel, lastVel + 0.12, 50.0, 2.0)
+            ),
+            userRpe = rpe,
+            analysisSource = source
+        )
+        val poseHistory = pairs.mapIndexed { i, (rpe, v) -> ratedSet(i + 1L, rpe, v, SetAnalysisSource.MEASURED) }
+        val plateTarget = LongitudinalTrendsCalculator.summarizeSet(
+            ratedSet(99L, null, 0.56, SetAnalysisSource.PLATE_TRACKED),
+            thresholds
+        )
+
+        val mismatched = buildEffortSheetState("High Bar Squat", plateTarget, poseHistory, LoadUnits.LB, thresholds)
+        assertFalse(mismatched.personalModel.isReady)
+        assertEquals(0, mismatched.personalModel.usableSetCount)
+        assertNull(mismatched.predictedRpe)
+
+        val plateHistory = pairs.mapIndexed { i, (rpe, v) -> ratedSet(20L + i, rpe, v + 0.15, SetAnalysisSource.PLATE_TRACKED) }
+        val matched = buildEffortSheetState("High Bar Squat", plateTarget, poseHistory + plateHistory, LoadUnits.LB, thresholds)
+        assertTrue(matched.personalModel.isReady)
+        assertEquals(6, matched.personalModel.usableSetCount)
+        assertNotNull(matched.predictedRpe)
+        assertTrue(8.0 in matched.predictedRpe!!)
     }
 }

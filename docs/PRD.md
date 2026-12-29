@@ -256,7 +256,7 @@ DL-9	Soft lockout	LOCKOUT	Hip or knee angle at end of concentric	< 165° held fo
 DL-10	Hyperextension / leaning back at lockout	LOCKOUT	Trunk inclination past vertical (shoulder behind hip)	> 10°	2
 DL-11	Knees-first descent (no hinge)	Eccentric	Knee angle decreases > 15° before bar-proxy passes below knee height	as stated	1
 DL-12	Lumbar flexion (rounded lower back)	—	Visual check only (no spine landmarks). Keyframes at: bar-off-floor, bar-at-knee, lockout	n/a	3
-DL-13	Velocity loss across the set (fatigue, informational)	SET	Mean concentric velocity of last rep vs first	drop > 20%	info
+DL-13	Velocity loss across the set (fatigue, informational)	SET	Mean concentric velocity of last rep vs fastest (aligned with VBT slowdown; updated from first rep 2026-12-29)	drop > 20%	info
 7.2 Back squat (high or low bar; selectable, affects baseline back angle only)
 ID	Fault	Phase	Signal	Default threshold	Sev
 SQ-1	Depth short	BOTTOM	World-landmark hip y vs knee y at bottom	Hip not ≥ 2 cm below knee (configurable: "competition" = below; "parallel" = ±0). Not evaluated on the phone while the switch of DPT-1 is off (the default since 2026-12-17, M_DEPTH2; Section 7.2.1)	2

@@ -507,12 +507,42 @@ object PersonalRpeCalibrator {
                 rpe != null && rpe >= thresholds.vbtRpeModelMinLoggedRpe && s.countedRepCount > 0 && s.lastRepVelocityMpS > 0.0
         }
 
+    /**
+     * ADR 22 / PLT-4: Pick the single measured [SetAnalysisSource] (`PLATE_TRACKED` vs. `MEASURED`) with the
+     * most eligible non-warm-up rated sets (tie-break: most recent set, then `PLATE_TRACKED`), falling back to
+     * any rated measured set when only warm-ups exist. Never chains two physical rulers into one fit or table.
+     */
+    fun selectCompatibleSource(
+        sets: List<SetVbtAndTechniqueSummary>,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): SetAnalysisSource? {
+        val candidates = usableSets(sets, thresholds)
+            .takeIf { it.isNotEmpty() }
+            ?: sets.filter {
+                !it.isPendingVariationConfirmation && it.isMeasuredSpeed &&
+                    it.userRpe != null && it.countedRepCount > 0 && it.lastRepVelocityMpS > 0.0
+            }
+        return candidates
+            .groupBy { it.analysisSource }
+            .maxWithOrNull(
+                compareBy<Map.Entry<SetAnalysisSource, List<SetVbtAndTechniqueSummary>>> { it.value.size }
+                    .thenBy { it.value.maxOf { s -> s.createdAtMs } }
+                    .thenBy { it.key == SetAnalysisSource.PLATE_TRACKED }
+            )
+            ?.key
+    }
+
     fun build(sets: List<SetVbtAndTechniqueSummary>, thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS): PersonalRpeModel {
         val required = thresholds.vbtRpeModelMinSets.toInt().coerceAtLeast(3)
         if (sets.map { it.variant }.distinct().size > 1) {
             return PersonalRpeModel(0, required, 0.0, false, "Pick one variation — each needs its own ratings.")
         }
-        val usable = usableSets(sets, thresholds)
+        val chosenSource = selectCompatibleSource(sets, thresholds)
+        val usable = if (chosenSource == null) {
+            emptyList()
+        } else {
+            usableSets(sets, thresholds).filter { it.analysisSource == chosenSource }
+        }
         val rpes = usable.mapNotNull { it.userRpe }
         val span = if (rpes.isEmpty()) 0.0 else rpes.max() - rpes.min()
         if (usable.size < required) {
@@ -585,9 +615,16 @@ object PersonalRpeCalibrator {
             "RPE ${RpeScale.chipLabel(range.start)}–${RpeScale.chipLabel(range.endInclusive)}"
         }
 
-    /** "Your speed at each RPE": one row per logged RPE value (highest effort first). */
-    fun speedTable(sets: List<SetVbtAndTechniqueSummary>): List<RpeSpeedRow> =
-        sets.filter { it.userRpe != null && it.countedRepCount > 0 }
+    /** "Your speed at each RPE": one row per logged RPE value (highest effort first), using one tracking ruler. */
+    fun speedTable(
+        sets: List<SetVbtAndTechniqueSummary>,
+        thresholds: ThresholdConfig = ThresholdConfig.DEFAULTS
+    ): List<RpeSpeedRow> {
+        val chosenSource = selectCompatibleSource(sets, thresholds) ?: return emptyList()
+        return sets.filter {
+            !it.isPendingVariationConfirmation && it.isMeasuredSpeed &&
+                it.analysisSource == chosenSource && it.userRpe != null && it.countedRepCount > 0 && it.lastRepVelocityMpS > 0.0
+        }
             .groupBy { RpeScale.roundToHalf(it.userRpe ?: 0.0) }
             .map { (rpe, group) ->
                 RpeSpeedRow(
@@ -600,4 +637,5 @@ object PersonalRpeCalibrator {
                 )
             }
             .sortedByDescending { it.rpe }
+    }
 }
