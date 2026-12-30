@@ -105,6 +105,7 @@ import com.example.formcoach.gemini.RealGeminiClient
 import com.example.formcoach.gemini.UploadGateDecision
 import com.example.formcoach.pipeline.FakeThermalMonitor
 import com.example.formcoach.pipeline.AiReviewTrigger
+import com.example.formcoach.pipeline.LiveRecordingClaims
 import com.example.formcoach.pipeline.OfflinePosePass
 import com.example.formcoach.pipeline.ProcessedSetBundle
 import com.example.formcoach.pipeline.ReplaySpeedMode
@@ -532,41 +533,47 @@ class FormCoachController(
     ): ProcessedSetBundle {
         val owner = beginReview(SetReviewDetailState(isAnalyzing = true))
         val setup = _setupState.value
-        val pass = OfflinePosePass(
-            context = context,
-            database = database,
-            geminiClient = geminiClient,
-            settingsRepository = settingsRepository,
-            networkStatusProvider = networkStatusProvider,
-            clock = clock
-        )
-        val bundle = pass.processRecordedSet(
-            request = SetProcessingRequest(
-                liftType = liftType,
-                liftVariant = liftVariant,
-                variantLockedByUser = setup.variantLockedByUser && setup.liftType == liftType,
-                loadKgOrLb = setup.loadText.toDoubleOrNull(),
-                // New sets inherit the lifter's default units (lb unless they picked kg) when no weight was typed
-                loadUnits = if (setup.loadText.isBlank()) appSettingsState.value.defaultUnits else setup.loadUnits,
-                targetReps = setup.targetRepsText.toIntOrNull(),
-                cueTimingMode = setup.cueTimingMode,
-                cameraFacing = setup.cameraFacing,
-                lifterHeightCm = lifterHeightCm,
-                rawVideoFile = rawVideoFile,
-                preRecordedFrames = rawFrames.ifEmpty { null },
-                overrideScalePxPerCm = overrideScalePxPerCm,
-                thresholds = thresholdsState.value,
-                appSettings = appSettingsState.value,
-                debriefMode = debriefMode,
-                runGeminiDebrief = runGeminiDebrief
-            ),
-            onStreamingSummary = summaryCallback(owner, setup.cueTimingMode == CueTimingMode.MODE_C)
-        )
+        val recordingName = StorageRetentionManager.recordingNameOf(rawVideoFile.path)
+        val claimed = LiveRecordingClaims.tryClaim(recordingName)
+        return try {
+            val pass = OfflinePosePass(
+                context = context,
+                database = database,
+                geminiClient = geminiClient,
+                settingsRepository = settingsRepository,
+                networkStatusProvider = networkStatusProvider,
+                clock = clock
+            )
+            val bundle = pass.processRecordedSet(
+                request = SetProcessingRequest(
+                    liftType = liftType,
+                    liftVariant = liftVariant,
+                    variantLockedByUser = setup.variantLockedByUser && setup.liftType == liftType,
+                    loadKgOrLb = setup.loadText.toDoubleOrNull(),
+                    // New sets inherit the lifter's default units (lb unless they picked kg) when no weight was typed
+                    loadUnits = if (setup.loadText.isBlank()) appSettingsState.value.defaultUnits else setup.loadUnits,
+                    targetReps = setup.targetRepsText.toIntOrNull(),
+                    cueTimingMode = setup.cueTimingMode,
+                    cameraFacing = setup.cameraFacing,
+                    lifterHeightCm = lifterHeightCm,
+                    rawVideoFile = rawVideoFile,
+                    preRecordedFrames = rawFrames.ifEmpty { null },
+                    overrideScalePxPerCm = overrideScalePxPerCm,
+                    thresholds = thresholdsState.value,
+                    appSettings = appSettingsState.value,
+                    debriefMode = debriefMode,
+                    runGeminiDebrief = runGeminiDebrief
+                ),
+                onStreamingSummary = summaryCallback(owner, setup.cueTimingMode == CueTimingMode.MODE_C)
+            )
 
-        // FB-4: the AI review saw a different lift; the set is re-run and reviewed again as that lift.
-        val liftCorrected = runCatching { pass.correctLiftIfPending(bundle.setId) }.getOrDefault(false)
-        loadOwnedReview(bundle.setId, bundle.takeUnless { liftCorrected }, owner)
-        return bundle
+            // FB-4: the AI review saw a different lift; the set is re-run and reviewed again as that lift.
+            val liftCorrected = runCatching { pass.correctLiftIfPending(bundle.setId) }.getOrDefault(false)
+            loadOwnedReview(bundle.setId, bundle.takeUnless { liftCorrected }, owner)
+            bundle
+        } finally {
+            if (claimed) LiveRecordingClaims.release(recordingName)
+        }
     }
 
     /**
@@ -582,8 +589,21 @@ class FormCoachController(
         runGeminiDebrief: Boolean = true,
         videoStartOffsetMs: Long = 0L
     ): ProcessedSetBundle {
-        return analyzeLiveSet(liveSummary, rawVideoFile, debriefMode, runGeminiDebrief, videoStartOffsetMs,
-            beginReview(SetReviewDetailState(isAnalyzing = true)), _setupState.value)
+        val recordingName = StorageRetentionManager.recordingNameOf(rawVideoFile?.path)
+        val claimed = LiveRecordingClaims.tryClaim(recordingName)
+        return try {
+            analyzeLiveSet(
+                liveSummary,
+                rawVideoFile,
+                debriefMode,
+                runGeminiDebrief,
+                videoStartOffsetMs,
+                beginReview(SetReviewDetailState(isAnalyzing = true)),
+                _setupState.value
+            )
+        } finally {
+            if (claimed) LiveRecordingClaims.release(recordingName)
+        }
     }
 
     private suspend fun analyzeLiveSet(
@@ -1837,10 +1857,24 @@ class FormCoachController(
         beforeAnalyze: (suspend () -> Unit)? = null,
         videoStartOffsetMsProvider: (() -> Long)? = null
     ) {
+        if (scope.coroutineContext[Job]?.isActive == false) return
+        // REC-2 / NFR-8 (M_DEL2): claim the recording synchronously BEFORE launching the coroutine so a
+        // Home/History revisit firing recoverOrphanedLiveSetVideosAsync() cannot race while beforeAnalyze
+        // awaits CameraX finalization or OfflinePosePass runs prior to dao.insertSet.
+        val recordingName = StorageRetentionManager.recordingNameOf(rawVideoFile?.path)
+        val claimed = if (recordingName != null) {
+            if (!LiveRecordingClaims.tryClaim(recordingName)) {
+                android.util.Log.w("FormCoach", "Skipping duplicate background live set analysis for $recordingName")
+                return
+            }
+            true
+        } else {
+            false
+        }
         // Reserve ownership before CameraX finalization can suspend, not when it returns.
         val owner = beginReview(SetReviewDetailState(isAnalyzing = true))
         val setup = _setupState.value
-        scope.launch {
+        val job = scope.launch {
             runCatching {
                 beforeAnalyze?.invoke()
                 val videoStartOffsetMs = videoStartOffsetMsProvider?.invoke() ?: 0L
@@ -1851,6 +1885,9 @@ class FormCoachController(
                     if (reviewOwner === owner) _reviewDetailState.value = _reviewDetailState.value.copy(isAnalyzing = false)
                 }
             }
+        }
+        if (claimed) {
+            job.invokeOnCompletion { LiveRecordingClaims.release(recordingName) }
         }
     }
 
@@ -2029,16 +2066,17 @@ class FormCoachController(
         }
     }
 
-    private suspend fun recoverOrphanedLiveSetVideosLocked() {
+    internal suspend fun recoverOrphanedLiveSetVideosLocked() {
         val setsDir = File(context.filesDir, "sets")
         if (!setsDir.exists()) return
         com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
         val dao = database.dao()
         val updatedSets = dao.getAllSets()
-        val savedRecordingNames = updatedSets.mapNotNull { s -> StorageRetentionManager.recordingNameOf(s.videoUri) }.toSet()
-        // M_DEL1B: a set's own files (trimmed clip, snippet clips, upload copy) are never taken for a recording
+        val savedRecordingNames = savedRecordingNamesOf(updatedSets)
+        // M_DEL1B / M_DEL2: skip derived files and any recording currently claimed by live save or delete.
         val orphanVideos = setsDir.listFiles { f ->
-            StorageRetentionManager.isRecordingWithNoSet(f, savedRecordingNames)
+            StorageRetentionManager.isRecordingWithNoSet(f, savedRecordingNames) &&
+                !LiveRecordingClaims.isClaimed(f.nameWithoutExtension)
         }?.sortedBy { it.name }.orEmpty()
         if (orphanVideos.isEmpty()) return
 
@@ -2057,39 +2095,51 @@ class FormCoachController(
 
         for (orphan in orphanVideos) {
             com.example.formcoach.pipeline.LiveCaptureState.awaitCameraIdle()
-            // Re-check DB in case background live analysis finished writing this file while waiting
-            val stillUntracked = dao.getAllSets().none { s ->
-                StorageRetentionManager.recordingNameOf(s.videoUri) == orphan.nameWithoutExtension
-            }
-            if (!stillUntracked) continue
-            val lowerName = orphan.nameWithoutExtension.lowercase()
-            val inferredLift = when {
-                lowerName.contains("squat") -> LiftType.BACK_SQUAT
-                lowerName.contains("bench") -> LiftType.BENCH_PRESS
-                lowerName.contains("overhead") || lowerName.contains("press") -> LiftType.OVERHEAD_PRESS
-                lowerName.contains("deadlift") -> LiftType.DEADLIFT
-                else -> fallbackLift
-            }
-            val profileHeight = dao.getPrimaryLifterProfile()?.heightCm ?: 175.0
-            val recordedEpochMs = SetProcessingRequest.extractEpochMsFromFileName(orphan)
-            runCatching {
-                pass.processRecordedSet(
-                    request = SetProcessingRequest(
-                        liftType = inferredLift,
-                        liftVariant = SetProcessingRequest.defaultVariantFor(inferredLift),
-                        lifterHeightCm = profileHeight,
-                        rawVideoFile = orphan,
-                        thresholds = settingsRepository.getThresholds(),
-                        appSettings = settings,
-                        debriefMode = DebriefMode.DEEP,
-                        runGeminiDebrief = true,
-                        preferOfflineVideoPosePass = true,
-                        overrideCreatedAtMs = recordedEpochMs
+            val orphanName = orphan.nameWithoutExtension
+            if (!LiveRecordingClaims.tryClaim(orphanName)) continue
+            try {
+                // Re-check DB and file existence while holding the claim in case background live analysis
+                // just saved this set (or deleteSet just removed its files) while waiting.
+                val stillUntracked = orphanName !in savedRecordingNamesOf(dao.getAllSets())
+                if (!stillUntracked || !StorageRetentionManager.isRecordingWithNoSet(orphan, emptySet())) continue
+                val lowerName = orphanName.lowercase()
+                val inferredLift = when {
+                    lowerName.contains("squat") -> LiftType.BACK_SQUAT
+                    lowerName.contains("bench") -> LiftType.BENCH_PRESS
+                    lowerName.contains("overhead") || lowerName.contains("press") -> LiftType.OVERHEAD_PRESS
+                    lowerName.contains("deadlift") -> LiftType.DEADLIFT
+                    else -> fallbackLift
+                }
+                val profileHeight = dao.getPrimaryLifterProfile()?.heightCm ?: 175.0
+                val recordedEpochMs = SetProcessingRequest.extractEpochMsFromFileName(orphan)
+                runCatching {
+                    pass.processRecordedSet(
+                        request = SetProcessingRequest(
+                            liftType = inferredLift,
+                            liftVariant = SetProcessingRequest.defaultVariantFor(inferredLift),
+                            lifterHeightCm = profileHeight,
+                            rawVideoFile = orphan,
+                            thresholds = settingsRepository.getThresholds(),
+                            appSettings = settings,
+                            debriefMode = DebriefMode.DEEP,
+                            runGeminiDebrief = true,
+                            preferOfflineVideoPosePass = true,
+                            overrideCreatedAtMs = recordedEpochMs
+                        )
                     )
-                )
-            }.onFailure { err ->
-                android.util.Log.e("FormCoach", "Failed to recover orphan video ${orphan.name}", err)
+                }.onFailure { err ->
+                    android.util.Log.e("FormCoach", "Failed to recover orphan video ${orphan.name}", err)
+                }
+            } finally {
+                LiveRecordingClaims.release(orphanName)
             }
+        }
+    }
+
+    private fun savedRecordingNamesOf(sets: List<SetEntity>): Set<String> = buildSet {
+        for (s in sets) {
+            StorageRetentionManager.recordingNameOf(s.videoUri)?.let(::add)
+            StorageRetentionManager.recordingNameOfLandmark(s.landmarkFileUri)?.let(::add)
         }
     }
 

@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 
 /**
  * POSE-10, NFR-8: the pose model is read into memory once per process and shared by every pose detector.
@@ -59,4 +60,90 @@ object LiveCaptureState {
     }
 
     internal fun resetForTest() = activeCameras.set(0)
+}
+
+/**
+ * REC-2 / REC-6 / GEM-8 / NFR-8 (M_DEL2): process-wide registry of canonical live recording names
+ * (`<name>` without `_trimmed` or extension) currently being saved, recovered, or deleted.
+ *
+ * Prevents `recoverOrphanedLiveSetVideosLocked` (triggered on Home/History revisits) from importing a
+ * newly finished recording a second time while `startBackgroundLiveSetAnalysis` is awaiting CameraX
+ * finalization or running `OfflinePosePass` before `dao.insertSet` commits (duplicate `set 175` of
+ * `set 173`, `set 90` of `set 89`). Claims live only in memory and are released in `finally`, so a
+ * failed or crashed save is still recovered on a later visit or launch.
+ */
+object LiveRecordingClaims {
+    private class Entry(val mutex: Mutex = Mutex(), var refs: Int = 0)
+
+    private val entries = mutableMapOf<String, Entry>()
+
+    /**
+     * Synchronously acquires a non-blocking claim on [recordingName], returning `true` when acquired
+     * or `false` if already claimed (or if [recordingName] is null/blank). Callers receiving `true`
+     * must call [release] with the same [recordingName] in a `finally` block.
+     */
+    fun tryClaim(recordingName: String?): Boolean {
+        val key = recordingName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        synchronized(this) {
+            val entry = entries.getOrPut(key) { Entry() }
+            if (!entry.mutex.tryLock()) return false
+            entry.refs += 1
+            return true
+        }
+    }
+
+    /** Returns `true` if [recordingName] currently has an active claim. */
+    fun isClaimed(recordingName: String?): Boolean {
+        val key = recordingName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        synchronized(this) {
+            return entries[key]?.mutex?.isLocked == true
+        }
+    }
+
+    /** Releases a claim previously acquired via [tryClaim]. */
+    fun release(recordingName: String?) {
+        val key = recordingName?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        synchronized(this) {
+            val entry = entries[key] ?: return
+            if (entry.mutex.isLocked) {
+                entry.mutex.unlock()
+            }
+            entry.refs -= 1
+            if (entry.refs <= 0 && !entry.mutex.isLocked) {
+                entries.remove(key, entry)
+            }
+        }
+    }
+
+    /**
+     * Suspends until [recordingName] is unclaimed, holds the claim across [block], and releases it in
+     * `finally`. Runs [block] directly when [recordingName] is null/blank.
+     */
+    suspend fun <T> withClaim(recordingName: String?, block: suspend () -> T): T {
+        val key = recordingName?.trim()?.takeIf { it.isNotEmpty() } ?: return block()
+        val entry = synchronized(this) {
+            entries.getOrPut(key) { Entry() }.also { it.refs += 1 }
+        }
+        try {
+            entry.mutex.lock()
+            try {
+                return block()
+            } finally {
+                entry.mutex.unlock()
+            }
+        } finally {
+            synchronized(this) {
+                entry.refs -= 1
+                if (entry.refs <= 0 && !entry.mutex.isLocked) {
+                    entries.remove(key, entry)
+                }
+            }
+        }
+    }
+
+    internal fun clearForTest() {
+        synchronized(this) {
+            entries.clear()
+        }
+    }
 }

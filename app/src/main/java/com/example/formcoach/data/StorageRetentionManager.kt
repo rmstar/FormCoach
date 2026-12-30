@@ -9,6 +9,7 @@ import com.example.formcoach.core.time.Clock
 import com.example.formcoach.core.time.SystemClock
 import com.example.formcoach.data.db.FormCoachDatabase
 import com.example.formcoach.data.db.SetEntity
+import com.example.formcoach.pipeline.LiveRecordingClaims
 import com.example.formcoach.pipeline.VideoProcessor
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +46,7 @@ class StorageRetentionManager(
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val MILLIS_PER_HOUR = 3_600_000L
         private const val TRIMMED_SUFFIX = "_trimmed"
+        private const val LANDMARKS_SUFFIX = "_landmarks"
 
         /** REC-6: the untrimmed recording kept beside a stored `<name>_trimmed.<ext>` clip, or null. */
         fun untrimmedRecordingFor(storedVideoPath: String?): File? {
@@ -88,6 +90,10 @@ class StorageRetentionManager(
         /** REC-2: the name of the recording a stored video was cut from (`<name>_trimmed.mp4` gives `<name>`). */
         fun recordingNameOf(storedVideoPath: String?): String? =
             storedVideoPath?.takeIf { it.isNotBlank() }?.let { File(it).nameWithoutExtension.removeSuffix(TRIMMED_SUFFIX) }
+
+        /** REC-2 (M_DEL2): the name of the recording a stored landmark file came from (`<name>_landmarks.json` gives `<name>`). */
+        fun recordingNameOfLandmark(storedLandmarkPath: String?): String? =
+            storedLandmarkPath?.takeIf { it.isNotBlank() }?.let { File(it).nameWithoutExtension.removeSuffix(LANDMARKS_SUFFIX) }
 
         /**
          * REC-2 (M_DEL1B): whether [file] is a live recording that no set was saved from, given the recordings
@@ -137,12 +143,16 @@ class StorageRetentionManager(
         deleteFile: (File) -> Boolean = { it.delete() }
     ) = withContext(Dispatchers.IO) {
         val dao = database.dao()
-        val set = dao.getSetById(setId)
-        if (set != null) {
-            val ownFiles = storedFilesOf(set) + dao.getSnippetFileUrisForSet(setId).map(::File)
-            deleteUnlessUsedByAnotherSet(ownFiles, setId, deleteFile)
+        val initialSet = dao.getSetById(setId)
+        val claimName = recordingNameOf(initialSet?.videoUri) ?: recordingNameOfLandmark(initialSet?.landmarkFileUri)
+        LiveRecordingClaims.withClaim(claimName) {
+            val set = dao.getSetById(setId)
+            if (set != null) {
+                val ownFiles = storedFilesOf(set) + dao.getSnippetFileUrisForSet(setId).map(::File)
+                deleteUnlessUsedByAnotherSet(ownFiles, setId, deleteFile)
+            }
+            dao.deleteSetById(setId)
         }
-        dao.deleteSetById(setId)
     }
 
     /**
@@ -160,9 +170,13 @@ class StorageRetentionManager(
         deleteFile: (File) -> Boolean = { it.delete() }
     ) = withContext(Dispatchers.IO) {
         val dao = database.dao()
-        val set = dao.getSetById(setId) ?: return@withContext
-        deleteUnlessUsedByAnotherSet(videoFilesOf(set), setId, deleteFile)
-        dao.clearSetVideoKeepMetrics(setId)
+        val initialSet = dao.getSetById(setId) ?: return@withContext
+        val claimName = recordingNameOf(initialSet.videoUri) ?: recordingNameOfLandmark(initialSet.landmarkFileUri)
+        LiveRecordingClaims.withClaim(claimName) {
+            val set = dao.getSetById(setId) ?: return@withClaim
+            deleteUnlessUsedByAnotherSet(videoFilesOf(set), setId, deleteFile)
+            dao.clearSetVideoKeepMetrics(setId)
+        }
     }
 
     /** Deletes each of [files] once, except those a set other than [setId] also points at. */
