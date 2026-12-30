@@ -156,7 +156,9 @@ import com.example.formcoach.core.gemini.FollowUpCard
 import com.example.formcoach.core.gemini.IssueSource
 import com.example.formcoach.core.overlay.FaultEvidenceOverlaySpec
 import com.example.formcoach.core.overlay.FilmingCue
+import com.example.formcoach.core.gemini.CameraCheckContract
 import com.example.formcoach.core.pose.TrackingCheck
+import com.example.formcoach.core.pose.TrackingCheckVerdict
 import com.example.formcoach.core.overlay.FilmingCueCalculator
 import com.example.formcoach.core.overlay.ReferenceRepGhostCalculator
 import com.example.formcoach.core.pose.BodySide
@@ -219,7 +221,9 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -587,6 +591,12 @@ fun FormCoachApp(
                         previousCountingOnlyNotice = remember(thresholds) { controller.countingOnlyNoticeOfPreviousSet(thresholds) },
                         mutedFaultIds = remember(mutedCues, setupState.liftType) {
                             mutedCues.filter { it.lift == setupState.liftType.name }.map { it.faultId }.toSet()
+                        },
+                        canRunCloudCameraCheck = { _, s, t ->
+                            controller.canRunCloudCameraCheck(TrackingCheckVerdict.NO_LIFTER, s, t)
+                        },
+                        onRunCloudCameraCheck = { lift, s, t, capture ->
+                            controller.runCloudCameraCheck(lift, capture, s, t)
                         },
                         setupState = setupState,
                         appSettings = appSettings,
@@ -1466,7 +1476,15 @@ fun FramingAndActiveSetScreen(
     /** TRK-6: the counting-only notice of the previous set, when it was a short while ago; said short if it recurs. */
     previousCountingOnlyNotice: String? = null,
     /** CUE-12 (M_FB1): fault IDs muted from spoken live cues via recent thumbs-down feedback on this lift. */
-    mutedFaultIds: Set<String> = emptySet()
+    mutedFaultIds: Set<String> = emptySet(),
+    /** TRK-2/TRK-3 (M_TRK3, ADR 24): whether the pre-set online camera-check fallback may run on NO_LIFTER. */
+    canRunCloudCameraCheck: (LiftType, ModelAndAppSettings, ThresholdConfig) -> Boolean = { _, _, _ -> false },
+    /** TRK-2/TRK-3 (M_TRK3, ADR 24): runs the single-frame online camera-check fallback and returns spoken text. */
+    onRunCloudCameraCheck: (suspend (LiftType, ModelAndAppSettings, ThresholdConfig, suspend () -> Bitmap?) -> String)? = null,
+    /** TEST-1 seam: optional snapshot supplier when [preferLiveCameraByDefault] is false in tests. */
+    capturePreviewBitmapOverride: (suspend () -> Bitmap?)? = null,
+    /** TEST-1 seam: optional preview landmark stream when [preferLiveCameraByDefault] is false in tests. */
+    previewFramesOverride: List<PoseFrame>? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1551,7 +1569,7 @@ fun FramingAndActiveSetScreen(
         }
     }
 
-    val previewFrames = remember(previewSpec) {
+    val previewFrames = previewFramesOverride ?: remember(previewSpec) {
         if (previewSpec.liftType == LiftType.DEADLIFT && previewSpec.variant == LiftVariant.STRAIGHT_LEG) {
             // SEG-8: a Straight-Leg / RDL is done from the top: standing with the bar, down to the knees and back
             SyntheticLiftGenerator.generateRdlFromTop(previewSpec)
@@ -1607,10 +1625,28 @@ fun FramingAndActiveSetScreen(
     val recentPreviewFrames = remember(liveSession) { ArrayDeque<PoseFrame>() }
     var trackingCheckText by remember(liveSession) { mutableStateOf<String?>(null) }
     var trackingCheckNonce by remember(liveSession) { mutableIntStateOf(0) }
+    var cameraCheckJob by remember(liveSession) { mutableStateOf<Job?>(null) }
+    var isCameraScreenActive by remember { mutableStateOf(true) }
     var firstRepTrackingChecked by remember(liveSession) { mutableStateOf(false) }
+
+    fun cancelPendingCameraCheck(clearCheckingMessage: Boolean = true) {
+        cameraCheckJob?.cancel()
+        cameraCheckJob = null
+        if (clearCheckingMessage && trackingCheckText == TrackingCheck.CHECKING_MESSAGE) {
+            trackingCheckText = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isCameraScreenActive = false
+            cancelPendingCameraCheck(clearCheckingMessage = false)
+        }
+    }
+
     // The spoken tracking-check result stays on screen a little longer than a cue, then clears
     LaunchedEffect(trackingCheckNonce) {
-        if (trackingCheckNonce > 0 && trackingCheckText != null) {
+        if (trackingCheckNonce > 0 && trackingCheckText != null && trackingCheckText != TrackingCheck.CHECKING_MESSAGE) {
             delay(8000.milliseconds)
             trackingCheckText = null
         }
@@ -1632,19 +1668,69 @@ fun FramingAndActiveSetScreen(
     val latestSetupState by rememberUpdatedState(setupState)
     val latestThresholds by rememberUpdatedState(thresholds)
     val latestAppSettings by rememberUpdatedState(appSettings)
+    val latestIsRecording by rememberUpdatedState(isRecordingSessionActive)
+    val latestCountdownRemaining by rememberUpdatedState(voiceCountdownRemaining)
+    val latestCanRunCloudCameraCheck by rememberUpdatedState(canRunCloudCameraCheck)
+    val latestOnRunCloudCameraCheck by rememberUpdatedState(onRunCloudCameraCheck)
+    val latestCaptureBitmapOverride by rememberUpdatedState(capturePreviewBitmapOverride)
 
-    // TRK-1..3: "Coach, check camera" before the set. Asked for out loud, so it is always answered out loud.
+    // TRK-1..3 (M_TRK3, ADR 24): "Coach, check camera" before the set. Always answered out loud;
+    // falls back to a single-frame Gemini check only when on-device tracking returns NO_LIFTER.
     fun runSpokenTrackingCheck() {
-        val windowMs = (latestThresholds.frmTrackingCheckWindowSec * 1000.0).toLong()
+        cancelPendingCameraCheck(clearCheckingMessage = false)
+        val lift = latestSetupState.liftType
+        val activeThresholds = latestThresholds
+        val activeSettings = latestAppSettings
+        val windowMs = (activeThresholds.frmTrackingCheckWindowSec * 1000.0).toLong()
         val frames = recentPreviewFrames.toList().ifEmpty {
             // No live camera (file-driven preview): the start of the preview stream is the start position
             val firstMs = previewFrames.firstOrNull()?.timestampMs ?: 0L
             previewFrames.takeWhile { it.timestampMs <= firstMs + windowMs }
         }
-        val result = TrackingCheck.evaluateBeforeSet(frames, latestSetupState.liftType, latestThresholds)
-        cueAudioPlayer.playCue(result.message, frameTimestampMs = null, volume = latestAppSettings.cueVolume)
-        trackingCheckText = result.message
-        trackingCheckNonce += 1
+        val result = TrackingCheck.evaluateBeforeSet(frames, lift, activeThresholds)
+        if (result.verdict != TrackingCheckVerdict.NO_LIFTER) {
+            cueAudioPlayer.playCue(result.message, frameTimestampMs = null, volume = activeSettings.cueVolume)
+            trackingCheckText = result.message
+            trackingCheckNonce += 1
+            return
+        }
+        val fallbackRunner = latestOnRunCloudCameraCheck
+        val canCloud = fallbackRunner != null && latestCanRunCloudCameraCheck(lift, activeSettings, activeThresholds)
+        val captureFn: (suspend () -> Bitmap?)? = latestCaptureBitmapOverride
+            ?: activeCameraSourceRef?.let { cam ->
+                { cam.captureLatestFrameBitmap(CameraCheckContract.SNAPSHOT_CAPTURE_TIMEOUT_MS) }
+            }
+        if (!canCloud || captureFn == null) {
+            val offlineMessage = TrackingCheck.beforeSetOfflineNoLifterMessage(lift)
+            cueAudioPlayer.playCue(offlineMessage, frameTimestampMs = null, volume = activeSettings.cueVolume)
+            trackingCheckText = offlineMessage
+            trackingCheckNonce += 1
+            return
+        }
+        val requestNonce = trackingCheckNonce + 1
+        trackingCheckNonce = requestNonce
+        trackingCheckText = TrackingCheck.CHECKING_MESSAGE
+        cueAudioPlayer.playCue(TrackingCheck.CHECKING_MESSAGE, frameTimestampMs = null, volume = activeSettings.cueVolume)
+        cameraCheckJob = activeScope.launch {
+            val finalMessage = try {
+                fallbackRunner(lift, activeSettings, activeThresholds, captureFn)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                TrackingCheck.beforeSetOfflineNoLifterMessage(lift)
+            } finally {
+                if (trackingCheckNonce == requestNonce) cameraCheckJob = null
+            }
+            if (trackingCheckNonce == requestNonce &&
+                isCameraScreenActive &&
+                !latestIsRecording &&
+                latestCountdownRemaining == 0
+            ) {
+                trackingCheckText = finalMessage
+                trackingCheckNonce += 1
+                cueAudioPlayer.playCue(finalMessage, frameTimestampMs = null, volume = latestAppSettings.cueVolume)
+            }
+        }
     }
 
     // TRK-4: once, right after the first rep of a set, say so when the camera lost the lifter during it.
@@ -1683,10 +1769,12 @@ fun FramingAndActiveSetScreen(
     }
 
     fun startRecordingNow() {
+        cancelPendingCameraCheck(clearCheckingMessage = false)
         recordingElapsedSec = 0
         displayedCueText = null
         firstRepTrackingChecked = false
         trackingCheckText = null
+        trackingCheckNonce += 1
         liveCollectedFrames.clear()
         val camSrc = activeCameraSourceRef
         // CAM-5 / SEG-1 (M_START1): arm the Start barrier and reset timestamp origin once BEFORE enabling frame
@@ -1784,6 +1872,8 @@ fun FramingAndActiveSetScreen(
                 VoiceCommand.START_SET -> {
                     if (!isRecordingSessionActive && voiceCountdownRemaining == 0) {
                         if (latestSetupState.startCountdownSec > 0) {
+                            cancelPendingCameraCheck(clearCheckingMessage = true)
+                            trackingCheckNonce += 1
                             voiceCountdownRemaining = latestSetupState.startCountdownSec
                         } else {
                             startRecordingNow()
@@ -1807,6 +1897,7 @@ fun FramingAndActiveSetScreen(
 
     LaunchedEffect(voiceCountdownRemaining) {
         if (voiceCountdownRemaining > 0) {
+            cancelPendingCameraCheck(clearCheckingMessage = true)
             speakSystemCueIfAudible(voiceCountdownRemaining.toString())
             delay(1000.milliseconds)
             if (voiceCountdownRemaining == 1) {
@@ -2461,6 +2552,8 @@ fun FramingAndActiveSetScreen(
                                         .border(4.dp, Color.White, CircleShape)
                                         .clickable {
                                             if (latestSetupState.startCountdownSec > 0) {
+                                                cancelPendingCameraCheck(clearCheckingMessage = true)
+                                                trackingCheckNonce += 1
                                                 voiceCountdownRemaining = latestSetupState.startCountdownSec
                                             } else {
                                                 startRecordingNow()
@@ -6145,6 +6238,7 @@ fun SettingsScreen(
     var flashModelInput by remember(appSettings.flashModelId) { mutableStateOf(appSettings.flashModelId) }
     var askAiModelInput by remember(appSettings.askAiModelId) { mutableStateOf(appSettings.askAiModelId) }
     var plateLocatorModelInput by remember(appSettings.plateLocatorModelId) { mutableStateOf(appSettings.plateLocatorModelId) }
+    var cameraCheckModelInput by remember(appSettings.cameraCheckModelId) { mutableStateOf(appSettings.cameraCheckModelId) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -6647,6 +6741,18 @@ fun SettingsScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("input_plate_locator_model_id")
+                    )
+                    OutlinedTextField(
+                        value = cameraCheckModelInput,
+                        onValueChange = {
+                            cameraCheckModelInput = it
+                            onUpdateSettings { s -> s.copy(cameraCheckModelId = it) }
+                        },
+                        label = { Text("Camera Check Model ID (Cloud fallback)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { settingsFocus.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth().testTag("input_camera_check_model_id")
                     )
                     Text("Ask AI: longest answer (sentences)", color = colors.mutedInk, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

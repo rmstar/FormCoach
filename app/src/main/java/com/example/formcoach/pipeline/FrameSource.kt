@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -63,6 +64,8 @@ interface FrameSource {
     suspend fun stopRecordingAndAwaitFinalize(timeoutMs: Long = 3_000L) {
         stopRecording()
     }
+    /** TRK-2/TRK-3 (M_TRK3): captures one upright snapshot of the next preview frame on demand. */
+    suspend fun captureLatestFrameBitmap(timeoutMs: Long): Bitmap? = null
     fun applyThermalDegradation(action: ThermalDegradationAction)
     fun close()
 }
@@ -511,6 +514,9 @@ class CameraXFrameSource(
             }
         }
     }
+
+    override suspend fun captureLatestFrameBitmap(timeoutMs: Long): Bitmap? =
+        poseDetector.captureNextOrientedBitmap(timeoutMs)
 
     override fun close() {
         stopRecording()

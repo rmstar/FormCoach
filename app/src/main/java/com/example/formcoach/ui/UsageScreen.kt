@@ -141,8 +141,9 @@ fun UsageScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                val entryLabel = if (entry.setId > 0L) "Set #${entry.setId}" else "Pre-set"
                                 Text(
-                                    text = "Set #${entry.setId} • ${entry.modelId} (${entry.mode})",
+                                    text = "$entryLabel • ${entry.modelId} (${entry.mode})",
                                     color = colors.ink,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp

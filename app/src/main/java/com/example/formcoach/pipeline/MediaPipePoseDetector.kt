@@ -17,6 +17,9 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * POSE-1, POSE-10, POSE-12, CAM-8, FRM-5:
@@ -59,6 +62,24 @@ class MediaPipePoseDetector(
     )
 
     private val pendingAsyncFrames = ConcurrentHashMap<Long, PendingAsyncMeta>()
+    private val pendingSnapshot = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
+
+    /**
+     * TRK-2/TRK-3 (M_TRK3): captures a single already-oriented copy of the next live frame arriving at
+     * [detectFromImageProxy]. Normal frames incur only a single volatile null read.
+     */
+    suspend fun captureNextOrientedBitmap(timeoutMs: Long): Bitmap? {
+        val deferred = CompletableDeferred<Bitmap?>()
+        pendingSnapshot.getAndSet(deferred)?.complete(null)
+        val captured = withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+            deferred.await()
+        }
+        if (captured == null) {
+            pendingSnapshot.compareAndSet(deferred, null)
+            deferred.cancel()
+        }
+        return captured
+    }
 
     fun setOnLiveResultListener(listener: ((PoseFrame) -> Unit)?) {
         liveResultCallback = listener
@@ -153,6 +174,12 @@ class MediaPipePoseDetector(
         } else {
             rawBitmap
         }
+        if (pendingSnapshot.get() != null) {
+            pendingSnapshot.getAndSet(null)?.let { waiter ->
+                val copy = runCatching { oriented.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                waiter.complete(copy)
+            }
+        }
 
         return if (runningMode == RunningMode.LIVE_STREAM) {
             submitLiveStreamBitmap(
@@ -242,6 +269,7 @@ class MediaPipePoseDetector(
         runCatching { landmarker?.close() }
         landmarker = null
         pendingAsyncFrames.clear()
+        pendingSnapshot.getAndSet(null)?.complete(null)
     }
 
     companion object {

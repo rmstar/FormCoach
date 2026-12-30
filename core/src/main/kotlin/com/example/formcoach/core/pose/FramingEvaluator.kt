@@ -108,12 +108,12 @@ object FramingEvaluator {
         LiftType.BENCH_PRESS -> LiftCameraSetupGuide(
             liftType = LiftType.BENCH_PRESS,
             optimalAngleBadge = "35°–55° Foot-Side Oblique",
-            quickBannerTip = "Best: 35°–55° angle from the foot end • Bench-pad height • 2–3.5 m (keeps plates clear of wrists)",
+            quickBannerTip = "Best: 35°–55° angle from the foot end • Slightly above bench-pad height • 1.5–2.5 m",
             recommendedAngleDegRange = 35f to 55f,
-            heightRecommendation = "Bench-pad height (55–75 cm)",
-            distanceRecommendation = "2.0–3.5 m away (shoulder, hips on pad & full lockout visible)",
-            poseAccuracyReason = "A 35°–55° angle from the foot end keeps 45–55 lb bumper plates from hiding your wrists, forearms, and elbows, while keeping your knees out of your chest view.",
-            avoidTip = "Avoid filming straight-on from the foot end (knees block your torso) or pure 90° side where plates hide your wrists and forearms.",
+            heightRecommendation = "Slightly above bench-pad height (angled slightly down so your head stays visible)",
+            distanceRecommendation = "1.5–2.5 m away (fill ~38–50% of frame height; shoulders, hips & lockout visible)",
+            poseAccuracyReason = "A 35°–55° angle from the foot end, slightly above bench-pad height and close enough to fill ~38–50% of frame height, keeps your head visible above your chest arch and keeps 45–55 lb bumper plates from hiding your wrists, forearms, and elbows.",
+            avoidTip = "Avoid filming straight-on from the foot end (knees block your torso and plates sit edge-on) or pure 90° side where plates hide your wrists and forearms.",
             alternateViewNote = null
         )
         LiftType.OVERHEAD_PRESS -> LiftCameraSetupGuide(

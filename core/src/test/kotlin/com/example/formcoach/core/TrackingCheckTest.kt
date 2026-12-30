@@ -348,4 +348,45 @@ class TrackingCheckTest {
             res.message
         )
     }
+
+    @Test
+    fun `M_TRK3 offline NO_LIFTER wording differs for bench vs other lifts and thresholds round-trip`() {
+        assertEquals(TrackingCheck.BENCH_OFFLINE_NO_LIFTER_MESSAGE, TrackingCheck.beforeSetOfflineNoLifterMessage(LiftType.BENCH_PRESS))
+        assertTrue(TrackingCheck.BENCH_OFFLINE_NO_LIFTER_MESSAGE.contains("45 degree"))
+        assertTrue(TrackingCheck.BENCH_OFFLINE_NO_LIFTER_MESSAGE.contains("head"))
+        assertEquals(TrackingCheck.GENERIC_OFFLINE_NO_LIFTER_MESSAGE, TrackingCheck.beforeSetOfflineNoLifterMessage(LiftType.BACK_SQUAT))
+        assertEquals(TrackingCheck.GENERIC_OFFLINE_NO_LIFTER_MESSAGE, TrackingCheck.beforeSetOfflineNoLifterMessage(LiftType.DEADLIFT))
+        assertEquals(TrackingCheck.GENERIC_OFFLINE_NO_LIFTER_MESSAGE, TrackingCheck.beforeSetOfflineNoLifterMessage(LiftType.OVERHEAD_PRESS))
+        assertEquals("Checking camera...", TrackingCheck.CHECKING_MESSAGE)
+        assertTrue(com.example.formcoach.core.cues.CueLibrary.allCacheablePhrases().contains(TrackingCheck.CHECKING_MESSAGE))
+
+        val descriptors = ThresholdConfig.DESCRIPTORS.associateBy { it.key }
+        assertEquals("Framing", descriptors["frmCloudCameraCheckEnabled"]?.section)
+        assertEquals(1.0, descriptors["frmCloudCameraCheckEnabled"]!!.defaultValue, 1e-9)
+        assertEquals("Framing", descriptors["frmCameraCheckTimeoutSec"]?.section)
+        assertEquals("s", descriptors["frmCameraCheckTimeoutSec"]?.unit)
+        assertEquals(10.0, descriptors["frmCameraCheckTimeoutSec"]!!.defaultValue, 1e-9)
+        assertEquals("Framing", descriptors["frmCameraCheckMaxEdgePx"]?.section)
+        assertEquals("px", descriptors["frmCameraCheckMaxEdgePx"]?.unit)
+        assertEquals(768.0, descriptors["frmCameraCheckMaxEdgePx"]!!.defaultValue, 1e-9)
+
+        val rt = ThresholdConfig.fromMap(
+            ThresholdConfig.DEFAULTS.toMap() + mapOf(
+                "frmCloudCameraCheckEnabled" to 0.0,
+                "frmCameraCheckTimeoutSec" to 6.5,
+                "frmCameraCheckMaxEdgePx" to 512.0
+            )
+        )
+        assertEquals(0.0, rt.frmCloudCameraCheckEnabled, 1e-9)
+        assertEquals(6.5, rt.frmCameraCheckTimeoutSec, 1e-9)
+        assertEquals(512.0, rt.frmCameraCheckMaxEdgePx, 1e-9)
+
+        val benchGuide = FramingEvaluator.cameraSetupGuideFor(LiftType.BENCH_PRESS)
+        assertTrue(benchGuide.heightRecommendation.contains("bench-pad height"))
+        assertTrue(benchGuide.heightRecommendation.contains("head", ignoreCase = true))
+        assertTrue(benchGuide.distanceRecommendation.contains("1.5–2.5 m"))
+        assertEquals("gemini-helium", ModelAndAppSettings().cameraCheckModelId)
+        val older = lenientJson.decodeFromString(ModelAndAppSettings.serializer(), """{"voiceCommandsEnabled":true}""")
+        assertEquals(ModelAndAppSettings.DEFAULT_CAMERA_CHECK_MODEL_ID, older.cameraCheckModelId)
+    }
 }

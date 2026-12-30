@@ -192,6 +192,8 @@ data class ModelAndAppSettings(
     val firstRepTrackingCheckEnabled: Boolean = true,
     /** PLT-1/PLT-8: model used for the single-frame barbell plate bounding-box lookup. */
     val plateLocatorModelId: String = DEFAULT_PLATE_LOCATOR_MODEL_ID,
+    /** TRK-2/TRK-3 (M_TRK3, ADR 24): model used for the pre-set single-frame camera check fallback. */
+    val cameraCheckModelId: String = DEFAULT_CAMERA_CHECK_MODEL_ID,
     /** PLT-16: offline-first (default), cloud-first, or offline-only barbell plate localization. */
     val plateDetectionMode: PlateDetectionMode = PlateDetectionMode.OFFLINE_FIRST
 ) {
@@ -212,6 +214,8 @@ data class ModelAndAppSettings(
         const val DEFAULT_ASK_AI_MODEL_ID = "gemini-4-hydrogen"
         /** PLT-1/PLT-8: fast model for single-frame plate grounding (~4 s, ~1,500 tokens). */
         const val DEFAULT_PLATE_LOCATOR_MODEL_ID = "gemini-4-hydrogen"
+        /** TRK-2/TRK-3 (M_TRK3, ADR 24): default model for pre-set single-frame camera check fallback. */
+        const val DEFAULT_CAMERA_CHECK_MODEL_ID = "gemini-helium"
         const val DEFAULT_ASK_AI_MAX_SENTENCES = 4
         const val DEFAULT_ASK_AI_MAX_PRIOR_TURNS = 6
         /** REC-6 (owner decision 2026-11-21): keep the untrimmed recording for a day by default. */
@@ -277,6 +281,12 @@ data class ReviewOverlayThresholds(
     val frmTrackingCheckMinVisibility: Double = 0.5,
     /** TRK-2/TRK-4: with fewer camera frames than this the check does not give a verdict. */
     val frmTrackingCheckMinFrames: Double = 10.0,
+    /** TRK-2/TRK-3 (M_TRK3, ADR 24): enable single-frame Gemini fallback when "Coach, check camera" returns NO_LIFTER (`>= 0.5` on). */
+    val frmCloudCameraCheckEnabled: Double = 1.0,
+    /** TRK-2/TRK-3 (M_TRK3, ADR 24): HTTP read timeout (seconds) for the pre-set Gemini camera check call. */
+    val frmCameraCheckTimeoutSec: Double = 10.0,
+    /** TRK-2/TRK-3 (M_TRK3, ADR 24): max long-edge pixels when encoding the single-frame camera check JPEG. */
+    val frmCameraCheckMaxEdgePx: Double = 768.0,
     /** TRK-4: after the first rep, a warning is spoken when a needed part was lost in at least this share of the rep. */
     val frmFirstRepMaxLostFraction: Double = 0.25,
     /** TRK-7: this long after Start with no start position found, the coach says so. */
@@ -1214,6 +1224,9 @@ data class ThresholdConfig(
         "frmTrackingCheckMinSeenFraction" to frmTrackingCheckMinSeenFraction,
         "frmTrackingCheckMinVisibility" to frmTrackingCheckMinVisibility,
         "frmTrackingCheckMinFrames" to frmTrackingCheckMinFrames,
+        "frmCloudCameraCheckEnabled" to frmCloudCameraCheckEnabled,
+        "frmCameraCheckTimeoutSec" to frmCameraCheckTimeoutSec,
+        "frmCameraCheckMaxEdgePx" to frmCameraCheckMaxEdgePx,
         "frmFirstRepMaxLostFraction" to frmFirstRepMaxLostFraction,
         "frmStartNotFoundNoticeSec" to frmStartNotFoundNoticeSec,
         "frmNoticeGapAfterSpeechSec" to frmNoticeGapAfterSpeechSec,
@@ -1412,6 +1425,9 @@ data class ThresholdConfig(
     val frmTrackingCheckMinSeenFraction: Double get() = reviewOverlay.frmTrackingCheckMinSeenFraction
     val frmTrackingCheckMinVisibility: Double get() = reviewOverlay.frmTrackingCheckMinVisibility
     val frmTrackingCheckMinFrames: Double get() = reviewOverlay.frmTrackingCheckMinFrames
+    val frmCloudCameraCheckEnabled: Double get() = reviewOverlay.frmCloudCameraCheckEnabled
+    val frmCameraCheckTimeoutSec: Double get() = reviewOverlay.frmCameraCheckTimeoutSec
+    val frmCameraCheckMaxEdgePx: Double get() = reviewOverlay.frmCameraCheckMaxEdgePx
     val frmFirstRepMaxLostFraction: Double get() = reviewOverlay.frmFirstRepMaxLostFraction
     val frmStartNotFoundNoticeSec: Double get() = reviewOverlay.frmStartNotFoundNoticeSec
     val frmNoticeGapAfterSpeechSec: Double get() = reviewOverlay.frmNoticeGapAfterSpeechSec
@@ -1774,6 +1790,9 @@ data class ThresholdConfig(
                     frmTrackingCheckMinSeenFraction = map["frmTrackingCheckMinSeenFraction"] ?: d.reviewOverlay.frmTrackingCheckMinSeenFraction,
                     frmTrackingCheckMinVisibility = map["frmTrackingCheckMinVisibility"] ?: d.reviewOverlay.frmTrackingCheckMinVisibility,
                     frmTrackingCheckMinFrames = map["frmTrackingCheckMinFrames"] ?: d.reviewOverlay.frmTrackingCheckMinFrames,
+                    frmCloudCameraCheckEnabled = map["frmCloudCameraCheckEnabled"] ?: d.reviewOverlay.frmCloudCameraCheckEnabled,
+                    frmCameraCheckTimeoutSec = map["frmCameraCheckTimeoutSec"] ?: d.reviewOverlay.frmCameraCheckTimeoutSec,
+                    frmCameraCheckMaxEdgePx = map["frmCameraCheckMaxEdgePx"] ?: d.reviewOverlay.frmCameraCheckMaxEdgePx,
                     frmFirstRepMaxLostFraction = map["frmFirstRepMaxLostFraction"] ?: d.reviewOverlay.frmFirstRepMaxLostFraction,
                     frmStartNotFoundNoticeSec = map["frmStartNotFoundNoticeSec"] ?: d.reviewOverlay.frmStartNotFoundNoticeSec,
                     frmNoticeGapAfterSpeechSec = map["frmNoticeGapAfterSpeechSec"] ?: d.reviewOverlay.frmNoticeGapAfterSpeechSec,
@@ -1998,7 +2017,7 @@ data class ThresholdConfig(
                     else -> "Cue Engine"
                 }
                 val unit = when {
-                    key.endsWith("Pixels") -> "px"
+                    key.endsWith("Pixels") || key.endsWith("Px") -> "px"
                     key == "pltFaceMinChroma" -> "RGB"
                     key.endsWith("Pct") -> "%"
                     key.endsWith("Kg") -> "kg"

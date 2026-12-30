@@ -21,6 +21,10 @@ import com.example.formcoach.core.gemini.PlateAnchorBox
 import com.example.formcoach.core.gemini.PlateAnchorContract
 import com.example.formcoach.core.gemini.PlateLocatorRequest
 import com.example.formcoach.core.gemini.PlateLocatorResponse
+import com.example.formcoach.core.gemini.CameraCheckContract
+import com.example.formcoach.core.gemini.CameraCheckRequest
+import com.example.formcoach.core.gemini.CameraCheckResponse
+import com.example.formcoach.core.gemini.CameraCheckResult
 import com.example.formcoach.core.gemini.PlateSizeRequest
 import com.example.formcoach.core.gemini.PlateSizeResponse
 import com.example.formcoach.core.gemini.PlateSizeResult
@@ -48,12 +52,15 @@ import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -63,11 +70,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.IOException
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 enum class DebriefMode {
     FLASH,
@@ -223,6 +234,9 @@ interface GeminiClient {
 
     /** PLT-13 / PLT-23 (M_PSZ3, ADR 18): visually estimates the diameter (cm) of a cyan-highlighted plate box. */
     suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse
+
+    /** TRK-2 / TRK-3 (M_TRK3, ADR 24): inspects one pre-set preview JPEG when MediaPipe returns NO_LIFTER. */
+    suspend fun checkCameraFraming(request: CameraCheckRequest): CameraCheckResponse
 }
 
 object RulesOnlyReportBuilder {
@@ -1452,6 +1466,117 @@ class RealGeminiClient(
         )
     }
 
+    override suspend fun checkCameraFraming(request: CameraCheckRequest): CameraCheckResponse =
+        withContext(Dispatchers.IO) {
+            val startMs = clock.nowMs()
+            val apiKey = apiKeyProvider().trim()
+            if (apiKey.isBlank()) {
+                return@withContext CameraCheckResponse(
+                    result = null,
+                    usedGemini = false,
+                    modelUsed = request.modelId,
+                    latencyMs = 0L,
+                    failureReason = "no_api_key"
+                )
+            }
+            if (request.jpegBytes.isEmpty()) {
+                return@withContext CameraCheckResponse(
+                    result = null,
+                    usedGemini = false,
+                    modelUsed = request.modelId,
+                    latencyMs = 0L,
+                    failureReason = "empty_image"
+                )
+            }
+            val jpegBase64 = Base64.getEncoder().encodeToString(request.jpegBytes)
+            val payload = CameraCheckContract.buildRequestPayload(request.liftType, jpegBase64)
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val timeoutMs = request.timeoutMs.coerceAtLeast(CameraCheckContract.MIN_TIMEOUT_MS)
+            val checkHttp = httpClient.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+            // SEC-1: API key in header, never in URL.
+            val httpRequest = Request.Builder()
+                .url("$baseUrl/models/${request.modelId}:generateContent")
+                .header("x-goog-api-key", apiKey)
+                .post(payload.toString().toRequestBody(mediaType))
+                .build()
+            try {
+                val call = checkHttp.newCall(httpRequest)
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (!cont.isActive) return
+                            val reason = "${e::class.java.simpleName}: ${e.message}"
+                            android.util.Log.w("GeminiClient", "checkCameraFraming(${request.modelId}): $reason")
+                            cont.resume(
+                                CameraCheckResponse(
+                                    result = null,
+                                    usedGemini = false,
+                                    modelUsed = request.modelId,
+                                    latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                                    failureReason = reason
+                                )
+                            )
+                        }
+
+                        override fun onResponse(call: Call, response: Response) {
+                            response.use { resp ->
+                                val body = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                                val elapsed = (clock.nowMs() - startMs).coerceAtLeast(0L)
+                                if (!cont.isActive) return
+                                if (!resp.isSuccessful) {
+                                    val reason = "http_${resp.code}"
+                                    android.util.Log.w("GeminiClient", "checkCameraFraming(${request.modelId}): $reason")
+                                    cont.resume(
+                                        CameraCheckResponse(
+                                            result = null,
+                                            usedGemini = true,
+                                            modelUsed = request.modelId,
+                                            latencyMs = elapsed,
+                                            failureReason = reason
+                                        )
+                                    )
+                                } else {
+                                    val (parsed, usage) = CameraCheckContract.parseEnvelopeReply(body)
+                                    if (parsed == null) {
+                                        android.util.Log.w(
+                                            "GeminiClient",
+                                            "checkCameraFraming(${request.modelId}): invalid_camera_check_json body=${body.take(300)}"
+                                        )
+                                    }
+                                    cont.resume(
+                                        CameraCheckResponse(
+                                            result = parsed,
+                                            usedGemini = true,
+                                            modelUsed = request.modelId,
+                                            usageMetadata = usage,
+                                            latencyMs = elapsed,
+                                            failureReason = if (parsed == null) "invalid_camera_check_json" else null
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    })
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val reason = "${e::class.java.simpleName}: ${e.message}"
+                android.util.Log.w("GeminiClient", "checkCameraFraming(${request.modelId}): $reason")
+                CameraCheckResponse(
+                    result = null,
+                    usedGemini = false,
+                    modelUsed = request.modelId,
+                    latencyMs = (clock.nowMs() - startMs).coerceAtLeast(0L),
+                    failureReason = reason
+                )
+            }
+        }
+
     private fun extractCandidateTextAndUsage(rawEnvelopeJson: String): Pair<String, UsageMetadata> {
         return try {
             val root = json.parseToJsonElement(rawEnvelopeJson).jsonObject
@@ -1570,6 +1695,9 @@ class RecordingGeminiClient(
 
     override suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse =
         delegate.sizeBarbellPlate(request)
+
+    override suspend fun checkCameraFraming(request: CameraCheckRequest): CameraCheckResponse =
+        delegate.checkCameraFraming(request)
 }
 
 enum class FakeGeminiBehavior {
@@ -1641,6 +1769,54 @@ class FakeGeminiClient(
     var simulatedPlateSizeFailureByModel: Map<String, String> = emptyMap()
     var plateSizeCallCount: Int = 0
         private set
+
+    // TRK-2 / TRK-3 (M_TRK3, ADR 24): single-frame pre-set camera check fallback.
+    val recordedCameraCheckRequests = mutableListOf<CameraCheckRequest>()
+    var simulatedCameraCheckResult: CameraCheckResult? = null
+    var simulatedCameraCheckFailureReason: String? = null
+    var simulatedCameraCheckFailureByModel: Map<String, String> = emptyMap()
+    var simulatedCameraCheckLatencyMs: Long = 0L
+    var onCameraCheckHook: (suspend (CameraCheckRequest) -> CameraCheckResponse?)? = null
+    var cameraCheckCallCount: Int = 0
+        private set
+
+    override suspend fun checkCameraFraming(request: CameraCheckRequest): CameraCheckResponse {
+        cameraCheckCallCount += 1
+        recordedCameraCheckRequests += request
+        if (simulatedCameraCheckLatencyMs > 0L) {
+            delay(simulatedCameraCheckLatencyMs)
+        }
+        onCameraCheckHook?.invoke(request)?.let { return it }
+        val reason = simulatedCameraCheckFailureByModel[request.modelId] ?: simulatedCameraCheckFailureReason
+        reason?.let { r ->
+            return CameraCheckResponse(
+                result = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = simulatedCameraCheckLatencyMs,
+                failureReason = r
+            )
+        }
+        val simulated = simulatedCameraCheckResult
+        return if (simulated == null) {
+            CameraCheckResponse(
+                result = null,
+                usedGemini = false,
+                modelUsed = request.modelId,
+                latencyMs = simulatedCameraCheckLatencyMs,
+                failureReason = "no_simulated_camera_check"
+            )
+        } else {
+            CameraCheckResponse(
+                result = simulated,
+                usedGemini = true,
+                modelUsed = request.modelId,
+                latencyMs = simulatedCameraCheckLatencyMs.coerceAtLeast(150L),
+                usageMetadata = UsageMetadata(promptTokenCount = 820, candidatesTokenCount = 64, thoughtsTokenCount = 140),
+                failureReason = null
+            )
+        }
+    }
 
     override suspend fun sizeBarbellPlate(request: PlateSizeRequest): PlateSizeResponse {
         plateSizeCallCount += 1

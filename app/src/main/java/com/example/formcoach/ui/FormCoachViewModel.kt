@@ -1,6 +1,7 @@
 package com.example.formcoach.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.example.formcoach.audio.CueAudioPlayer
@@ -29,6 +30,8 @@ import com.example.formcoach.core.dev.SyntheticLiftGenerator
 import com.example.formcoach.core.dev.SyntheticSetSpec
 import com.example.formcoach.core.eval.GroundTruthRepLabel
 import com.example.formcoach.core.eval.IssueEvaluationRating
+import com.example.formcoach.core.gemini.CameraCheckContract
+import com.example.formcoach.core.gemini.CameraCheckRequest
 import com.example.formcoach.core.gemini.CostEstimator
 import com.example.formcoach.core.gemini.FollowUpCard
 import com.example.formcoach.core.gemini.FollowUpContext
@@ -45,6 +48,8 @@ import com.example.formcoach.core.pose.BodySide
 import com.example.formcoach.core.pose.CameraViewAngle
 import com.example.formcoach.core.pose.PlateTravelCheck
 import com.example.formcoach.core.pose.PoseFrame
+import com.example.formcoach.core.pose.TrackingCheck
+import com.example.formcoach.core.pose.TrackingCheckVerdict
 import com.example.formcoach.core.rules.BaselineCalculator
 import com.example.formcoach.core.rules.PersonalBaseline
 import com.example.formcoach.core.rules.RepRuleEvaluation
@@ -127,6 +132,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -1452,6 +1458,125 @@ class FormCoachController(
 
     private fun hasUsableAiKey(): Boolean =
         settingsRepository.apiKeyStore.getApiKey().isNotBlank() || geminiClient !is RealGeminiClient
+
+    // ---- TRK-2 / TRK-3 (M_TRK3, ADR 24): pre-set camera check cloud fallback ----
+
+    fun canRunCloudCameraCheck(
+        localVerdict: TrackingCheckVerdict,
+        settings: ModelAndAppSettings = appSettingsState.value,
+        thresholds: ThresholdConfig = thresholdsState.value,
+        network: NetworkStatusSnapshot = networkStatusState.value
+    ): Boolean = CameraCheckContract.shouldRunCloudFallback(
+        localVerdict = localVerdict,
+        thresholds = thresholds,
+        settings = settings,
+        hasUsableApiKey = hasUsableAiKey(),
+        hasInternet = network.hasInternet
+    )
+
+    suspend fun runCloudCameraCheck(
+        liftType: LiftType,
+        captureBitmap: suspend () -> Bitmap?,
+        settings: ModelAndAppSettings = appSettingsState.value,
+        thresholds: ThresholdConfig = thresholdsState.value,
+        network: NetworkStatusSnapshot = networkStatusState.value
+    ): String {
+        val offlineFallback = TrackingCheck.beforeSetOfflineNoLifterMessage(liftType)
+        if (!canRunCloudCameraCheck(TrackingCheckVerdict.NO_LIFTER, settings, thresholds, network)) {
+            return offlineFallback
+        }
+        val bitmap = captureBitmap() ?: return offlineFallback
+        val maxEdgePx = CameraCheckContract.effectiveMaxEdgePx(thresholds)
+        val jpegBytes = withContext(Dispatchers.IO) {
+            encodeCameraCheckJpeg(bitmap, maxEdgePx)
+        } ?: return offlineFallback
+        val candidateModels = CameraCheckContract.candidateModels(
+            cameraCheckModelId = settings.cameraCheckModelId,
+            fallbackModelId = settings.plateLocatorModelId,
+            debriefModelId = settings.debriefModelId
+        )
+        val totalBudgetMs = CameraCheckContract.effectiveTimeoutMs(thresholds)
+        val deadlineMs = clock.nowMs() + totalBudgetMs
+        val formatted = withTimeoutOrNull(totalBudgetMs) {
+            for ((idx, modelId) in candidateModels.withIndex()) {
+                val remainingMs = (deadlineMs - clock.nowMs()).coerceAtMost(totalBudgetMs)
+                if (remainingMs < CameraCheckContract.MIN_TIMEOUT_MS) break
+                val response = try {
+                    geminiClient.checkCameraFraming(
+                        CameraCheckRequest(
+                            liftType = liftType,
+                            modelId = modelId,
+                            jpegBytes = jpegBytes,
+                            timeoutMs = remainingMs
+                        )
+                    )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    android.util.Log.w("FormCoach", "runCloudCameraCheck($modelId) threw", err)
+                    null
+                } ?: continue
+                if (response.usedGemini && response.usageMetadata.promptTokenCount > 0) {
+                    val costUsd = CostEstimator(settings.tokenCalibrationMultiplier)
+                        .calculateActualCostUsd(response.modelUsed, response.usageMetadata)
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching {
+                            settingsRepository.recordDetailedGeminiUsage(
+                                entry = UsageLedgerEntry(
+                                    setId = 0L,
+                                    sessionId = 0L,
+                                    timestampMs = clock.nowMs(),
+                                    modelId = response.modelUsed,
+                                    mode = CameraCheckContract.LEDGER_MODE,
+                                    estimatedInputTokens = response.usageMetadata.promptTokenCount,
+                                    promptTokens = response.usageMetadata.promptTokenCount,
+                                    candidatesTokens = response.usageMetadata.candidatesTokenCount,
+                                    thoughtsTokens = response.usageMetadata.thoughtsTokenCount,
+                                    cachedTokens = response.usageMetadata.cachedContentTokenCount,
+                                    costUsd = costUsd,
+                                    timeToSummaryMs = response.latencyMs,
+                                    latencyMs = response.latencyMs,
+                                    trigger = CameraCheckContract.LEDGER_MODE,
+                                    attempts = idx + 1,
+                                    attemptMs = listOf(response.latencyMs)
+                                )
+                            )
+                        }
+                    }
+                }
+                val parsed = response.result
+                if (parsed != null) {
+                    return@withTimeoutOrNull CameraCheckContract.formatSpokenResult(parsed, liftType)
+                }
+            }
+            null
+        }
+        return formatted ?: offlineFallback
+    }
+
+    internal fun encodeCameraCheckJpeg(bitmap: Bitmap, maxEdgePx: Int): ByteArray? = runCatching {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        val longEdge = maxOf(bitmap.width, bitmap.height)
+        val scaled = if (longEdge > maxEdgePx) {
+            val ratio = maxEdgePx.toFloat() / longEdge.toFloat()
+            val targetW = kotlin.math.max(1, kotlin.math.round(bitmap.width * ratio).toInt())
+            val targetH = kotlin.math.max(1, kotlin.math.round(bitmap.height * ratio).toInt())
+            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        } else {
+            bitmap
+        }
+        try {
+            java.io.ByteArrayOutputStream().use { out ->
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, CameraCheckContract.JPEG_QUALITY, out)) {
+                    null
+                } else {
+                    out.toByteArray().takeIf { it.isNotEmpty() }
+                }
+            }
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
+    }.getOrNull()
 
     /**
      * ASK-1: why Ask AI cannot be used right now, or null when it can. Text questions need a key and a

@@ -31,6 +31,7 @@ ADRs are immutable once accepted: when evidence or constraints change, a new ADR
 | [ADR 21](./0021-editorial-minimal-light-shell-and-dark-capture-boundary.md) | Editorial Minimal light shell with dark live-capture boundary | Accepted | 2026-12-28 |
 | [ADR 22](./0022-trends-eligibility-mass-bucketing-and-stable-benchmarks.md) | Variant-isolated Trends eligibility, physical-mass bucketing, and stable benchmarks | Accepted | 2026-12-28 |
 | [ADR 23](./0023-clean-default-playback-and-side-by-side-phase-comparison.md) | Clean-playback-first Video tab with opt-in overlays and side-by-side phase comparison | Accepted | 2026-12-28 |
+| [ADR 24](./0024-on-demand-gemini-fallback-for-pre-set-camera-check.md) | On-demand single-frame Gemini fallback for pre-set camera check (`"Coach, check camera"`) | Accepted | 2026-12-30 |
 
 ## Authoring New ADRs
 

@@ -24,6 +24,7 @@ object CueLibrary {
     const val RECORDING_START_CUE = "Recording."
     const val RECORDING_STOP_CUE = "Done."
     const val RECORDING_AUTO_STOP_CUE = "Auto-stopped."
+    const val CAMERA_CHECK_CHECKING_CUE = "Checking camera..."
     const val CLEAN_REP_CUE = "Good."
     const val IMPROVED_REP_CUE = "Better."
     const val MISSED_REP_END_SET_NOTE = "Logged a missed rep"
@@ -469,6 +470,7 @@ object CueLibrary {
             RECORDING_START_CUE,
             RECORDING_STOP_CUE,
             RECORDING_AUTO_STOP_CUE,
+            CAMERA_CHECK_CHECKING_CUE,
             CLEAN_REP_CUE,
             IMPROVED_REP_CUE,
             MISSED_REP_END_SET_NOTE,

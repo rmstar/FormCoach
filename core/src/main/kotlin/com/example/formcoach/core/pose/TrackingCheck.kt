@@ -77,6 +77,13 @@ object TrackingCheck {
     const val BENCH_TOO_SMALL_MESSAGE = "You look small in the picture. Move the camera closer."
     const val NO_LIFTER_MESSAGE = "I can't see you. Step into the picture."
     const val NOT_ENOUGH_FRAMES_MESSAGE = "Hold still for a moment and ask again."
+    const val CHECKING_MESSAGE = "Checking camera..."
+    const val BENCH_OFFLINE_NO_LIFTER_MESSAGE =
+        "Live tracking can't lock on. If you're on the bench, move closer and slightly higher at a 45 degree angle " +
+            "so your head isn't hidden. Post-set review may still work."
+    const val GENERIC_OFFLINE_NO_LIFTER_MESSAGE =
+        "Live tracking can't lock on. Make sure you're in frame with nothing blocking your head or shoulders. " +
+            "Post-set review may still work."
     private const val SOMETHING_IN_THE_WAY = "Something may be in the way."
 
     /** The joints each lift is counted and judged from (the same ones its state machine and rules read). */
@@ -288,6 +295,14 @@ object TrackingCheck {
         "Live tracking can't lock onto your ${spokenList(parts)}. " +
             "Post-set review can still work, or move what's in the way."
     }
+
+    /**
+     * TRK-2 / TRK-3 (M_TRK3, ADR 24): spoken by pre-set `"Coach, check camera"` when on-device tracking
+     * returns [TrackingCheckVerdict.NO_LIFTER] and the online visual fallback cannot run (offline, disabled,
+     * missing key, timeout, or error). Keeps [NO_LIFTER_MESSAGE] unchanged for `TRK-7` and confirmed empty frames.
+     */
+    fun beforeSetOfflineNoLifterMessage(liftType: LiftType): String =
+        if (liftType == LiftType.BENCH_PRESS) BENCH_OFFLINE_NO_LIFTER_MESSAGE else GENERIC_OFFLINE_NO_LIFTER_MESSAGE
 
     /** "knees", "knees and feet", "hands, hips and knees". */
     internal fun spokenList(parts: List<TrackedPart>): String {
